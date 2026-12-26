@@ -448,10 +448,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_CLOSE {
         if let Some(app) = app_mut(hwnd) {
             clear_crash_marker(&app.user_data_dir);
-            if let (Some(backend), Some(view)) = (app.backend.as_ref(), app.view) {
-                backend.destroy_view(view);
-            }
-            app.view = None;
+            app.painter.discard();
         }
         let _ = DestroyWindow(hwnd);
         return LRESULT(0);

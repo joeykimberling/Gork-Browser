@@ -56,6 +56,7 @@ try {
         }
     }
 
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: listener started'
     $exe = Find-GorkBrowserExe -PackageRoot $PackageRoot
     if (-not $exe) {
         Stop-QaHttpListener -Listener $listener
@@ -66,7 +67,9 @@ try {
     $profile = Join-Path $repo 'qa-profile-feedback'
     $endpoint = "http://127.0.0.1:$port/feedback"
     $proc = Start-Process -FilePath $exe -ArgumentList @("--user-data-dir=$profile", '--qa-mode', "--feedback-endpoint=$endpoint") -WorkingDirectory (Split-Path $exe) -PassThru
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: launched pid $($proc.Id)"
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: hwnd $hwnd"
     if (-not $hwnd) {
         Stop-QaHttpListener -Listener $listener
         Stop-QaBrowserTree -RootPid $proc.Id
@@ -80,6 +83,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
     # No automatic transmission: mock must still be empty before any user confirm.
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: stopping listener'
     Stop-QaHttpListener -Listener $listener
     $json = if (@($items).Count -eq 0) { '[]' } else { @($items) | ConvertTo-Json -Depth 6 }
     $json | Set-Content $requestsPath -Encoding utf8

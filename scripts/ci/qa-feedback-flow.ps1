@@ -86,10 +86,12 @@ try {
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: stopping listener'
     Stop-QaHttpListener -Listener $listener
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: writing requests'
-    [IO.File]::WriteAllText($requestsPath, '[]')
-    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: captured $(@($items).Count) requests"
+    [IO.File]::WriteAllText([string]$requestsPath, '[]')
+    $captured = 0
+    foreach ($item in $items) { $captured++ }
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: captured $captured requests"
 
-    if (@($items).Count -gt 0) {
+    if ($captured -gt 0) {
         Add-QaCase -Summary $summary -Id 'F1' -Status 'fail' -Evidence @('feedback-mock/requests.json')
         Stop-QaBrowserTree -RootPid $proc.Id
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitTelemetry

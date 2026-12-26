@@ -8,5 +8,5 @@
   "vcpkg_manifest_features": "web;skia;woff2;jpeg-xl;lcms",
   "webkit_requirements_repo": "https://github.com/WebKitForWindows/WebKitRequirements.git",
   "llvm_installer_url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-win64.exe",
-  "notes": "clang-cl 20.1.8 is pinned because Clang 21+ has a WebKit mangling regression. Default WEBKIT_REF is upstream WebKit/WebKit main as of 2026-12-26; override with workflow_dispatch webkit_ref or ports/webkit-win/WEBKIT_REF. Pushes to main modifying scripts/ci/webkit-sdk-pin.json or ports/webkit-win/WEBKIT_REF automatically trigger webkit-sdk.yml to build and publish the keyed SDK Release asset if not already published."
+  "notes": "clang-cl 20.1.8 is pinned because Clang 21+ has a WebKit mangling regression. Default WEBKIT_REF is upstream WebKit/WebKit main as of 2026-12-26; override with workflow_dispatch webkit_ref or ports/webkit-win/WEBKIT_REF. Pushes to main modifying scripts/ci/webkit-sdk-pin.json or ports/webkit-win/WEBKIT_REF automatically trigger webkit-sdk.yml to build and publish the keyed SDK Release asset if not already published. Missing GitHub Releases are treated as unpublished so the first SDK build can proceed."
 }

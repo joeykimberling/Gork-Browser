@@ -52,12 +52,16 @@ jobs:
           $tag = "${{ steps.key.outputs.release_tag }}"
           $asset = "${{ steps.key.outputs.asset_name }}"
           $exists = $false
-          try {
-            $rel = gh release view $tag --json assets | ConvertFrom-Json
+          # Native non-zero exits are not terminating errors in PowerShell 7, so
+          # try/catch cannot treat "release not found" as a miss. Probe explicitly
+          # and keep a leftover LASTEXITCODE from failing this Actions step.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $raw = & gh release view $tag --json assets 2>$null
+          if ($LASTEXITCODE -eq 0 -and $raw) {
+            $rel = ($raw | Out-String) | ConvertFrom-Json
             if ($rel.assets.name -contains $asset) { $exists = $true }
-          } catch {
-            $exists = $false
           }
+          $global:LASTEXITCODE = 0
           if ($exists) {
             Write-Host "Release $tag already has $asset; skipping rebuild."
             "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -112,13 +116,17 @@ jobs:
           clang-cl: 20.1.8
           PORT=Win Release
           "@
+          # A missing release is an expected probe miss; do not let it abort
+          # before gh release create, and fail the step if publish itself fails.
+          $PSNativeCommandUseErrorActionPreference = $false
           $existing = gh release view $tag --json tagName 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $zip $sums --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to upload $tag" }
           } else {
             gh release create $tag $zip $sums --title $tag --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw "Failed to create $tag" }
           }
-          if ($LASTEXITCODE -ne 0) { throw "Failed to publish $tag" }
 
       - name: Upload SDK artifact
         if: always() && steps.existing.outputs.skip != 'true'

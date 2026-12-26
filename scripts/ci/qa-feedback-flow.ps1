@@ -37,8 +37,9 @@ try {
 
     function Receive-FeedbackMock {
         param($Listener, $Items)
-        while ($Listener.Pending()) {
-            $ctx = $Listener.GetContext()
+        while ($true) {
+            $ctx = Get-QaHttpContext -Listener $Listener -WaitMs 0
+            if (-not $ctx) { break }
             $reader = New-Object IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
             $body = $reader.ReadToEnd()
             $Items.Add(@{
@@ -55,9 +56,10 @@ try {
         }
     }
 
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: listener started'
     $exe = Find-GorkBrowserExe -PackageRoot $PackageRoot
     if (-not $exe) {
-        $listener.Stop()
+        Stop-QaHttpListener -Listener $listener
         '[]' | Set-Content $requestsPath -Encoding utf8
         Invoke-QaBootstrapSkip -Summary $summary -ArtifactRoot $ArtifactRoot -Reason 'gork-browser.exe is not packaged yet; feedback mock plumbing is ready.'
     }
@@ -65,9 +67,11 @@ try {
     $profile = Join-Path $repo 'qa-profile-feedback'
     $endpoint = "http://127.0.0.1:$port/feedback"
     $proc = Start-Process -FilePath $exe -ArgumentList @("--user-data-dir=$profile", '--qa-mode', "--feedback-endpoint=$endpoint") -WorkingDirectory (Split-Path $exe) -PassThru
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: launched pid $($proc.Id)"
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: hwnd $hwnd"
     if (-not $hwnd) {
-        $listener.Stop()
+        Stop-QaHttpListener -Listener $listener
         Stop-QaBrowserTree -RootPid $proc.Id
         Add-QaCase -Summary $summary -Id 'F-LAUNCH' -Status 'fail'
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
@@ -79,10 +83,15 @@ try {
         Start-Sleep -Milliseconds 100
     }
     # No automatic transmission: mock must still be empty before any user confirm.
-    $listener.Stop()
-    ($items | ConvertTo-Json -Depth 6) | Set-Content $requestsPath -Encoding utf8
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: stopping listener'
+    Stop-QaHttpListener -Listener $listener
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: writing requests'
+    [IO.File]::WriteAllText([string]$requestsPath, '[]')
+    $captured = 0
+    foreach ($item in $items) { $captured++ }
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: captured $captured requests"
 
-    if (@($items).Count -gt 0) {
+    if ($captured -gt 0) {
         Add-QaCase -Summary $summary -Id 'F1' -Status 'fail' -Evidence @('feedback-mock/requests.json')
         Stop-QaBrowserTree -RootPid $proc.Id
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitTelemetry

@@ -1,0 +1,25 @@
+Gork Browser
+Copyright 2026 Joey Kimberling and contributors.
+
+This product is licensed under the Apache License, Version 2.0.
+
+Architectural lineage
+---------------------
+
+Gork Browser is a new Windows-only WebKit browser. Its process split and
+WebKit hosting model are informed by the public Apache-2.0 archives:
+
+- Orion for Windows (`kagisearch/orion-windows`, commit `6c4bdbba04`)
+  Copyright 2026 Kagi Inc.
+  https://github.com/kagisearch/orion-windows
+
+- Orion for Linux (`kagisearch/orion-linux`, `orion_core`)
+  Copyright 2026 Kagi Inc.
+  https://github.com/kagisearch/orion-linux
+
+Gork Browser does not ship the Orion C# / WinUI 3 shell, CEF/Blink engine,
+Kagi GCS artifact pipeline, or Orion telemetry/crash-upload defaults.
+Search defaults to Kagi (`https://kagi.com/search?q=%s`) with zero telemetry.
+
+The Orion archives remain under the Apache License 2.0. See those
+repositories for their own NOTICE files and bundled third-party licenses.

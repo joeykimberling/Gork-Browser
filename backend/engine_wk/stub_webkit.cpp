@@ -1,0 +1,170 @@
+#include "engine_internal.h"
+
+#include <cstring>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
+namespace {
+
+#if defined(_WIN32)
+const wchar_t kStubClass[] = L"GorkStubWebKitView";
+
+LRESULT CALLBACK StubProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        const wchar_t* text = L"Gork WebKit stub view";
+        DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    default:
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+}
+
+void ensure_class()
+{
+    static bool registered = false;
+    if (registered)
+        return;
+    WNDCLASSW wc {};
+    wc.lpfnWndProc = StubProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = kStubClass;
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+    RegisterClassW(&wc);
+    registered = true;
+}
+#endif
+
+}  // namespace
+
+GorkHwnd engine_create_native_view(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks)
+{
+    EngineView view;
+    view.parent = parent;
+    view.url = url ? url : "about:blank";
+    view.title = view.url;
+    if (callbacks)
+        view.callbacks = *callbacks;
+
+#if defined(_WIN32)
+    ensure_class();
+    HWND hwnd = CreateWindowExW(
+        0,
+        kStubClass,
+        L"GorkStubWebKitView",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        0,
+        0,
+        100,
+        100,
+        parent,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr);
+    view.hwnd = hwnd;
+#else
+    static uintptr_t next = 1;
+    view.hwnd = reinterpret_cast<GorkHwnd>(next++);
+#endif
+
+    if (view.callbacks.on_url_changed)
+        view.callbacks.on_url_changed(view.callbacks.user, view.url.c_str());
+    if (view.callbacks.on_title_changed)
+        view.callbacks.on_title_changed(view.callbacks.user, view.title.c_str());
+
+    GorkHwnd view_hwnd = view.hwnd;
+    engine->views[view_hwnd] = std::move(view);
+    return view_hwnd;
+}
+
+void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+#if defined(_WIN32)
+    if (it->second.hwnd && IsWindow(it->second.hwnd))
+        DestroyWindow(it->second.hwnd);
+#endif
+    engine->views.erase(it);
+}
+
+void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || it->second.sleeping)
+        return;
+#if defined(_WIN32)
+    MoveWindow(it->second.hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
+#else
+    (void)rect;
+#endif
+}
+
+int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    if (it->second.sleeping)
+        engine_wake_native_view(engine, view);
+    it->second.url = url ? url : "about:blank";
+    it->second.title = it->second.url;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.1);
+    if (it->second.callbacks.on_url_changed)
+        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
+    if (it->second.callbacks.on_title_changed)
+        it->second.callbacks.on_title_changed(it->second.callbacks.user, it->second.title.c_str());
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+#if defined(_WIN32)
+    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+#endif
+    return 1;
+}
+
+void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || it->second.sleeping)
+        return;
+    it->second.sleeping = true;
+#if defined(_WIN32)
+    ShowWindow(it->second.hwnd, SW_HIDE);
+#endif
+}
+
+void engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || !it->second.sleeping)
+        return;
+    it->second.sleeping = false;
+#if defined(_WIN32)
+    ShowWindow(it->second.hwnd, SW_SHOW);
+#endif
+    engine_load_native_url(engine, view, it->second.url.c_str());
+}
+
+const char* engine_webkit_version_string(void)
+{
+    return "WebKit PORT=Win stub";
+}

@@ -85,7 +85,7 @@ try {
 
     Start-Sleep -Seconds 15
     $pids = Get-QaDescendantPids -RootPid $proc.Id
-    $sample = Get-QaProcessSample -Pids $pids
+    $sample = @(Get-QaProcessSample -Pids $pids)
     $tree = @{
         captured_at = Get-QaNow
         processes   = $sample
@@ -96,16 +96,19 @@ try {
     $hasNet = $helperNames -contains 'WebKitNetworkProcess.exe'
     Add-QaCase -Summary $summary -Id 'S4' -Status $(if ($hasWeb -or $hasNet) { 'pass' } else { 'inconclusive' }) -Evidence @('logs/process-tree.json')
 
+    $shellRows = @($sample | Where-Object { $_.role -eq 'shell' })
+    $webkitRows = @($sample | Where-Object { $_.role -eq 'webkit_children' })
+    $otherRows = @($sample | Where-Object { $_.role -eq 'other' })
     $ckpt = @{
         id          = 'R1a'
         name        = 'cold_idle_15s'
         sampled_at  = Get-QaNow
         processes   = $sample
         totals      = @{
-            shell           = @{ private_working_set_mib = (($sample | Where-Object { $_.role -eq 'shell' } | Measure-Object -Property private_working_set_mib -Sum).Sum) }
-            webkit_children = @{ private_working_set_mib = (($sample | Where-Object { $_.role -eq 'webkit_children' } | Measure-Object -Property private_working_set_mib -Sum).Sum) }
-            other           = @{ private_working_set_mib = (($sample | Where-Object { $_.role -eq 'other' } | Measure-Object -Property private_working_set_mib -Sum).Sum) }
-            tree_total      = @{ private_working_set_mib = (($sample | Measure-Object -Property private_working_set_mib -Sum).Sum) }
+            shell           = @{ private_working_set_mib = (Get-QaMetricSum -Rows $shellRows -Property private_working_set_mib) }
+            webkit_children = @{ private_working_set_mib = (Get-QaMetricSum -Rows $webkitRows -Property private_working_set_mib) }
+            other           = @{ private_working_set_mib = (Get-QaMetricSum -Rows $otherRows -Property private_working_set_mib) }
+            tree_total      = @{ private_working_set_mib = (Get-QaMetricSum -Rows $sample -Property private_working_set_mib) }
         }
         status      = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
     }
@@ -125,8 +128,11 @@ try {
         Stop-QaBrowserTree -RootPid $proc.Id
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
     }
-    Add-QaCase -Summary $summary -Id 'S6' -Status $(if ($proc.ExitCode -eq 0) { 'pass' } else { 'fail' })
-    if ($proc.ExitCode -ne 0) {
+    $proc.Refresh()
+    $exitCode = $proc.ExitCode
+    Add-QaCase -Summary $summary -Id 'S6' -Status $(if ($exitCode -eq 0) { 'pass' } else { 'fail' })
+    if ($exitCode -ne 0) {
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "S6 exit code $exitCode"
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
     }
 

@@ -1,0 +1,82 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+typedef HWND GorkHwnd;
+#  if defined(GORK_BACKEND_EXPORTS)
+#    define GORK_API __declspec(dllexport)
+#  else
+#    define GORK_API
+#  endif
+#else
+typedef void* GorkHwnd;
+#  define GORK_API
+#endif
+
+#define GORK_BACKEND_ABI_VERSION 1
+
+typedef struct GorkBackend GorkBackend;
+
+typedef struct GorkBackendConfig {
+    uint32_t abi_version;
+    const char* user_data_dir;
+    const char* crash_dump_dir;
+    int qa_mode;
+    const char* initial_url;
+} GorkBackendConfig;
+
+typedef struct GorkViewCallbacks {
+    void (*on_title_changed)(void* user, const char* title);
+    void (*on_url_changed)(void* user, const char* url);
+    void (*on_loading_changed)(void* user, int loading, double progress);
+    void* user;
+} GorkViewCallbacks;
+
+typedef struct GorkViewRect {
+    int32_t x;
+    int32_t y;
+    int32_t width;
+    int32_t height;
+} GorkViewRect;
+
+GORK_API uint32_t gork_backend_abi_version(void);
+GORK_API const char* gork_backend_version(void);
+GORK_API const char* gork_backend_webkit_version(void);
+
+GORK_API GorkBackend* gork_backend_create(const GorkBackendConfig* config);
+GORK_API void gork_backend_destroy(GorkBackend* backend);
+
+GORK_API GorkHwnd gork_backend_create_view(
+    GorkBackend* backend,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks);
+GORK_API void gork_backend_destroy_view(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_resize_view(GorkBackend* backend, GorkHwnd view, GorkViewRect rect);
+
+GORK_API int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url);
+GORK_API void gork_backend_go_back(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_go_forward(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_reload(GorkBackend* backend, GorkHwnd view, int bypass_cache);
+GORK_API void gork_backend_stop(GorkBackend* backend, GorkHwnd view);
+
+GORK_API void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_wake_view(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_view_is_sleeping(GorkBackend* backend, GorkHwnd view);
+
+GORK_API int gork_backend_write_minidump(const char* dump_dir, int qa_mode);
+GORK_API void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms);
+
+#ifdef __cplusplus
+}
+#endif

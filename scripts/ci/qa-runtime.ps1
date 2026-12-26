@@ -121,7 +121,51 @@ function Get-QaProcessSample {
             peak_working_set_mib     = $peak
         }
     }
-    return $rows
+    return @($rows)
+}
+
+function Get-QaMetricSum {
+    param(
+        [object[]]$Rows,
+        [Parameter(Mandatory = $true)][string]$Property
+    )
+    $values = @($Rows | ForEach-Object { $_.$Property } | Where-Object { $null -ne $_ })
+    if ($values.Count -eq 0) { return 0 }
+    return ($values | Measure-Object -Sum).Sum
+}
+
+# HttpListener has no Pending() method. Keep one outstanding GetContextAsync
+# so QA loops can poll without blocking the browser under test.
+$script:QaHttpTask = $null
+
+function Get-QaHttpContext {
+    param(
+        [Parameter(Mandatory = $true)]$Listener,
+        [int]$WaitMs = 0
+    )
+    if (-not $Listener.IsListening) { return $null }
+    if (-not $script:QaHttpTask) {
+        $script:QaHttpTask = $Listener.GetContextAsync()
+    }
+    if (-not $script:QaHttpTask.Wait([int]$WaitMs)) {
+        return $null
+    }
+    $ctx = $script:QaHttpTask.Result
+    $script:QaHttpTask = $null
+    return $ctx
+}
+
+function Stop-QaHttpListener {
+    param($Listener)
+    try {
+        if ($null -ne $Listener) {
+            $Listener.Close()
+        }
+    }
+    catch {
+        try { $Listener.Abort() } catch { }
+    }
+    $script:QaHttpTask = $null
 }
 
 function Get-QaDescendantPids {
@@ -165,7 +209,9 @@ public static class GorkQaWin {
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_NULL = 0x0000;
@@ -175,19 +221,26 @@ public static class GorkQaWin {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
         $script:foundHwnd = [IntPtr]::Zero
+        $script:foundArea = 0
         $targetPid = [uint32]$ProcessId
         $callback = [GorkQaWin+EnumProc]{
             param([IntPtr]$hWnd, [IntPtr]$lParam)
             $pidOut = [uint32]0
             [void][GorkQaWin]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
             if ($pidOut -eq $targetPid -and [GorkQaWin]::IsWindowVisible($hWnd)) {
-                $script:foundHwnd = $hWnd
-                return $false
+                $rect = New-Object GorkQaWin+RECT
+                if ([GorkQaWin]::GetWindowRect($hWnd, [ref]$rect)) {
+                    $area = [Math]::Max(0, $rect.Right - $rect.Left) * [Math]::Max(0, $rect.Bottom - $rect.Top)
+                    if ($area -gt $script:foundArea) {
+                        $script:foundArea = $area
+                        $script:foundHwnd = $hWnd
+                    }
+                }
             }
             return $true
         }
         [void][GorkQaWin]::EnumWindows($callback, [IntPtr]::Zero)
-        if ($script:foundHwnd -ne [IntPtr]::Zero) {
+        if ($script:foundHwnd -ne [IntPtr]::Zero -and $script:foundArea -ge 200) {
             return [int64]$script:foundHwnd
         }
         Start-Sleep -Milliseconds 250

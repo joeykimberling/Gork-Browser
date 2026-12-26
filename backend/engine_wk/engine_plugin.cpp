@@ -1,0 +1,65 @@
+#include "engine_internal.h"
+
+#include <cstring>
+#include <string>
+
+namespace {
+
+GorkEngine* create_engine(const char* user_data_dir)
+{
+    auto* engine = new GorkEngine();
+    engine->user_data_dir = user_data_dir ? user_data_dir : "";
+    return engine;
+}
+
+void destroy_engine(GorkEngine* engine)
+{
+    if (!engine)
+        return;
+    while (!engine->views.empty()) {
+        auto it = engine->views.begin();
+        engine_destroy_native_view(engine, it->second.hwnd);
+    }
+    delete engine;
+}
+
+void go_back(GorkEngine*, GorkHwnd) {}
+void go_forward(GorkEngine*, GorkHwnd) {}
+void reload(GorkEngine* engine, GorkHwnd view, int)
+{
+    auto it = engine->views.find(view);
+    if (it != engine->views.end())
+        engine_load_native_url(engine, view, it->second.url.c_str());
+}
+void stop(GorkEngine*, GorkHwnd) {}
+
+int view_is_sleeping(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.sleeping ? 1 : 0;
+}
+
+const GorkEngineVTable kVTable = {
+    GORK_BACKEND_ABI_VERSION,
+    &create_engine,
+    &destroy_engine,
+    &engine_create_native_view,
+    &engine_destroy_native_view,
+    &engine_resize_native_view,
+    &engine_load_native_url,
+    &go_back,
+    &go_forward,
+    &reload,
+    &stop,
+    &engine_sleep_native_view,
+    &engine_wake_native_view,
+    &view_is_sleeping,
+    &engine_webkit_version_string,
+};
+
+}  // namespace
+
+extern "C" const GorkEngineVTable* GorkCreateEngine(void)
+{
+    return &kVTable;
+}

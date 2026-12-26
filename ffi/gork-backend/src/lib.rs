@@ -1,0 +1,303 @@
+use std::ffi::{CStr, CString};
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use gork_backend_sys::*;
+use libloading::Library;
+use thiserror::Error;
+
+/// Opaque view handle returned by the backend. On Windows this is the WebKit child HWND.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewHandle(GorkHwnd);
+
+impl ViewHandle {
+    pub fn as_raw(self) -> GorkHwnd {
+        self.0
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum BackendError {
+    #[error("gork_backend.dll was not found next to the shell or in {0}")]
+    NotFound(String),
+    #[error("failed to load {path}: {source}")]
+    Load {
+        path: String,
+        #[source]
+        source: libloading::Error,
+    },
+    #[error("missing export {0}")]
+    MissingExport(&'static str),
+    #[error("backend ABI {found} does not match shell ABI {expected}")]
+    AbiMismatch { found: u32, expected: u32 },
+    #[error("backend create failed")]
+    CreateFailed,
+    #[error("invalid string")]
+    InvalidString,
+}
+
+pub struct BackendLibrary {
+    _lib: Library,
+    api: Api,
+}
+
+struct Api {
+    abi_version: FnAbiVersion,
+    version: FnVersion,
+    webkit_version: FnVersion,
+    create: FnCreate,
+    destroy: FnDestroy,
+    create_view: FnCreateView,
+    destroy_view: FnDestroyView,
+    resize_view: FnResizeView,
+    load_url: FnLoadUrl,
+    go_back: FnViewCmd,
+    go_forward: FnViewCmd,
+    reload: FnReload,
+    stop: FnViewCmd,
+    sleep_view: FnViewCmd,
+    wake_view: FnViewCmd,
+    view_is_sleeping: FnViewFlag,
+    write_minidump: FnWriteMinidump,
+    tick_idle: FnTickIdle,
+}
+
+pub struct Backend {
+    api: *const Api,
+    raw: *mut GorkBackend,
+}
+
+pub struct BackendConfig {
+    pub user_data_dir: Option<PathBuf>,
+    pub crash_dump_dir: Option<PathBuf>,
+    pub qa_mode: bool,
+    pub initial_url: Option<String>,
+}
+
+impl BackendLibrary {
+    pub fn load_from_candidates(candidates: &[PathBuf]) -> Result<Self, BackendError> {
+        let mut last_err = None;
+        for path in candidates {
+            if path.exists() {
+                return Self::load(path);
+            }
+            last_err = Some(path.display().to_string());
+        }
+        Err(BackendError::NotFound(
+            last_err.unwrap_or_else(|| "no candidates".into()),
+        ))
+    }
+
+    pub fn load(path: &Path) -> Result<Self, BackendError> {
+        let lib = unsafe { Library::new(path) }.map_err(|source| BackendError::Load {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let api = unsafe { Api::from_library(&lib)? };
+        let found = unsafe { (api.abi_version)() };
+        if found != GORK_BACKEND_ABI_VERSION {
+            return Err(BackendError::AbiMismatch {
+                found,
+                expected: GORK_BACKEND_ABI_VERSION,
+            });
+        }
+        Ok(Self { _lib: lib, api })
+    }
+
+    pub fn version(&self) -> String {
+        unsafe { cstr_to_string((self.api.version)()) }
+    }
+
+    pub fn webkit_version(&self) -> String {
+        unsafe { cstr_to_string((self.api.webkit_version)()) }
+    }
+
+    pub fn create(&self, config: &BackendConfig) -> Result<Backend, BackendError> {
+        let user_data =
+            optional_cstring(config.user_data_dir.as_ref().map(|p| p.to_string_lossy()))?;
+        let crash_dir =
+            optional_cstring(config.crash_dump_dir.as_ref().map(|p| p.to_string_lossy()))?;
+        let initial = optional_cstring(config.initial_url.as_ref().map(|s| s.into()))?;
+        let raw_config = GorkBackendConfig {
+            abi_version: GORK_BACKEND_ABI_VERSION,
+            user_data_dir: user_data
+                .as_ref()
+                .map(|s| s.as_ptr())
+                .unwrap_or(ptr::null()),
+            crash_dump_dir: crash_dir
+                .as_ref()
+                .map(|s| s.as_ptr())
+                .unwrap_or(ptr::null()),
+            qa_mode: i32::from(config.qa_mode),
+            initial_url: initial.as_ref().map(|s| s.as_ptr()).unwrap_or(ptr::null()),
+        };
+        let raw = unsafe { (self.api.create)(&raw_config) };
+        if raw.is_null() {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(Backend {
+            api: &self.api,
+            raw,
+        })
+    }
+
+    pub fn write_minidump(&self, dump_dir: &Path, qa_mode: bool) -> Result<(), BackendError> {
+        let dir = CString::new(dump_dir.to_string_lossy().as_bytes())
+            .map_err(|_| BackendError::InvalidString)?;
+        let ok = unsafe { (self.api.write_minidump)(dir.as_ptr(), i32::from(qa_mode)) };
+        if ok == 0 {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(())
+    }
+}
+
+impl Api {
+    unsafe fn from_library(lib: &Library) -> Result<Self, BackendError> {
+        Ok(Self {
+            abi_version: *load(lib, b"gork_backend_abi_version\0")?,
+            version: *load(lib, b"gork_backend_version\0")?,
+            webkit_version: *load(lib, b"gork_backend_webkit_version\0")?,
+            create: *load(lib, b"gork_backend_create\0")?,
+            destroy: *load(lib, b"gork_backend_destroy\0")?,
+            create_view: *load(lib, b"gork_backend_create_view\0")?,
+            destroy_view: *load(lib, b"gork_backend_destroy_view\0")?,
+            resize_view: *load(lib, b"gork_backend_resize_view\0")?,
+            load_url: *load(lib, b"gork_backend_load_url\0")?,
+            go_back: *load(lib, b"gork_backend_go_back\0")?,
+            go_forward: *load(lib, b"gork_backend_go_forward\0")?,
+            reload: *load(lib, b"gork_backend_reload\0")?,
+            stop: *load(lib, b"gork_backend_stop\0")?,
+            sleep_view: *load(lib, b"gork_backend_sleep_view\0")?,
+            wake_view: *load(lib, b"gork_backend_wake_view\0")?,
+            view_is_sleeping: *load(lib, b"gork_backend_view_is_sleeping\0")?,
+            write_minidump: *load(lib, b"gork_backend_write_minidump\0")?,
+            tick_idle: *load(lib, b"gork_backend_tick_idle\0")?,
+        })
+    }
+}
+
+unsafe fn load<'a, T>(
+    lib: &'a Library,
+    name: &'static [u8],
+) -> Result<libloading::Symbol<'a, T>, BackendError> {
+    lib.get(name).map_err(|_| {
+        BackendError::MissingExport(
+            std::str::from_utf8(&name[..name.len() - 1]).unwrap_or("export"),
+        )
+    })
+}
+
+impl Backend {
+    fn api(&self) -> &Api {
+        unsafe { &*self.api }
+    }
+
+    /// # Safety
+    /// `parent` must be a live parent window handle, or null on non-Windows hosts.
+    pub unsafe fn create_view(
+        &self,
+        parent: GorkHwnd,
+        url: &str,
+        callbacks: Option<&GorkViewCallbacks>,
+    ) -> Result<ViewHandle, BackendError> {
+        let url = CString::new(url).map_err(|_| BackendError::InvalidString)?;
+        let cb = callbacks
+            .map(|c| c as *const GorkViewCallbacks)
+            .unwrap_or(ptr::null());
+        let hwnd = (self.api().create_view)(self.raw, parent, url.as_ptr(), cb);
+        if hwnd.is_null() {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(ViewHandle(hwnd))
+    }
+
+    pub fn destroy_view(&self, view: ViewHandle) {
+        unsafe { (self.api().destroy_view)(self.raw, view.0) }
+    }
+
+    pub fn resize_view(&self, view: ViewHandle, rect: GorkViewRect) {
+        unsafe { (self.api().resize_view)(self.raw, view.0, rect) }
+    }
+
+    pub fn load_url(&self, view: ViewHandle, url: &str) -> Result<(), BackendError> {
+        let url = CString::new(url).map_err(|_| BackendError::InvalidString)?;
+        let ok = unsafe { (self.api().load_url)(self.raw, view.0, url.as_ptr()) };
+        if ok == 0 {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(())
+    }
+
+    pub fn go_back(&self, view: ViewHandle) {
+        unsafe { (self.api().go_back)(self.raw, view.0) }
+    }
+
+    pub fn go_forward(&self, view: ViewHandle) {
+        unsafe { (self.api().go_forward)(self.raw, view.0) }
+    }
+
+    pub fn reload(&self, view: ViewHandle, bypass_cache: bool) {
+        unsafe { (self.api().reload)(self.raw, view.0, i32::from(bypass_cache)) }
+    }
+
+    pub fn stop(&self, view: ViewHandle) {
+        unsafe { (self.api().stop)(self.raw, view.0) }
+    }
+
+    pub fn sleep_view(&self, view: ViewHandle) {
+        unsafe { (self.api().sleep_view)(self.raw, view.0) }
+    }
+
+    pub fn wake_view(&self, view: ViewHandle) {
+        unsafe { (self.api().wake_view)(self.raw, view.0) }
+    }
+
+    pub fn view_is_sleeping(&self, view: ViewHandle) -> bool {
+        unsafe { (self.api().view_is_sleeping)(self.raw, view.0) != 0 }
+    }
+
+    pub fn tick_idle(&self, elapsed_ms: u32) {
+        unsafe { (self.api().tick_idle)(self.raw, elapsed_ms) }
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { (self.api().destroy)(self.raw) }
+            self.raw = ptr::null_mut();
+        }
+    }
+}
+
+fn optional_cstring(
+    value: Option<std::borrow::Cow<'_, str>>,
+) -> Result<Option<CString>, BackendError> {
+    match value {
+        Some(v) => Ok(Some(
+            CString::new(v.as_bytes()).map_err(|_| BackendError::InvalidString)?,
+        )),
+        None => Ok(None),
+    }
+}
+
+unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(ptr).to_string_lossy().into_owned()
+}
+
+pub fn default_backend_candidates(exe_dir: &Path) -> Vec<PathBuf> {
+    let dll = if cfg!(windows) {
+        "gork_backend.dll"
+    } else {
+        "libgork_backend.so"
+    };
+    vec![
+        exe_dir.join(dll),
+        exe_dir.join("backend").join(dll),
+        PathBuf::from(dll),
+    ]
+}

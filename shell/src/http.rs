@@ -1,0 +1,127 @@
+use windows::core::PCWSTR;
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReadData,
+    WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE,
+};
+
+/// HTTPS/HTTP POST used only after an explicit Send click.
+pub fn post_json(endpoint: &str, body: &str) -> Result<u16, String> {
+    let url = parse_url(endpoint)?;
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR::from_raw(wide("GorkBrowser/0.1").as_ptr()),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let connect = WinHttpConnect(
+            session,
+            PCWSTR::from_raw(wide(&url.host).as_ptr()),
+            url.port,
+            0,
+        );
+        if connect.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            return Err("WinHttpConnect failed".into());
+        }
+        let flags = if url.https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpOpenRequest(
+            connect,
+            PCWSTR::from_raw(wide("POST").as_ptr()),
+            PCWSTR::from_raw(wide(&url.path).as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null_mut(),
+            flags,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err("WinHttpOpenRequest failed".into());
+        }
+        let headers = wide("Content-Type: application/json\r\n");
+        let bytes = body.as_bytes();
+        let sent = WinHttpSendRequest(
+            request,
+            Some(&headers[..headers.len() - 1]),
+            Some(bytes.as_ptr() as *const _),
+            bytes.len() as u32,
+            bytes.len() as u32,
+            0,
+        );
+        if sent.is_err() || WinHttpReceiveResponse(request, std::ptr::null_mut()).is_err() {
+            let _ = WinHttpCloseHandle(request);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err("feedback POST failed".into());
+        }
+        let mut status: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let _ = windows::Win32::Networking::WinHttp::WinHttpQueryHeaders(
+            request,
+            windows::Win32::Networking::WinHttp::WINHTTP_QUERY_STATUS_CODE
+                | windows::Win32::Networking::WinHttp::WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status as *mut u32).cast()),
+            &mut size,
+            std::ptr::null_mut(),
+        );
+        let mut buf = [0u8; 64];
+        let mut read = 0u32;
+        let _ = WinHttpReadData(
+            request,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+            &mut read,
+        );
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        let _ = WinHttpCloseHandle(session);
+        Ok(status as u16)
+    }
+}
+
+struct ParsedUrl {
+    https: bool,
+    host: String,
+    port: u16,
+    path: String,
+}
+
+fn parse_url(endpoint: &str) -> Result<ParsedUrl, String> {
+    let (https, rest) = if let Some(rest) = endpoint.strip_prefix("https://") {
+        (true, rest)
+    } else if let Some(rest) = endpoint.strip_prefix("http://") {
+        (false, rest)
+    } else {
+        return Err("feedback endpoint must be http(s)".into());
+    };
+    let (hostport, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, port) = if let Some((h, p)) = hostport.split_once(':') {
+        (
+            h.to_string(),
+            p.parse().unwrap_or(if https { 443 } else { 80 }),
+        )
+    } else {
+        (hostport.to_string(), if https { 443 } else { 80 })
+    };
+    Ok(ParsedUrl {
+        https,
+        host,
+        port,
+        path: format!("/{path}"),
+    })
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}

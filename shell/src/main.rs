@@ -1,0 +1,37 @@
+fn main() {
+    #[cfg(not(windows))]
+    {
+        eprintln!("gork-browser is a Windows-only application.");
+        std::process::exit(2);
+    }
+
+    #[cfg(windows)]
+    {
+        if let Err(err) = app::run() {
+            eprintln!("gork-browser failed: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(windows)]
+extern crate windows_core;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod chrome;
+#[cfg(windows)]
+mod crash_ui;
+#[cfg(windows)]
+mod feedback_ui;
+#[cfg(windows)]
+mod http;
+#[cfg(windows)]
+mod theme;
+#[cfg(windows)]
+mod titlebar;
+#[cfg(windows)]
+mod uia;
+#[cfg(windows)]
+mod winutil;

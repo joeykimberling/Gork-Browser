@@ -1,0 +1,40 @@
+#pragma once
+
+#include "gork_backend.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct GorkEngine GorkEngine;
+
+typedef struct GorkEngineVTable {
+    uint32_t abi_version;
+    GorkEngine* (*create)(const char* user_data_dir);
+    void (*destroy)(GorkEngine* engine);
+    GorkHwnd (*create_view)(GorkEngine* engine, GorkHwnd parent, const char* url, const GorkViewCallbacks* callbacks);
+    void (*destroy_view)(GorkEngine* engine, GorkHwnd view);
+    void (*resize_view)(GorkEngine* engine, GorkHwnd view, GorkViewRect rect);
+    int (*load_url)(GorkEngine* engine, GorkHwnd view, const char* url);
+    void (*go_back)(GorkEngine* engine, GorkHwnd view);
+    void (*go_forward)(GorkEngine* engine, GorkHwnd view);
+    void (*reload)(GorkEngine* engine, GorkHwnd view, int bypass_cache);
+    void (*stop)(GorkEngine* engine, GorkHwnd view);
+    void (*sleep_view)(GorkEngine* engine, GorkHwnd view);
+    void (*wake_view)(GorkEngine* engine, GorkHwnd view);
+    int (*view_is_sleeping)(GorkEngine* engine, GorkHwnd view);
+    const char* (*webkit_version)(void);
+} GorkEngineVTable;
+
+#if defined(_WIN32) && defined(GORK_ENGINE_EXPORTS)
+#  define GORK_ENGINE_API __declspec(dllexport)
+#else
+#  define GORK_ENGINE_API
+#endif
+
+/* Single plugin export. WebKit-only; there is no CEF/Blink counterpart. */
+GORK_ENGINE_API const GorkEngineVTable* GorkCreateEngine(void);
+
+#ifdef __cplusplus
+}
+#endif

@@ -1,0 +1,13 @@
+[package]
+name = "gork-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Safe runtime loader for gork_backend.dll"
+
+[dependencies]
+gork-backend-sys.workspace = true
+libloading.workspace = true
+thiserror.workspace = true

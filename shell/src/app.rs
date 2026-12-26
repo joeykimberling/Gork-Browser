@@ -440,6 +440,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return hit_test(hwnd, lparam, 44);
     }
 
+    // DestroyWindow re-enters this proc with WM_DESTROY. Handle close/destroy
+    // before borrowing App so the close path cannot use a dropped pointer.
+    if msg == WM_CLOSE {
+        if let Some(app) = app_mut(hwnd) {
+            clear_crash_marker(&app.user_data_dir);
+        }
+        let _ = DestroyWindow(hwnd);
+        return LRESULT(0);
+    }
+    if msg == WM_DESTROY {
+        if let Some(raw) = take_app(hwnd) {
+            drop(Box::from_raw(raw));
+        }
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
+
     let Some(app) = app_mut(hwnd) else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
@@ -483,18 +500,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-        }
-        WM_CLOSE => {
-            clear_crash_marker(&app.user_data_dir);
-            let _ = DestroyWindow(hwnd);
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            if let Some(raw) = take_app(hwnd) {
-                drop(Box::from_raw(raw));
-            }
-            PostQuitMessage(0);
-            LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }

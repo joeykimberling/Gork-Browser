@@ -128,8 +128,11 @@ try {
         Stop-QaBrowserTree -RootPid $proc.Id
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
     }
-    Add-QaCase -Summary $summary -Id 'S6' -Status $(if ($proc.ExitCode -eq 0) { 'pass' } else { 'fail' })
-    if ($proc.ExitCode -ne 0) {
+    $proc.Refresh()
+    $exitCode = $proc.ExitCode
+    Add-QaCase -Summary $summary -Id 'S6' -Status $(if ($exitCode -eq 0) { 'pass' } else { 'fail' })
+    if ($exitCode -ne 0) {
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "S6 exit code $exitCode"
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
     }
 

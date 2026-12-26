@@ -145,7 +145,8 @@ function Get-QaHttpContext {
     )
     if (-not $Listener.IsListening) { return $null }
     if (-not $script:QaHttpAccept) {
-        $script:QaHttpAccept = $Listener.BeginGetContext($null, $null)
+        $callback = [System.AsyncCallback]$null
+        $script:QaHttpAccept = $Listener.BeginGetContext($callback, $null)
     }
     if (-not $script:QaHttpAccept.AsyncWaitHandle.WaitOne($WaitMs)) {
         return $null

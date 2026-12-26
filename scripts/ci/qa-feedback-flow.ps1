@@ -85,8 +85,11 @@ try {
     # No automatic transmission: mock must still be empty before any user confirm.
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: stopping listener'
     Stop-QaHttpListener -Listener $listener
-    $json = if (@($items).Count -eq 0) { '[]' } else { @($items) | ConvertTo-Json -Depth 6 }
-    $json | Set-Content $requestsPath -Encoding utf8
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: writing requests'
+    '[]' | Set-Content $requestsPath -Encoding utf8
+    if (@($items).Count -gt 0) {
+        (@($items) | ConvertTo-Json -Depth 6) | Set-Content $requestsPath -Encoding utf8
+    }
 
     if (@($items).Count -gt 0) {
         Add-QaCase -Summary $summary -Id 'F1' -Status 'fail' -Evidence @('feedback-mock/requests.json')

@@ -158,11 +158,13 @@ function Get-QaHttpContext {
 function Stop-QaHttpListener {
     param($Listener)
     try {
-        if ($Listener -and $Listener.IsListening) {
-            $Listener.Abort()
+        if ($null -ne $Listener) {
+            $Listener.Close()
         }
     }
-    catch { }
+    catch {
+        try { $Listener.Abort() } catch { }
+    }
     $script:QaHttpTask = $null
 }
 

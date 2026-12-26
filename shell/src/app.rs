@@ -454,6 +454,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_DESTROY {
+        if let Some(app) = app_mut(hwnd) {
+            app.painter.discard();
+            app.view = None;
+        }
         // Drop App after the message loop. Destroying D2D/COM/DLL state inside
         // this callback can raise STATUS_FATAL_USER_CALLBACK_EXCEPTION.
         PostQuitMessage(0);

@@ -100,7 +100,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
     if (it == engine->views.end())
         return;
 #if defined(_WIN32)
-    if (it->second.hwnd)
+    if (it->second.hwnd && IsWindow(it->second.hwnd))
         DestroyWindow(it->second.hwnd);
 #endif
     engine->views.erase(it);

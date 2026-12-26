@@ -121,7 +121,49 @@ function Get-QaProcessSample {
             peak_working_set_mib     = $peak
         }
     }
-    return $rows
+    return @($rows)
+}
+
+function Get-QaMetricSum {
+    param(
+        [object[]]$Rows,
+        [Parameter(Mandatory = $true)][string]$Property
+    )
+    $values = @($Rows | ForEach-Object { $_.$Property } | Where-Object { $null -ne $_ })
+    if ($values.Count -eq 0) { return 0 }
+    return ($values | Measure-Object -Sum).Sum
+}
+
+# HttpListener has no Pending() method. Keep one outstanding BeginGetContext
+# so QA loops can poll without blocking the browser under test.
+$script:QaHttpAccept = $null
+
+function Get-QaHttpContext {
+    param(
+        [Parameter(Mandatory = $true)]$Listener,
+        [int]$WaitMs = 0
+    )
+    if (-not $Listener.IsListening) { return $null }
+    if (-not $script:QaHttpAccept) {
+        $script:QaHttpAccept = $Listener.BeginGetContext($null, $null)
+    }
+    if (-not $script:QaHttpAccept.AsyncWaitHandle.WaitOne($WaitMs)) {
+        return $null
+    }
+    $ctx = $Listener.EndGetContext($script:QaHttpAccept)
+    $script:QaHttpAccept = $null
+    return $ctx
+}
+
+function Stop-QaHttpListener {
+    param($Listener)
+    if ($script:QaHttpAccept) {
+        try { $Listener.Abort() } catch { }
+        $script:QaHttpAccept = $null
+    }
+    elseif ($Listener -and $Listener.IsListening) {
+        $Listener.Stop()
+    }
 }
 
 function Get-QaDescendantPids {

@@ -59,8 +59,9 @@ try {
 
     function Serve-PendingFixtures {
         param($Listener, $Root, $Log)
-        while ($Listener.Pending()) {
-            $ctx = $Listener.GetContext()
+        while ($true) {
+            $ctx = Get-QaHttpContext -Listener $Listener -WaitMs 0
+            if (-not $ctx) { break }
             $req = $ctx.Request
             $path = $req.Url.AbsolutePath
             (@{ t = (Get-Date).ToString('o'); method = $req.HttpMethod; path = $path; ua = $req.UserAgent } | ConvertTo-Json -Compress) | Add-Content $Log
@@ -94,7 +95,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
     if (-not $hwnd) {
-        $listener.Stop()
+        Stop-QaHttpListener -Listener $listener
         Stop-QaBrowserTree -RootPid $proc.Id
         Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'fail'
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
@@ -114,7 +115,7 @@ try {
             Start-Sleep -Milliseconds 100
         }
         if (-not $hwnd) {
-            $listener.Stop()
+            Stop-QaHttpListener -Listener $listener
             Add-QaCase -Summary $summary -Id "A-CYCLE-$i" -Status 'fail'
             Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
         }
@@ -122,15 +123,15 @@ try {
     Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass'
 
     $pids = Get-QaDescendantPids -RootPid $proc.Id
-    $sample = Get-QaProcessSample -Pids $pids
-    $summary.ram.single_tab_tree_pws_mib = (($sample | Measure-Object -Property private_working_set_mib -Sum).Sum)
+    $sample = @(Get-QaProcessSample -Pids $pids)
+    $summary.ram.single_tab_tree_pws_mib = Get-QaMetricSum -Rows $sample -Property private_working_set_mib
     $summary.ram.status = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
     Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @(
         @{ id = 'R2'; name = 'active_single_tab'; sampled_at = Get-QaNow; processes = $sample; status = $summary.ram.status }
     )
 
     Stop-QaBrowserTree -RootPid $proc.Id
-    $listener.Stop()
+    Stop-QaHttpListener -Listener $listener
 
     Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode 0
 }

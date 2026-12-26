@@ -37,8 +37,9 @@ try {
 
     function Receive-FeedbackMock {
         param($Listener, $Items)
-        while ($Listener.Pending()) {
-            $ctx = $Listener.GetContext()
+        while ($true) {
+            $ctx = Get-QaHttpContext -Listener $Listener -WaitMs 0
+            if (-not $ctx) { break }
             $reader = New-Object IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
             $body = $reader.ReadToEnd()
             $Items.Add(@{
@@ -57,7 +58,7 @@ try {
 
     $exe = Find-GorkBrowserExe -PackageRoot $PackageRoot
     if (-not $exe) {
-        $listener.Stop()
+        Stop-QaHttpListener -Listener $listener
         '[]' | Set-Content $requestsPath -Encoding utf8
         Invoke-QaBootstrapSkip -Summary $summary -ArtifactRoot $ArtifactRoot -Reason 'gork-browser.exe is not packaged yet; feedback mock plumbing is ready.'
     }
@@ -67,7 +68,7 @@ try {
     $proc = Start-Process -FilePath $exe -ArgumentList @("--user-data-dir=$profile", '--qa-mode', "--feedback-endpoint=$endpoint") -WorkingDirectory (Split-Path $exe) -PassThru
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
     if (-not $hwnd) {
-        $listener.Stop()
+        Stop-QaHttpListener -Listener $listener
         Stop-QaBrowserTree -RootPid $proc.Id
         Add-QaCase -Summary $summary -Id 'F-LAUNCH' -Status 'fail'
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
@@ -79,7 +80,7 @@ try {
         Start-Sleep -Milliseconds 100
     }
     # No automatic transmission: mock must still be empty before any user confirm.
-    $listener.Stop()
+    Stop-QaHttpListener -Listener $listener
     ($items | ConvertTo-Json -Depth 6) | Set-Content $requestsPath -Encoding utf8
 
     if (@($items).Count -gt 0) {

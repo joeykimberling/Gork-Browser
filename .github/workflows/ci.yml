@@ -137,6 +137,13 @@ jobs:
           if (-not ($dlls | Where-Object Name -eq 'gork_backend.dll')) { throw "gork_backend.dll was not produced" }
           if (-not ($dlls | Where-Object Name -eq 'gork_engine_wk.dll')) { throw "gork_engine_wk.dll was not produced" }
 
+      - name: Test C++ backend
+        if: steps.layout.outputs.backend == 'true'
+        shell: pwsh
+        run: |
+          ctest --test-dir build/backend -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw "CTest failed" }
+
       - name: Install Rust target
         if: steps.layout.outputs.cargo == 'true'
         uses: dtolnay/rust-toolchain@stable

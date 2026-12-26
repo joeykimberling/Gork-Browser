@@ -89,9 +89,9 @@ GorkHwnd engine_create_native_view(
     if (view.callbacks.on_title_changed)
         view.callbacks.on_title_changed(view.callbacks.user, view.title.c_str());
 
-    GorkHwnd hwnd = view.hwnd;
-    engine->views[hwnd] = std::move(view);
-    return hwnd;
+    GorkHwnd view_hwnd = view.hwnd;
+    engine->views[view_hwnd] = std::move(view);
+    return view_hwnd;
 }
 
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)

@@ -10,6 +10,12 @@ on:
   schedule:
     # Weekly Sunday 06:17 UTC
     - cron: '17 6 * * 0'
+  push:
+    branches:
+      - main
+    paths:
+      - 'scripts/ci/webkit-sdk-pin.json'
+      - 'ports/webkit-win/WEBKIT_REF'
 
 permissions:
   contents: write

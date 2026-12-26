@@ -97,7 +97,8 @@ pub fn run() -> windows::core::Result<()> {
         )?;
 
         let app = Box::new(App::new(hwnd, args, user_data_dir)?);
-        set_app(hwnd, Box::into_raw(app));
+        let raw = Box::into_raw(app);
+        set_app(hwnd, raw);
         if let Some(app) = app_mut(hwnd) {
             app.bootstrap()?;
         }
@@ -108,6 +109,8 @@ pub fn run() -> windows::core::Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        set_app(hwnd, std::ptr::null_mut());
+        drop(Box::from_raw(raw));
     }
     Ok(())
 }
@@ -445,14 +448,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_CLOSE {
         if let Some(app) = app_mut(hwnd) {
             clear_crash_marker(&app.user_data_dir);
+            if let (Some(backend), Some(view)) = (app.backend.as_ref(), app.view) {
+                backend.destroy_view(view);
+            }
+            app.view = None;
         }
         let _ = DestroyWindow(hwnd);
         return LRESULT(0);
     }
     if msg == WM_DESTROY {
-        if let Some(raw) = take_app(hwnd) {
-            drop(Box::from_raw(raw));
-        }
+        // Drop App after the message loop. Destroying D2D/COM/DLL state inside
+        // this callback can raise STATUS_FATAL_USER_CALLBACK_EXCEPTION.
         PostQuitMessage(0);
         return LRESULT(0);
     }
@@ -532,17 +538,6 @@ unsafe fn app_mut(hwnd: HWND) -> Option<&'static mut App> {
         None
     } else {
         Some(&mut *ptr)
-    }
-}
-
-unsafe fn take_app(hwnd: HWND) -> Option<*mut App> {
-    let ptr =
-        windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
-    windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-    if ptr.is_null() {
-        None
-    } else {
-        Some(ptr)
     }
 }
 

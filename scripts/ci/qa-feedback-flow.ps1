@@ -81,7 +81,8 @@ try {
     }
     # No automatic transmission: mock must still be empty before any user confirm.
     Stop-QaHttpListener -Listener $listener
-    ($items | ConvertTo-Json -Depth 6) | Set-Content $requestsPath -Encoding utf8
+    $json = if (@($items).Count -eq 0) { '[]' } else { @($items) | ConvertTo-Json -Depth 6 }
+    $json | Set-Content $requestsPath -Encoding utf8
 
     if (@($items).Count -gt 0) {
         Add-QaCase -Summary $summary -Id 'F1' -Status 'fail' -Evidence @('feedback-mock/requests.json')

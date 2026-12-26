@@ -134,9 +134,9 @@ function Get-QaMetricSum {
     return ($values | Measure-Object -Sum).Sum
 }
 
-# HttpListener has no Pending() method. Keep one outstanding BeginGetContext
+# HttpListener has no Pending() method. Keep one outstanding GetContextAsync
 # so QA loops can poll without blocking the browser under test.
-$script:QaHttpAccept = $null
+$script:QaHttpTask = $null
 
 function Get-QaHttpContext {
     param(
@@ -144,27 +144,26 @@ function Get-QaHttpContext {
         [int]$WaitMs = 0
     )
     if (-not $Listener.IsListening) { return $null }
-    if (-not $script:QaHttpAccept) {
-        $callback = [System.AsyncCallback]$null
-        $script:QaHttpAccept = $Listener.BeginGetContext($callback, $null)
+    if (-not $script:QaHttpTask) {
+        $script:QaHttpTask = $Listener.GetContextAsync()
     }
-    if (-not $script:QaHttpAccept.AsyncWaitHandle.WaitOne($WaitMs)) {
+    if (-not $script:QaHttpTask.Wait([int]$WaitMs)) {
         return $null
     }
-    $ctx = $Listener.EndGetContext($script:QaHttpAccept)
-    $script:QaHttpAccept = $null
+    $ctx = $script:QaHttpTask.Result
+    $script:QaHttpTask = $null
     return $ctx
 }
 
 function Stop-QaHttpListener {
     param($Listener)
-    if ($script:QaHttpAccept) {
-        try { $Listener.Abort() } catch { }
-        $script:QaHttpAccept = $null
+    try {
+        if ($Listener -and $Listener.IsListening) {
+            $Listener.Abort()
+        }
     }
-    elseif ($Listener -and $Listener.IsListening) {
-        $Listener.Stop()
-    }
+    catch { }
+    $script:QaHttpTask = $null
 }
 
 function Get-QaDescendantPids {

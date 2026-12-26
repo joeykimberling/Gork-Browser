@@ -1,0 +1,312 @@
+name: ci
+
+# QA harness exit codes (gating jobs fail on any non-zero):
+#   0 pass
+#   1 assertion failure
+#   2 infrastructure failure
+#   3 crash or hang
+#   4 zero-telemetry violation
+#   5 RAM regression (record_only, non-gating, while qa/ram-baseline.json has no baseline numbers)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      use_stub_webkit:
+        description: Build backend with -DGORK_USE_STUB_WEBKIT=ON
+        required: false
+        type: boolean
+        default: false
+      require_webkit_sdk:
+        description: Fail fast if the keyed webkit-sdk Release asset is missing
+        required: false
+        type: boolean
+        default: false
+      webkit_ref:
+        description: Optional WebKit ref override used only for SDK key lookup
+        required: false
+        type: string
+  schedule:
+    # Nightly 07:41 UTC — includes qa-compat-tier-b
+    - cron: '41 7 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      package_ready: ${{ steps.stage.outputs.package_ready }}
+      shell_present: ${{ steps.stage.outputs.shell_present }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner probe
+        shell: pwsh
+        run: ./scripts/ci/runner-probe.ps1
+
+      - name: Validate CI YAML and PowerShell plumbing
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pyyaml
+          ./scripts/ci/validate-ci.ps1
+
+      - name: Detect bootstrap layout
+        id: layout
+        shell: pwsh
+        run: |
+          $cargo = if (Test-Path 'Cargo.toml') { 'true' } else { 'false' }
+          $backend = if (Test-Path 'backend/CMakeLists.txt') { 'true' } else { 'false' }
+          "cargo=$cargo" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "backend=$backend" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($cargo -ne 'true') {
+            @"
+          ## Bootstrap note
+          ``Cargo.toml`` is not present yet. Rust fmt/clippy/test/build steps are skipped on this ops PR.
+          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+          if ($backend -ne 'true') {
+            @"
+          ## Bootstrap note
+          ``backend/CMakeLists.txt`` is not present yet. C++ backend build is skipped on this ops PR.
+          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Resolve WebKit SDK vs stub
+        id: webkit
+        if: steps.layout.outputs.backend == 'true'
+        shell: pwsh
+        run: |
+          $stub = '${{ github.event.inputs.use_stub_webkit }}'
+          $require = '${{ github.event.inputs.require_webkit_sdk }}'
+          $ref = '${{ github.event.inputs.webkit_ref }}'
+          if ($ref) { $env:GORK_WEBKIT_REF = $ref }
+          ./scripts/ci/resolve-webkit-mode.ps1 -UseStubWebKit $stub -RequireWebKitSdk $require
+
+      - name: Cache restored WebKit SDK
+        if: steps.layout.outputs.backend == 'true' && steps.webkit.outputs.mode == 'sdk'
+        uses: actions/cache@v4
+        with:
+          path: webkit-sdk
+          key: webkit-sdk-${{ steps.webkit.outputs.sdk_key }}-${{ runner.os }}
+
+      - name: Restore keyed WebKit SDK release
+        if: steps.layout.outputs.backend == 'true' && steps.webkit.outputs.mode == 'sdk' && !hashFiles('webkit-sdk/bin/WebKit2.dll')
+        shell: pwsh
+        run: ./scripts/ci/fetch-webkit-sdk.ps1 -WebKitRef "${{ github.event.inputs.webkit_ref }}" -Destination "$pwd\webkit-sdk"
+
+      - name: Set up MSVC x64
+        if: steps.layout.outputs.backend == 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build C++ backend
+        if: steps.layout.outputs.backend == 'true'
+        shell: pwsh
+        run: |
+          $cmakeArgs = @(
+            '-S', 'backend',
+            '-B', 'build/backend',
+            '-G', 'Ninja',
+            '-DCMAKE_BUILD_TYPE=Release'
+          )
+          if ('${{ steps.webkit.outputs.mode }}' -eq 'sdk') {
+            $sdk = (Resolve-Path 'webkit-sdk').Path
+            $cmakeArgs += "-DGORK_WEBKIT_SDK_DIR=$sdk"
+          } else {
+            $cmakeArgs += '-DGORK_USE_STUB_WEBKIT=ON'
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build build/backend --config Release
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+          $dlls = Get-ChildItem -Path build/backend -Recurse -File | Where-Object { $_.Name -in @('gork_backend.dll', 'gork_engine_wk.dll') }
+          if (-not ($dlls | Where-Object Name -eq 'gork_backend.dll')) { throw "gork_backend.dll was not produced" }
+          if (-not ($dlls | Where-Object Name -eq 'gork_engine_wk.dll')) { throw "gork_engine_wk.dll was not produced" }
+
+      - name: Install Rust target
+        if: steps.layout.outputs.cargo == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        if: steps.layout.outputs.cargo == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt
+        if: steps.layout.outputs.cargo == 'true'
+        shell: pwsh
+        run: cargo fmt --check
+
+      - name: cargo clippy
+        if: steps.layout.outputs.cargo == 'true'
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        if: steps.layout.outputs.cargo == 'true'
+        shell: pwsh
+        run: cargo test --workspace --target x86_64-pc-windows-msvc
+
+      - name: cargo build --release
+        if: steps.layout.outputs.cargo == 'true'
+        shell: pwsh
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Stage portable zip
+        id: stage
+        shell: pwsh
+        run: |
+          $sdk = ''
+          if (Test-Path 'webkit-sdk/bin/WebKit2.dll') { $sdk = (Resolve-Path 'webkit-sdk').Path }
+          ./scripts/ci/stage-portable-zip.ps1 -SdkDir $sdk
+          $zip = 'gork-browser-win-x64.zip'
+          if (-not (Test-Path $zip)) { throw "portable zip missing" }
+          "package_ready=true" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $shell = if (Test-Path 'dist/gork-browser-win-x64/gork-browser.exe') { 'true' } else { 'false' }
+          "shell_present=$shell" | Out-File $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if ($shell -ne 'true') {
+            @"
+          ## Portable package
+          ``gork-browser.exe`` is not staged yet. The zip still uploads so QA jobs can download it and skip launch cases until the bootstrap PR lands.
+          "@ | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
+      - name: Verify zero CEF/Blink binaries
+        shell: pwsh
+        run: ./scripts/ci/check-no-cef.ps1 -Path gork-browser-win-x64.zip
+
+      - name: Upload portable package
+        uses: actions/upload-artifact@v4
+        with:
+          name: gork-browser-win-x64
+          path: gork-browser-win-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  qa-smoke:
+    name: qa-smoke
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gork-browser-win-x64
+      - name: Run smoke QA
+        id: qa
+        shell: pwsh
+        run: ./scripts/ci/qa-smoke.ps1 -PackageZip "$pwd\gork-browser-win-x64.zip"
+      - name: Upload qa-artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-artifacts-qa-smoke-${{ github.run_id }}-${{ github.sha }}
+          path: qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  qa-zero-telemetry:
+    name: qa-zero-telemetry
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gork-browser-win-x64
+      - name: Run zero-telemetry QA
+        shell: pwsh
+        run: ./scripts/ci/qa-zero-telemetry.ps1 -PackageZip "$pwd\gork-browser-win-x64.zip"
+      - name: Upload qa-artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-artifacts-qa-zero-telemetry-${{ github.run_id }}-${{ github.sha }}
+          path: qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  qa-compat-tier-a:
+    name: qa-compat-tier-a
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gork-browser-win-x64
+      - name: Run Tier A QA
+        shell: pwsh
+        run: ./scripts/ci/qa-compat-tier-a.ps1 -PackageZip "$pwd\gork-browser-win-x64.zip"
+      - name: Upload qa-artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-artifacts-qa-compat-tier-a-${{ github.run_id }}-${{ github.sha }}
+          path: qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  qa-feedback-flow:
+    name: qa-feedback-flow
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gork-browser-win-x64
+      - name: Run feedback-flow QA
+        shell: pwsh
+        run: ./scripts/ci/qa-feedback-flow.ps1 -PackageZip "$pwd\gork-browser-win-x64.zip"
+      - name: Upload qa-artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-artifacts-qa-feedback-flow-${{ github.run_id }}-${{ github.sha }}
+          path: qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+
+  qa-compat-tier-b:
+    name: qa-compat-tier-b
+    needs: build
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gork-browser-win-x64
+      - name: Run Tier B QA
+        shell: pwsh
+        run: ./scripts/ci/qa-compat-tier-b.ps1 -PackageZip "$pwd\gork-browser-win-x64.zip"
+      - name: Upload qa-artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-artifacts-qa-compat-tier-b-${{ github.run_id }}-${{ github.sha }}
+          path: qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 14

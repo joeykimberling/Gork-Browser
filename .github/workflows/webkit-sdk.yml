@@ -1,0 +1,126 @@
+name: webkit-sdk
+
+on:
+  workflow_dispatch:
+    inputs:
+      webkit_ref:
+        description: Optional WebKit git ref (SHA, tag, or branch). Defaults to ports/webkit-win/WEBKIT_REF or scripts/ci/webkit-sdk-pin.json.
+        required: false
+        type: string
+  schedule:
+    # Weekly Sunday 06:17 UTC
+    - cron: '17 6 * * 0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: webkit-sdk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-sdk:
+    name: build-sdk
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLANG_CL_VERSION: '20.1.8'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner probe
+        shell: pwsh
+        run: ./scripts/ci/runner-probe.ps1
+
+      - name: Resolve WebKit ref and SDK key
+        id: key
+        shell: pwsh
+        run: ./scripts/ci/compute-webkit-sdk-key.ps1 -WebKitRef "${{ github.event.inputs.webkit_ref }}" -ResolveRemote
+
+      - name: Skip if this SDK key is already published
+        id: existing
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.key.outputs.release_tag }}"
+          $asset = "${{ steps.key.outputs.asset_name }}"
+          $exists = $false
+          try {
+            $rel = gh release view $tag --json assets | ConvertFrom-Json
+            if ($rel.assets.name -contains $asset) { $exists = $true }
+          } catch {
+            $exists = $false
+          }
+          if ($exists) {
+            Write-Host "Release $tag already has $asset; skipping rebuild."
+            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Set up MSVC x64
+        if: steps.existing.outputs.skip != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Ensure clang-cl 20.1.8
+        if: steps.existing.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+          if (-not (Test-Path $llvm)) { throw "Preinstalled LLVM clang-cl not found at $llvm" }
+          $ver = & $llvm --version | Select-Object -First 1
+          Write-Host $ver
+          if ($ver -notmatch '20\.1\.8') {
+            throw "Expected clang-cl 20.1.8, found: $ver. Clang 21+ has a WebKit mangling regression."
+          }
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build WebKit SDK
+        if: steps.existing.outputs.skip != 'true'
+        shell: pwsh
+        run: ./scripts/ci/build-webkit-sdk.ps1 -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-stage"
+
+      - name: Package SDK (strip PDBs)
+        if: steps.existing.outputs.skip != 'true'
+        id: pack
+        shell: pwsh
+        run: ./scripts/ci/package-webkit-sdk.ps1 -StageDir "$pwd\webkit-sdk-stage" -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-dist"
+
+      - name: Publish GitHub Release asset
+        if: steps.existing.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.pack.outputs.release_tag }}"
+          $zip = "${{ steps.pack.outputs.zip_path }}"
+          $sums = "${{ steps.pack.outputs.sums_path }}"
+          $notes = @"
+          WebKit Windows SDK for Gork Browser
+          key: ${{ steps.pack.outputs.sdk_key }}
+          webkit_ref: ${{ steps.key.outputs.webkit_ref }}
+          msvc: ${{ steps.key.outputs.msvc_version }}
+          clang-cl: 20.1.8
+          PORT=Win Release
+          "@
+          $existing = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip $sums --clobber
+          } else {
+            gh release create $tag $zip $sums --title $tag --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish $tag" }
+
+      - name: Upload SDK artifact
+        if: always() && steps.existing.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-sdk-${{ steps.key.outputs.sdk_key }}
+          path: |
+            webkit-sdk-dist/webkit-sdk-win-x64-*.zip
+            webkit-sdk-dist/SHA256SUMS.txt
+          if-no-files-found: ignore
+          retention-days: 14

@@ -23,7 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_B, VK_CONTROL, VK_F, VK_L, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
     GetWindowTextLengthW, GetWindowTextW, LoadCursorW, PostQuitMessage, RegisterClassW,
     SetWindowTextW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE,
@@ -449,9 +449,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if let Some(app) = app_mut(hwnd) {
             clear_crash_marker(&app.user_data_dir);
             app.painter.discard();
+            // Backend DLL unload during window teardown has been faulting the
+            // process. Leak the loaded modules until process exit reclaims them.
+            if let Some(backend) = app.backend.take() {
+                std::mem::forget(backend);
+            }
+            if let Some(lib) = app.backend_lib.take() {
+                std::mem::forget(lib);
+            }
         }
-        let _ = DestroyWindow(hwnd);
-        return LRESULT(0);
+        std::process::exit(0);
     }
     if msg == WM_DESTROY {
         if let Some(app) = app_mut(hwnd) {

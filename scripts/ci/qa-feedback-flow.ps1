@@ -86,10 +86,8 @@ try {
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: stopping listener'
     Stop-QaHttpListener -Listener $listener
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: writing requests'
-    '[]' | Set-Content $requestsPath -Encoding utf8
-    if (@($items).Count -gt 0) {
-        (@($items) | ConvertTo-Json -Depth 6) | Set-Content $requestsPath -Encoding utf8
-    }
+    [IO.File]::WriteAllText($requestsPath, '[]')
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: captured $(@($items).Count) requests"
 
     if (@($items).Count -gt 0) {
         Add-QaCase -Summary $summary -Id 'F1' -Status 'fail' -Evidence @('feedback-mock/requests.json')

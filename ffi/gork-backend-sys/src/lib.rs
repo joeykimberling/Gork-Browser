@@ -1,0 +1,60 @@
+//! Raw `extern "C"` bindings for `backend/include/gork_backend.h`.
+//!
+//! The DLL is loaded at runtime by `gork-backend`; this crate only describes
+//! the ABI so layout tests can run on Linux and Windows.
+
+#![allow(non_camel_case_types)]
+
+use std::os::raw::{c_char, c_int, c_void};
+
+pub const GORK_BACKEND_ABI_VERSION: u32 = 1;
+
+pub type GorkHwnd = *mut c_void;
+pub type GorkBackend = c_void;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GorkBackendConfig {
+    pub abi_version: u32,
+    pub user_data_dir: *const c_char,
+    pub crash_dump_dir: *const c_char,
+    pub qa_mode: c_int,
+    pub initial_url: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GorkViewCallbacks {
+    pub on_title_changed: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_url_changed: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+    pub on_loading_changed: Option<unsafe extern "C" fn(*mut c_void, c_int, f64)>,
+    pub user: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GorkViewRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub type FnAbiVersion = unsafe extern "C" fn() -> u32;
+pub type FnVersion = unsafe extern "C" fn() -> *const c_char;
+pub type FnCreate = unsafe extern "C" fn(*const GorkBackendConfig) -> *mut GorkBackend;
+pub type FnDestroy = unsafe extern "C" fn(*mut GorkBackend);
+pub type FnCreateView = unsafe extern "C" fn(
+    *mut GorkBackend,
+    GorkHwnd,
+    *const c_char,
+    *const GorkViewCallbacks,
+) -> GorkHwnd;
+pub type FnDestroyView = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);
+pub type FnResizeView = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, GorkViewRect);
+pub type FnLoadUrl = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char) -> c_int;
+pub type FnViewCmd = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);
+pub type FnReload = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int);
+pub type FnViewFlag = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> c_int;
+pub type FnWriteMinidump = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
+pub type FnTickIdle = unsafe extern "C" fn(*mut GorkBackend, u32);

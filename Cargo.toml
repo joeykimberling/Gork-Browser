@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/gork-core-types",
+    "ffi/gork-backend-sys",
+    "ffi/gork-backend",
+    "shell",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/joeykimberling/Gork-Browser"
+rust-version = "1.83"
+
+[workspace.dependencies]
+gork-core-types = { path = "crates/gork-core-types" }
+gork-backend-sys = { path = "ffi/gork-backend-sys" }
+gork-backend = { path = "ffi/gork-backend" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+percent-encoding = "2"
+thiserror = "2"
+libloading = "0.8"

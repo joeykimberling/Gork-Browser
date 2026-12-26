@@ -1,0 +1,17 @@
+[package]
+name = "gork-core-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Platform-independent Gork Browser types: CLI, omnibar, tabs, crash/feedback payloads"
+
+[dependencies]
+percent-encoding.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

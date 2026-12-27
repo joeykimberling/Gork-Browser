@@ -54,6 +54,17 @@ int extract_page_context(
     return engine_extract_page_context(engine, view, max_chars, out_buf, out_buf_len);
 }
 
+int autofill_credentials(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* username_utf8,
+    const char* password_utf8,
+    const char* expected_origin_utf8)
+{
+    return engine_autofill_credentials(
+        engine, view, username_utf8, password_utf8, expected_origin_utf8);
+}
+
 void stop(GorkEngine* engine, GorkHwnd view)
 {
     engine_stop_native_view(engine, view);
@@ -114,6 +125,7 @@ const GorkEngineVTable kVTable = {
     &url_is_blocked,
     &last_reload_bypass_cache,
     &extract_page_context,
+    &autofill_credentials,
 };
 
 }  // namespace

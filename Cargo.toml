@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gork-core-types",
     "crates/gork-adblock",
+    "crates/gork-passwords",
     "ffi/gork-backend-sys",
     "ffi/gork-backend",
     "shell",
@@ -18,6 +19,7 @@ rust-version = "1.83"
 [workspace.dependencies]
 gork-core-types = { path = "crates/gork-core-types" }
 gork-adblock = { path = "crates/gork-adblock" }
+gork-passwords = { path = "crates/gork-passwords" }
 gork-backend-sys = { path = "ffi/gork-backend-sys" }
 gork-backend = { path = "ffi/gork-backend" }
 serde = { version = "1", features = ["derive"] }

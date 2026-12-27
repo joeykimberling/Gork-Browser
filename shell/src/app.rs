@@ -9,8 +9,9 @@ use gork_adblock::load_rules;
 use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
 use gork_backend_sys::GorkViewCallbacks;
 use gork_core_types::ask_gork::{
-    grok_handoff_status, plan_grok_handoff, AskGorkMode, AskGorkState, GrokAuthState,
-    GrokHandoffPlan, ASK_GORK_CALLBACK_TAB_ID, GROK_SIGN_IN_URL,
+    ask_gork_dispatch_after_clipboard, grok_handoff_status, plan_grok_handoff,
+    AskGorkDispatchResult, AskGorkMode, AskGorkState, GrokAuthState, GrokHandoffPlan,
+    ASK_GORK_CALLBACK_TAB_ID, ASK_GORK_CLIPBOARD_ERROR, GROK_SIGN_IN_URL,
 };
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
@@ -18,12 +19,17 @@ use gork_core_types::layout::{
     DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP,
     SIDEBAR_NAV_ROW_DIP,
 };
+use gork_core_types::passwords::{PasswordDropdownRow, PasswordDropdownState};
 use gork_core_types::settings::BrowserSettings;
 use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
     clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
     EnvironmentInfo, SplitPane, TabId,
+};
+use gork_passwords::{
+    detect_apple_passwords, normalized_https_origin, origins_match, ApplePasswordsStatus,
+    PasswordVault,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -35,8 +41,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_B, VK_C, VK_CONTROL,
-    VK_D, VK_E, VK_ESCAPE, VK_F, VK_G, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S,
-    VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
+    VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_G, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R,
+    VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_UP, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
@@ -56,7 +62,7 @@ use crate::ask_gork::{
     WM_ASK_GORK_MODE_GENERAL, WM_ASK_GORK_MODE_THIS_PAGE, WM_ASK_GORK_SIGN_IN, WM_ASK_GORK_SUBMIT,
     WM_ASK_GORK_SUMMARIZE,
 };
-use crate::backend_ffi::extract_page_context;
+use crate::backend_ffi::{autofill_credentials, extract_page_context};
 use crate::chrome::ChromePainter;
 use crate::crash_handler;
 use crate::crash_ui::{
@@ -72,7 +78,12 @@ use crate::layout::{
     split_ratio_from_pointer,
 };
 use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE};
-use crate::settings_ui::{SettingsWindow, WM_ADBLOCK_UPDATED, WM_SETTINGS_SAVED};
+use crate::passwords_ui::{
+    PasswordsDropdown, WM_PASSWORDS_CLOSED, WM_PASSWORDS_MOVE, WM_PASSWORDS_SELECT,
+};
+use crate::settings_ui::{
+    SettingsWindow, WM_ADBLOCK_UPDATED, WM_PASSWORDS_VAULT_CLEARED, WM_SETTINGS_SAVED,
+};
 use crate::sidebar::{hit_test_sidebar_px, SidebarClick};
 use crate::theme::Theme;
 use crate::titlebar::{apply_backdrop, handle_nccalcsize, hit_test, scale};
@@ -114,6 +125,10 @@ struct App {
     grok_view: Option<ViewHandleWrap>,
     grok_ctx: *mut ViewCallbackCtx,
     grok_session_open: bool,
+    passwords: PasswordDropdownState,
+    passwords_ui: Option<PasswordsDropdown>,
+    passwords_vault: Option<PasswordVault>,
+    password_match_indices: Vec<usize>,
 }
 
 struct ViewCallbackCtx {
@@ -186,6 +201,10 @@ pub fn run() -> windows::core::Result<()> {
                 || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
             if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
                 if let Some(app) = app_mut(hwnd) {
+                    if app.passwords.open && passwords_escape_scope(hwnd, &msg, app) {
+                        app.dismiss_passwords();
+                        continue;
+                    }
                     if app.ask_gork.open && ask_gork_escape_scope(hwnd, &msg, app) {
                         app.dismiss_ask_gork();
                         continue;
@@ -193,6 +212,27 @@ pub fn run() -> windows::core::Result<()> {
                     if app.session.glance.is_some() && glance_escape_scope(hwnd, &msg, app) {
                         app.dismiss_glance();
                         continue;
+                    }
+                }
+            }
+            if msg.message == WM_KEYDOWN {
+                if let Some(app) = app_mut(hwnd) {
+                    if app.passwords.open && passwords_escape_scope(hwnd, &msg, app) {
+                        match msg.wParam.0 as u16 {
+                            vk if vk == VK_DOWN.0 => {
+                                app.move_passwords_selection(true);
+                                continue;
+                            }
+                            vk if vk == VK_UP.0 => {
+                                app.move_passwords_selection(false);
+                                continue;
+                            }
+                            vk if vk == VK_RETURN.0 => {
+                                app.autofill_selected_password();
+                                continue;
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -269,6 +309,10 @@ impl App {
             grok_view: None,
             grok_ctx: ptr::null_mut(),
             grok_session_open: false,
+            passwords: PasswordDropdownState::default(),
+            passwords_ui: None,
+            passwords_vault: None,
+            password_match_indices: Vec::new(),
         })
     }
 
@@ -828,12 +872,14 @@ impl App {
     }
 
     fn activate_current_tab(&mut self) {
+        self.dismiss_passwords();
         self.focus_active_view();
         self.sync_omnibar();
         self.persist_session();
     }
 
     fn navigate_to(&mut self, url: &str) {
+        self.dismiss_passwords();
         if let Some(tab) = self.session.active_tab_mut() {
             tab.url = url.to_string();
             tab.title = url.to_string();
@@ -877,18 +923,21 @@ impl App {
     }
 
     fn go_back(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_back(view.0);
         }
     }
 
     fn go_forward(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_forward(view.0);
         }
     }
 
     fn reload_or_stop(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let live = backend.live_view(view.0);
             if let Some(id) = self.session.active {
@@ -908,6 +957,7 @@ impl App {
     }
 
     fn hard_reload(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let live = backend.live_view(view.0);
             if let Some(id) = self.session.active {
@@ -1251,24 +1301,152 @@ impl App {
         if !self.ask_gork.auth.is_signed_in() {
             return;
         }
-        let _ = crate::http::copy_to_clipboard(self.hwnd, prompt);
-        let plan = plan_grok_handoff(&self.session, prompt);
-        match plan {
-            GrokHandoffPlan::Reuse { tab_id } => {
-                if self.session.active != Some(tab_id) {
-                    self.blur_active_view();
-                    self.session.activate(tab_id);
-                    self.activate_current_tab();
-                }
+        let copied = crate::http::copy_to_clipboard(self.hwnd, prompt);
+        match ask_gork_dispatch_after_clipboard(copied) {
+            AskGorkDispatchResult::ClipboardFailed => {
+                self.ask_gork.status = ASK_GORK_CLIPBOARD_ERROR.to_string();
             }
-            GrokHandoffPlan::Open { ref url } => {
-                self.blur_active_view();
-                self.session.open_tab(url);
-                self.activate_current_tab();
+            AskGorkDispatchResult::HandedOff => {
+                let plan = plan_grok_handoff(&self.session, prompt);
+                match plan {
+                    GrokHandoffPlan::Reuse { tab_id } => {
+                        if self.session.active != Some(tab_id) {
+                            self.blur_active_view();
+                            self.session.activate(tab_id);
+                            self.activate_current_tab();
+                        }
+                    }
+                    GrokHandoffPlan::Open { ref url } => {
+                        self.blur_active_view();
+                        self.session.open_tab(url);
+                        self.activate_current_tab();
+                    }
+                }
+                self.ask_gork.last_prompt = Some(prompt.to_string());
+                self.ask_gork.status = grok_handoff_status(&plan).to_string();
+                self.dismiss_ask_gork();
             }
         }
-        self.ask_gork.last_prompt = Some(prompt.to_string());
-        self.ask_gork.status = grok_handoff_status(&plan).to_string();
+    }
+
+    fn ensure_passwords_vault(&mut self) -> bool {
+        match PasswordVault::open(&self.user_data_dir) {
+            Ok(vault) => {
+                self.passwords_vault = Some(vault);
+                true
+            }
+            Err(_) => {
+                self.passwords_vault = None;
+                false
+            }
+        }
+    }
+
+    fn open_passwords(&mut self) {
+        if self.passwords.open {
+            self.refresh_passwords_ui();
+            return;
+        }
+        let _ = detect_apple_passwords();
+        let url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        let mut rows = Vec::new();
+        self.password_match_indices.clear();
+        if self.ensure_passwords_vault() {
+            if let Some(vault) = &self.passwords_vault {
+                let apple = detect_apple_passwords();
+                for hit in vault.matching_for_url(&url) {
+                    self.password_match_indices.push(hit.index);
+                    let source = match apple {
+                        ApplePasswordsStatus::Installed { .. } => {
+                            format!("{} · iCloud for Windows", hit.source)
+                        }
+                        ApplePasswordsStatus::NotInstalled
+                        | ApplePasswordsStatus::UnsupportedPlatform => hit.source,
+                    };
+                    rows.push(PasswordDropdownRow {
+                        username: hit.username,
+                        site_label: hit.site_label,
+                        source,
+                    });
+                }
+            }
+        }
+        self.passwords = PasswordDropdownState::open_for_url(&url, rows);
+        self.passwords_ui = PasswordsDropdown::open(self.hwnd, &self.passwords);
+        self.refresh_passwords_ui();
+    }
+
+    fn refresh_passwords_ui(&mut self) {
+        if let Some(ui) = &self.passwords_ui {
+            ui.refresh(&self.passwords);
+        }
+    }
+
+    fn dismiss_passwords(&mut self) {
+        if let Some(ui) = self.passwords_ui.take() {
+            ui.close();
+        }
+        self.passwords.dismiss();
+        self.password_match_indices.clear();
+    }
+
+    fn move_passwords_selection(&mut self, down: bool) {
+        if down {
+            self.passwords.move_down();
+        } else {
+            self.passwords.move_up();
+        }
+        self.refresh_passwords_ui();
+    }
+
+    fn autofill_selected_password(&mut self) {
+        if !self.passwords.can_autofill() {
+            return;
+        }
+        let selected = self.passwords.selected;
+        let Some(&vault_index) = self.password_match_indices.get(selected) else {
+            return;
+        };
+        let creds = self.passwords_vault.as_ref().and_then(|vault| {
+            vault.credential_at(vault_index).map(|entry| {
+                (
+                    entry.username.clone(),
+                    entry.password.clone(),
+                    entry.url.clone(),
+                )
+            })
+        });
+        let Some((username, password, credential_url)) = creds else {
+            return;
+        };
+        let active_url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let Some(expected_origin) = normalized_https_origin(&active_url) else {
+            self.dismiss_passwords();
+            return;
+        };
+        if !origins_match(&active_url, &credential_url) {
+            self.dismiss_passwords();
+            return;
+        }
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            let _ = autofill_credentials(backend, view.0, &username, &password, &expected_origin);
+        }
+        self.dismiss_passwords();
+    }
+
+    fn select_password_row(&mut self, index: usize) {
+        if index < self.passwords.rows.len() {
+            self.passwords.selected = index;
+            self.autofill_selected_password();
+        }
     }
 
     fn open_grok_sign_in(&mut self) {
@@ -1444,6 +1622,7 @@ impl App {
             control_id::FEEDBACK_BUTTON => self.open_feedback(),
             control_id::SETTINGS_BUTTON => self.open_settings(),
             control_id::ASK_GORK_BUTTON => self.open_ask_gork(),
+            control_id::PASSWORDS_BUTTON => self.open_passwords(),
             _ => {}
         }
     }
@@ -1470,6 +1649,10 @@ impl App {
             }
         }
         if vk == VK_ESCAPE {
+            if self.passwords.open {
+                self.dismiss_passwords();
+                return true;
+            }
             if self.ask_gork.open {
                 self.dismiss_ask_gork();
                 return true;
@@ -1552,8 +1735,7 @@ impl App {
                 true
             }
             VK_P if shift => {
-                self.session.pin_active_to_essentials();
-                self.layout_children();
+                self.open_passwords();
                 true
             }
             VK_B if !shift => {
@@ -1584,7 +1766,10 @@ impl App {
                 true
             }
             VK_ESCAPE => {
-                if self.ask_gork.open {
+                if self.passwords.open {
+                    self.dismiss_passwords();
+                    true
+                } else if self.ask_gork.open {
                     self.dismiss_ask_gork();
                     true
                 } else if self.session.glance.is_some() {
@@ -1639,6 +1824,7 @@ impl App {
                 self.activate_current_tab();
             }
             Some(SidebarClick::AskGork) => self.open_ask_gork(),
+            Some(SidebarClick::Passwords) => self.open_passwords(),
             None => {}
         }
     }
@@ -1663,6 +1849,7 @@ impl App {
             modal.close();
         }
         self.dismiss_ask_gork();
+        self.dismiss_passwords();
         self.destroy_glance_view();
         self.destroy_all_views();
         self.backend.take();
@@ -1685,7 +1872,7 @@ const ACCEL_FEEDBACK: u16 = 2006;
 const ACCEL_RELOAD: u16 = 2007;
 const ACCEL_BACK: u16 = 2008;
 const ACCEL_FORWARD: u16 = 2009;
-const ACCEL_PIN: u16 = 2010;
+const ACCEL_PASSWORDS: u16 = 2010;
 const ACCEL_WS_PREV: u16 = 2011;
 const ACCEL_WS_NEXT: u16 = 2012;
 const ACCEL_COMPACT: u16 = 2013;
@@ -1760,7 +1947,7 @@ unsafe fn create_accelerators() -> HACCEL {
         ACCEL {
             fVirt: FVIRTKEY | FCONTROL | FSHIFT,
             key: VK_P.0,
-            cmd: ACCEL_PIN,
+            cmd: ACCEL_PASSWORDS,
         },
         ACCEL {
             fVirt: FVIRTKEY | FCONTROL | FALT,
@@ -1860,10 +2047,7 @@ impl App {
             ACCEL_HARD_RELOAD => self.hard_reload(),
             ACCEL_BACK => self.go_back(),
             ACCEL_FORWARD => self.go_forward(),
-            ACCEL_PIN => {
-                self.session.pin_active_to_essentials();
-                self.layout_children();
-            }
+            ACCEL_PASSWORDS => self.open_passwords(),
             ACCEL_WS_PREV => {
                 self.blur_active_view();
                 self.session.cycle_workspace(-1);
@@ -2204,8 +2388,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             app.set_ask_gork_mode(AskGorkMode::General);
             LRESULT(0)
         }
+        WM_PASSWORDS_CLOSED => {
+            app.dismiss_passwords();
+            LRESULT(0)
+        }
+        WM_PASSWORDS_SELECT => {
+            app.select_password_row(wparam.0);
+            LRESULT(0)
+        }
+        WM_PASSWORDS_MOVE => {
+            app.move_passwords_selection(wparam.0 != 0);
+            LRESULT(0)
+        }
         WM_ADBLOCK_UPDATED | WM_SETTINGS_SAVED => {
             app.reload_settings();
+            LRESULT(0)
+        }
+        WM_PASSWORDS_VAULT_CLEARED => {
+            app.passwords_vault = None;
+            app.dismiss_passwords();
             LRESULT(0)
         }
         WM_CRASH_RESTORE => {
@@ -2266,6 +2467,33 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+unsafe fn passwords_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {
+    let in_tree = |root: HWND, hwnd: HWND| {
+        !root.0.is_null() && (hwnd == root || IsChild(root, hwnd).as_bool())
+    };
+    if in_tree(main, msg.hwnd) {
+        return true;
+    }
+    if let Some(ui) = &app.passwords_ui {
+        if in_tree(ui.hwnd(), msg.hwnd) {
+            return true;
+        }
+    }
+    let focus = GetFocus();
+    if focus.0.is_null() {
+        return false;
+    }
+    if in_tree(main, focus) {
+        return true;
+    }
+    if let Some(ui) = &app.passwords_ui {
+        if in_tree(ui.hwnd(), focus) {
+            return true;
+        }
+    }
+    false
 }
 
 unsafe fn ask_gork_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {

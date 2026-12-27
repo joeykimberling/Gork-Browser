@@ -71,6 +71,7 @@ struct Api {
     set_adblock_domains: FnSetAdblockDomains,
     url_is_blocked: FnUrlBlocked,
     extract_page_context: FnExtractPageContext,
+    autofill_credentials: FnAutofillCredentials,
 }
 
 pub struct Backend {
@@ -194,6 +195,7 @@ impl Api {
             set_adblock_domains: *load(lib, b"gork_backend_set_adblock_domains\0")?,
             url_is_blocked: *load(lib, b"gork_backend_url_is_blocked\0")?,
             extract_page_context: *load(lib, b"gork_extract_page_context\0")?,
+            autofill_credentials: *load(lib, b"gork_autofill_credentials\0")?,
         })
     }
 }
@@ -347,6 +349,33 @@ impl Backend {
         }
         let end = (written as usize).min(buf.len().saturating_sub(1));
         Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
+    }
+
+    /// Fill credentials after an explicit user account selection. Never call on page load.
+    pub fn autofill_credentials(
+        &self,
+        view: ViewHandle,
+        username: &str,
+        password: &str,
+        expected_origin: &str,
+    ) -> Result<(), BackendError> {
+        let username = CString::new(username).map_err(|_| BackendError::InvalidString)?;
+        let password = CString::new(password).map_err(|_| BackendError::InvalidString)?;
+        let expected_origin =
+            CString::new(expected_origin).map_err(|_| BackendError::InvalidString)?;
+        let ok = unsafe {
+            (self.api().autofill_credentials)(
+                self.raw,
+                view.0,
+                username.as_ptr(),
+                password.as_ptr(),
+                expected_origin.as_ptr(),
+            )
+        };
+        if ok == 0 {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(())
     }
 }
 

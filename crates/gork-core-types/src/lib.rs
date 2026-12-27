@@ -10,6 +10,7 @@ pub mod crash_meta;
 pub mod feedback;
 pub mod layout;
 pub mod omnibar;
+pub mod passwords;
 pub mod session_store;
 pub mod settings;
 pub mod sidebar;
@@ -19,12 +20,13 @@ pub mod telemetry;
 pub mod uia;
 
 pub use ask_gork::{
-    ask_gork_button_rects, ask_gork_visible_button_overlap, build_question_prompt,
-    build_summarize_prompt, find_grok_tab, grok_handoff_status, grok_prompt_url,
-    parse_session_record, plan_grok_handoff, session_record_json, truncate_chars, url_is_grok,
-    AskGorkButtonRects, AskGorkMode, AskGorkState, AskGorkSubmitError, AskGorkSubmitKind,
-    GrokAuthState, GrokHandoffPlan, GrokSessionRecord, PageContext, ASK_GORK_CALLBACK_TAB_ID,
-    ASK_GORK_MAX_PAGE_CHARS, ASK_GORK_SESSION_FILE, GROK_QUERY_URL_MAX_BYTES, GROK_SIGN_IN_URL,
+    ask_gork_button_rects, ask_gork_dispatch_after_clipboard, ask_gork_visible_button_overlap,
+    build_question_prompt, build_summarize_prompt, find_grok_tab, grok_handoff_status,
+    grok_prompt_url, parse_session_record, plan_grok_handoff, session_record_json, truncate_chars,
+    url_is_grok, AskGorkButtonRects, AskGorkDispatchResult, AskGorkMode, AskGorkState,
+    AskGorkSubmitError, AskGorkSubmitKind, GrokAuthState, GrokHandoffPlan, GrokSessionRecord,
+    PageContext, ASK_GORK_CALLBACK_TAB_ID, ASK_GORK_CLIPBOARD_ERROR, ASK_GORK_MAX_PAGE_CHARS,
+    ASK_GORK_SESSION_FILE, GROK_QUERY_URL_MAX_BYTES, GROK_SIGN_IN_URL,
 };
 pub use chrome_events::{
     awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,
@@ -44,6 +46,7 @@ pub use layout::{
     GlanceLayout, SidebarMode, SplitLayout, TabLayout, WindowMetrics,
 };
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
+pub use passwords::{url_is_https, PasswordDropdownRow, PasswordDropdownState};
 pub use session_store::{
     clear_session, load_session, save_session, SessionFolderRecord, SessionSnapshot,
     SessionSplitRecord, SessionTabRecord,

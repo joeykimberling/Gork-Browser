@@ -394,6 +394,18 @@ impl ChromePainter {
         let footer_top = (height - scale(SIDEBAR_FOOTER_DIP, dpi)) as f32;
         self.draw_text(
             target,
+            "Passwords",
+            rect(
+                10.0,
+                footer_top - scale(50, dpi) as f32,
+                sidebar_w as f32 - 10.0,
+                footer_top - scale(26, dpi) as f32,
+            ),
+            theme,
+            12.0,
+        )?;
+        self.draw_text(
+            target,
             "Ask Gork",
             rect(
                 10.0,

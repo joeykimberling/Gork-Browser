@@ -25,6 +25,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 - `Ctrl+L` opens the floating Kagi omnibar; `Ctrl+Shift+F` opens Quick Feedback
 - `Ctrl+Alt+S` toggles split view; `Ctrl+Alt+Left` / `Ctrl+Alt+Right` focus a pane
 - `Ctrl+Shift+G` opens Glance preview; `Ctrl+Shift+E` expands Glance to a tab; `Esc` closes Glance
+- `Ctrl+Shift+P` opens the Passwords autofill dropdown; `Esc` closes it
 - `Ctrl+Alt+F` creates a tab folder from the active tab
 - `Ctrl+Shift+A` opens Ask Gork; `Esc` dismisses the dropdown
 - Official `gork-browser.ico` is embedded in `gork-browser.exe`
@@ -34,6 +35,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 | Path | Role |
 | --- | --- |
 | `crates/gork-core-types` | CLI, omnibar resolver, tab/layout state, tab sleep, feedback payloads, UIA ids |
+| `crates/gork-passwords` | HTTPS origin matching, Apple Passwords CSV import, DPAPI vault |
 | `ffi/gork-backend-sys` | `extern "C"` bindings |
 | `ffi/gork-backend` | Safe runtime loader for `gork_backend.dll` |
 | `shell/` | `gork-browser` Win32 binary |

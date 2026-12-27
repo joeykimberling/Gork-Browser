@@ -6,6 +6,7 @@
 //   WKURLResponseGetExpectedContentLength64.
 
 #include "engine_internal.h"
+#include "js_escape.h"
 #include "memory_config.h"
 #include "page_context.h"
 
@@ -583,6 +584,93 @@ int engine_extract_page_context(
         text = "URL: " + url + "\nTitle: " + title;
     }
     return gork_copy_page_context(text, max_chars, out_buf, out_buf_len);
+}
+
+int engine_autofill_credentials(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* username_utf8,
+    const char* password_utf8,
+    const char* expected_origin_utf8)
+{
+    if (!engine || !view || !username_utf8 || !password_utf8
+        || !gork_expected_origin_is_https(expected_origin_utf8))
+        return 0;
+
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+    {
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+        if (page)
+            WKRetain(page);
+    }
+    if (!page)
+        return 0;
+
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit) {
+        WKRelease(page);
+        return 0;
+    }
+
+    const std::string script =
+        gork_autofill_script(username_utf8, password_utf8, expected_origin_utf8);
+    WKStringRef wk_script = wk_string(script);
+
+    using AutofillHolder = std::shared_ptr<int>;
+    auto sink = std::make_shared<int>(1);
+    auto* ctx = new AutofillHolder(sink);
+
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(
+        GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    using RunJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKSerializedScriptValueRef, WKErrorRef, void*));
+    auto run_js = reinterpret_cast<RunJsFn>(GetProcAddress(webkit, "WKPageRunJavaScriptInMainFrame"));
+
+    if (run_js) {
+        run_js(
+            page,
+            wk_script,
+            ctx,
+            [](WKSerializedScriptValueRef, WKErrorRef, void* context) {
+                std::unique_ptr<AutofillHolder> holder(static_cast<AutofillHolder*>(context));
+                (void)holder;
+            });
+        WKRelease(wk_script);
+        WKRelease(page);
+        return 1;
+    }
+    if (eval_js) {
+        eval_js(
+            page,
+            wk_script,
+            ctx,
+            [](WKTypeRef, WKErrorRef, void* context) {
+                std::unique_ptr<AutofillHolder> holder(static_cast<AutofillHolder*>(context));
+                (void)holder;
+            });
+        WKRelease(wk_script);
+        WKRelease(page);
+        return 1;
+    }
+
+    delete ctx;
+    WKRelease(wk_script);
+    WKRelease(page);
+    return 0;
+#else
+    (void)engine;
+    (void)view;
+    (void)username_utf8;
+    (void)password_utf8;
+    (void)expected_origin_utf8;
+    return 0;
+#endif
 }
 
 const char* engine_webkit_version_string(void)

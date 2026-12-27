@@ -1,5 +1,6 @@
 #include "engine_loader.h"
 
+#include <cstdlib>
 #include <filesystem>
 
 #if defined(_WIN32)
@@ -17,6 +18,10 @@ namespace {
 
 std::filesystem::path plugin_path()
 {
+    if (const char* override_path = std::getenv("GORK_ENGINE_DLL")) {
+        if (override_path[0])
+            return override_path;
+    }
 #if defined(_WIN32)
     wchar_t module_path[MAX_PATH];
     HMODULE self = nullptr;

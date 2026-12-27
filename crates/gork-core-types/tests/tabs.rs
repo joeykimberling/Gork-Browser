@@ -1,7 +1,7 @@
 use gork_core_types::layout::{
     ContentRect, SidebarMode, TabLayout, WindowMetrics, GLASS_RIM_DIP, SIDEBAR_EXPANDED_DIP,
 };
-use gork_core_types::{BrowserSession, TabId};
+use gork_core_types::{should_sync_omnibar, BrowserSession, TabId};
 
 #[test]
 fn default_session_uses_vertical_sidebar_tabs() {
@@ -143,4 +143,36 @@ fn workspace_switch_scopes_tabs() {
     session.cycle_workspace(1);
     assert_eq!(session.workspace_name(), "Work");
     assert!(session.tabs.iter().any(|t| t.url == "https://work.example"));
+}
+
+#[test]
+fn live_url_and_title_callbacks_update_matching_tab() {
+    let mut session = BrowserSession::default();
+    let first = session.tabs[0].id;
+    let second = session.open_tab("https://example.com");
+    session.active = Some(first);
+
+    let stale = session.apply_tab_url(TabId(999), "https://stale.example");
+    assert!(stale.is_none());
+    assert!(!session.apply_tab_title(TabId(999), "Nope"));
+
+    let background = session
+        .apply_tab_url(second, "https://www.example.com/")
+        .expect("background tab");
+    assert!(background.tab_found);
+    assert!(!background.is_active);
+    assert!(background.origin_changed);
+    assert!(session.apply_tab_title(second, "Example Domain"));
+    assert_eq!(session.tab(second).unwrap().url, "https://www.example.com/");
+    assert_eq!(session.tab(second).unwrap().title, "Example Domain");
+
+    session.active = Some(second);
+    let active = session
+        .apply_tab_url(second, "https://www.example.com/login")
+        .expect("active tab");
+    assert!(active.is_active);
+    assert!(!active.origin_changed);
+    assert!(should_sync_omnibar(false, false));
+    assert!(!should_sync_omnibar(true, false));
+    assert!(!should_sync_omnibar(false, true));
 }

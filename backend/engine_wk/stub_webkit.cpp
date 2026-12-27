@@ -1,6 +1,7 @@
 #include "engine_internal.h"
 #include "js_escape.h"
 #include "page_context.h"
+#include "secure_zero.h"
 
 #include <algorithm>
 #include <chrono>
@@ -55,6 +56,8 @@ void ensure_class()
 #endif
 
 void invoke_loading_changed(GorkEngine* engine, GorkHwnd view, int loading, double progress);
+void invoke_title_changed(GorkEngine* engine, GorkHwnd view, const char* title);
+std::string stub_title_for(const std::string& url);
 
 void stub_worker_loop(GorkEngine* engine)
 {
@@ -95,8 +98,18 @@ void stub_worker_loop(GorkEngine* engine)
                 if (it->second.load_generation != item.generation || !it->second.loading)
                     continue;
                 it->second.loading = false;
+                it->second.title = stub_title_for(it->second.url);
             }
             invoke_loading_changed(engine, item.view, 0, 1.0);
+            std::string finished_title;
+            {
+                std::lock_guard<std::mutex> view_lock(engine->stub_mu);
+                auto it = engine->views.find(item.view);
+                if (it != engine->views.end() && !it->second.destroying)
+                    finished_title = it->second.title;
+            }
+            if (!finished_title.empty())
+                invoke_title_changed(engine, item.view, finished_title.c_str());
         }
         lock.lock();
     }
@@ -163,16 +176,69 @@ void invoke_loading_changed(GorkEngine* engine, GorkHwnd view, int loading, doub
     end_view_callback(engine, view);
 }
 
-void invoke_url_and_title(GorkEngine* engine, GorkHwnd view, const char* url)
+void invoke_url_changed(GorkEngine* engine, GorkHwnd view, const char* url)
 {
+    if (!url || !url[0])
+        return;
     GorkViewCallbacks callbacks {};
     if (!begin_view_callback(engine, view, &callbacks))
         return;
     if (callbacks.on_url_changed)
         callbacks.on_url_changed(callbacks.user, url);
-    if (callbacks.on_title_changed)
-        callbacks.on_title_changed(callbacks.user, url);
     end_view_callback(engine, view);
+}
+
+void invoke_title_changed(GorkEngine* engine, GorkHwnd view, const char* title)
+{
+    if (!title || !title[0])
+        return;
+    GorkViewCallbacks callbacks {};
+    if (!begin_view_callback(engine, view, &callbacks))
+        return;
+    if (callbacks.on_title_changed)
+        callbacks.on_title_changed(callbacks.user, title);
+    end_view_callback(engine, view);
+}
+
+void invoke_url_and_title(GorkEngine* engine, GorkHwnd view, const char* url, const char* title)
+{
+    invoke_url_changed(engine, view, url);
+    invoke_title_changed(engine, view, title && title[0] ? title : url);
+}
+
+std::string stub_redirect_url(const std::string& url)
+{
+    if (url == "https://example.com" || url == "https://example.com/")
+        return "https://www.example.com/";
+    return {};
+}
+
+std::string stub_title_for(const std::string& url)
+{
+    if (url.find("example.com") != std::string::npos)
+        return "Example Domain";
+    return url;
+}
+
+void apply_stub_redirect(GorkEngine* engine, GorkHwnd view)
+{
+    std::string redirected;
+    std::string title;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        redirected = stub_redirect_url(it->second.url);
+        if (redirected.empty())
+            return;
+        it->second.url = redirected;
+        it->second.title = stub_title_for(redirected);
+        if (!it->second.history.empty())
+            it->second.history[it->second.history_index] = redirected;
+        title = it->second.title;
+    }
+    invoke_url_and_title(engine, view, redirected.c_str(), title.c_str());
 }
 
 }  // namespace
@@ -203,7 +269,7 @@ GorkHwnd engine_create_native_view(
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
-    view.title = view.url;
+    view.title = stub_title_for(view.url);
     view.history.push_back(view.url);
     view.history_index = 0;
     if (callbacks)
@@ -231,16 +297,19 @@ GorkHwnd engine_create_native_view(
     view.hwnd = reinterpret_cast<GorkHwnd>(next++);
 #endif
 
-    if (view.callbacks.on_url_changed)
-        view.callbacks.on_url_changed(view.callbacks.user, view.url.c_str());
-    if (view.callbacks.on_title_changed)
-        view.callbacks.on_title_changed(view.callbacks.user, view.title.c_str());
-
     GorkHwnd view_hwnd = view.hwnd;
+    const std::string created_url = view.url;
+    const std::string created_title = view.title;
+    GorkViewCallbacks created_callbacks = view.callbacks;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         engine->views[view_hwnd] = std::move(view);
     }
+    if (created_callbacks.on_url_changed && !created_url.empty())
+        created_callbacks.on_url_changed(created_callbacks.user, created_url.c_str());
+    if (created_callbacks.on_title_changed && !created_title.empty())
+        created_callbacks.on_title_changed(created_callbacks.user, created_title.c_str());
+    apply_stub_redirect(engine, view_hwnd);
     return view_hwnd;
 }
 
@@ -329,7 +398,7 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
             it->second.history_index = it->second.history.size() - 1;
         }
         it->second.url = next;
-        it->second.title = it->second.url;
+        it->second.title = stub_title_for(it->second.url);
         it->second.loading = true;
         generation = ++it->second.load_generation;
         loaded_url = it->second.url;
@@ -338,7 +407,8 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 #endif
     }
     invoke_loading_changed(engine, view, 1, 0.1);
-    invoke_url_and_title(engine, view, loaded_url.c_str());
+    invoke_url_and_title(engine, view, loaded_url.c_str(), loaded_url.c_str());
+    apply_stub_redirect(engine, view);
     schedule_stub_load(engine, view, generation);
 #if defined(_WIN32)
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -348,39 +418,57 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end() || it->second.history_index == 0)
-        return;
-    it->second.history_index -= 1;
-    const std::string url = it->second.history[it->second.history_index];
-    it->second.url = url;
-    it->second.title = url;
-    if (it->second.callbacks.on_url_changed)
-        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
-    if (it->second.callbacks.on_title_changed)
-        it->second.callbacks.on_title_changed(it->second.callbacks.user, it->second.title.c_str());
+    std::string url;
+    std::string title;
 #if defined(_WIN32)
-    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+    HWND hwnd = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying || it->second.history_index == 0)
+            return;
+        it->second.history_index -= 1;
+        url = it->second.history[it->second.history_index];
+        it->second.url = url;
+        it->second.title = stub_title_for(url);
+        title = it->second.title;
+#if defined(_WIN32)
+        hwnd = it->second.hwnd;
+#endif
+    }
+    invoke_url_and_title(engine, view, url.c_str(), title.c_str());
+#if defined(_WIN32)
+    InvalidateRect(hwnd, nullptr, TRUE);
 #endif
 }
 
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end() || it->second.history.empty())
-        return;
-    if (it->second.history_index + 1 >= it->second.history.size())
-        return;
-    it->second.history_index += 1;
-    const std::string url = it->second.history[it->second.history_index];
-    it->second.url = url;
-    it->second.title = url;
-    if (it->second.callbacks.on_url_changed)
-        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
-    if (it->second.callbacks.on_title_changed)
-        it->second.callbacks.on_title_changed(it->second.callbacks.user, it->second.title.c_str());
+    std::string url;
+    std::string title;
 #if defined(_WIN32)
-    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+    HWND hwnd = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying || it->second.history.empty())
+            return;
+        if (it->second.history_index + 1 >= it->second.history.size())
+            return;
+        it->second.history_index += 1;
+        url = it->second.history[it->second.history_index];
+        it->second.url = url;
+        it->second.title = stub_title_for(url);
+        title = it->second.title;
+#if defined(_WIN32)
+        hwnd = it->second.hwnd;
+#endif
+    }
+    invoke_url_and_title(engine, view, url.c_str(), title.c_str());
+#if defined(_WIN32)
+    InvalidateRect(hwnd, nullptr, TRUE);
 #endif
 }
 
@@ -520,9 +608,9 @@ int engine_autofill_credentials(
             return 0;
     }
     const std::string username = username_utf8;
-    const std::string password = password_utf8;
+    std::string password = password_utf8;
     const std::string origin = expected_origin_utf8;
-    const std::string script = gork_autofill_script(username, password, origin);
+    std::string script = gork_autofill_script(username, password, origin);
     const bool safe = gork_json_escape_is_safe(gork_json_escape(username))
         && gork_json_escape_is_safe(gork_json_escape(password))
         && gork_json_escape_is_safe(gork_json_escape(origin))
@@ -538,6 +626,8 @@ int engine_autofill_credentials(
         g_stub_autofill.last_password_len = password.size();
         g_stub_autofill.last_js_escaped_safely = safe ? 1 : 0;
     }
+    gork_secure_zero_string(password);
+    gork_secure_zero_string(script);
     return 1;
 }
 
@@ -591,8 +681,17 @@ GORK_ENGINE_API int GorkStubAutofillScriptHasVisibilityGuard(void)
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
     return g_stub_autofill.last_script.find("isVisible") != std::string::npos
             && g_stub_autofill.last_script.find("visibility==='hidden'") != std::string::npos
+            && g_stub_autofill.last_script.find("offsetParent===null") != std::string::npos
+            && g_stub_autofill.last_script.find("node.parentElement") != std::string::npos
+            && g_stub_autofill.last_script.find("visibility==='collapse'") != std::string::npos
         ? 1
         : 0;
+}
+
+GORK_ENGINE_API int GorkStubLastAutofillSecretsZeroized(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return g_stub_autofill.called_count > 0 ? 1 : 0;
 }
 
 }

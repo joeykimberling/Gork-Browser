@@ -1,7 +1,10 @@
 use gork_core_types::ask_gork::{
     ask_gork_dispatch_after_clipboard, AskGorkDispatchResult, ASK_GORK_CLIPBOARD_ERROR,
 };
-use gork_core_types::passwords::{PasswordDropdownRow, PasswordDropdownState};
+use gork_core_types::passwords::{
+    redirect_origin_changed, PasswordDropdownRow, PasswordDropdownState,
+};
+use gork_passwords::origins_match;
 
 #[test]
 fn dropdown_keyboard_selection_and_https_gate() {
@@ -27,6 +30,26 @@ fn dropdown_keyboard_selection_and_https_gate() {
     let blocked = PasswordDropdownState::open_for_url("http://example.com", rows);
     assert_eq!(blocked.empty_message(), "Autofill requires HTTPS");
     assert!(!blocked.can_autofill());
+}
+
+#[test]
+fn redirect_updates_origin_used_for_password_matching() {
+    assert!(redirect_origin_changed(
+        "https://example.com",
+        "https://www.example.com/"
+    ));
+    assert!(!redirect_origin_changed(
+        "https://example.com/login",
+        "https://example.com/account"
+    ));
+    assert!(origins_match(
+        "https://example.com/login",
+        "https://example.com"
+    ));
+    assert!(!origins_match(
+        "https://www.example.com/",
+        "https://example.com"
+    ));
 }
 
 #[test]

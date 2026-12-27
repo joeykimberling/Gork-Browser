@@ -80,6 +80,31 @@ Example,https://example.com,bob,two\n",
 }
 
 #[test]
+fn stray_bak_and_tmp_are_removed_on_clear() {
+    let dir = temp_dir();
+    fs::write(dir.join(VAULT_FILE_NAME), b"corrupt").unwrap();
+    fs::write(dir.join(format!("{VAULT_FILE_NAME}.bak")), b"bak").unwrap();
+    fs::write(dir.join(format!("{VAULT_FILE_NAME}.tmp")), b"tmp").unwrap();
+    PasswordVault::remove_vault_file(&dir).unwrap();
+    assert!(!dir.join(VAULT_FILE_NAME).exists());
+    assert!(!dir.join(format!("{VAULT_FILE_NAME}.bak")).exists());
+    assert!(!dir.join(format!("{VAULT_FILE_NAME}.tmp")).exists());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn redirect_origin_matching_uses_committed_https_host() {
+    assert!(origins_match(
+        "https://example.com/login",
+        "https://example.com"
+    ));
+    assert!(!origins_match(
+        "https://www.example.com/",
+        "https://example.com/login"
+    ));
+}
+
+#[test]
 fn credential_debug_never_prints_password() {
     let entry = Credential {
         title: "T".into(),

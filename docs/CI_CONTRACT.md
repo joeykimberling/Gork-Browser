@@ -10,6 +10,7 @@ those workflows should call. Do not assume extra flags.
 | `gork-browser.exe` | `cargo build -p gork-browser --release` |
 | `gork_backend.dll` | CMake target `gork_backend` |
 | `gork_engine_wk.dll` | CMake target `gork_engine_wk` |
+| `gork_engine_stub.dll` | Test-only CMake target `gork_engine_stub` (not packaged) |
 
 Place both DLLs next to `gork-browser.exe`. The shell loads them with
 `LoadLibrary`; it does not link them at compile time.
@@ -60,6 +61,8 @@ cmake --build backend/build --config Release
 ```
 
 `GORK_WEBKIT_SDK_DIR` must contain `include/WebKit/` headers and `lib/WebKit2.lib`.
+Passing `-DGORK_WEBKIT_SDK_DIR` selects the real plugin even if the stub option
+default is still ON, matching the Windows CI job that restores the keyed SDK.
 
 Linux can compile the stub backend and `gork_core_tests` with GCC/Clang:
 

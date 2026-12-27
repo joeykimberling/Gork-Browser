@@ -24,16 +24,16 @@ use gork_core_types::settings::BrowserSettings;
 use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
-    clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
-    EnvironmentInfo, SplitPane, TabId,
+    clear_session, load_session, parse_cli, resolve_omnibar, save_session, should_sync_omnibar,
+    BrowserSession, CliArgs, EnvironmentInfo, SplitPane, TabId,
 };
 use gork_passwords::{
-    detect_apple_passwords, normalized_https_origin, origins_match, ApplePasswordsStatus,
-    PasswordVault,
+    detect_apple_passwords, normalized_https_origin, origins_match, zeroize_string,
+    ApplePasswordsStatus, PasswordVault,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -47,14 +47,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
     DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
-    KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
-    TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
-    MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+    ShowWindow, TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU,
+    IDC_ARROW, MINMAXINFO, MSG, PM_REMOVE, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE,
+    WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -94,6 +94,13 @@ const CLASS: PCWSTR = w!("GorkBrowserWindow");
 const OVERLAY_CLASS: PCWSTR = w!("GorkSidebarOverlay");
 const IDLE_TIMER: usize = 1;
 const WM_LOADING_CHANGED: u32 = 0x8006;
+const WM_URL_CHANGED: u32 = 0x8016;
+const WM_TITLE_CHANGED: u32 = 0x8017;
+
+struct NavTextPayload {
+    tab_id: u64,
+    text: String,
+}
 
 struct App {
     hwnd: HWND,
@@ -252,6 +259,16 @@ pub fn run() -> windows::core::Result<()> {
         drop(Box::from_raw(raw));
     }
     Ok(())
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.shutdown();
+        // Drop the backend before the library: App field order would otherwise
+        // unload gork_backend.dll while Backend::drop still needs its exports.
+        self.backend.take();
+        self.backend_lib.take();
+    }
 }
 
 impl App {
@@ -692,6 +709,57 @@ impl App {
         }
     }
 
+    fn omnibar_is_being_edited(&self) -> bool {
+        unsafe { GetFocus() == self.omnibar }
+    }
+
+    fn repaint_tab_strips(&self) {
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, None, true);
+            if !self.vertical_strip.0.is_null() {
+                let _ = InvalidateRect(self.vertical_strip, None, true);
+            }
+            if !self.horizontal_strip.0.is_null() {
+                let _ = InvalidateRect(self.horizontal_strip, None, true);
+            }
+        }
+        // Direct2D chrome is painted on the main HWND; discard so the next
+        // WM_PAINT rebuilds tab titles from the live session state.
+    }
+
+    fn apply_live_url(&mut self, id: TabId, url: &str) {
+        if id.0 == GLANCE_CALLBACK_TAB_ID || id.0 == ASK_GORK_CALLBACK_TAB_ID {
+            return;
+        }
+        if url.is_empty() {
+            return;
+        }
+        let Some(update) = self.session.apply_tab_url(id, url) else {
+            return;
+        };
+        if update.is_active {
+            if self.passwords.open {
+                self.dismiss_passwords();
+            }
+            if should_sync_omnibar(self.omnibar_is_being_edited(), self.omnibar_modal.is_some()) {
+                self.sync_omnibar();
+            }
+        }
+        self.repaint_tab_strips();
+        self.painter.discard();
+    }
+
+    fn apply_live_title(&mut self, id: TabId, title: &str) {
+        if id.0 == GLANCE_CALLBACK_TAB_ID || id.0 == ASK_GORK_CALLBACK_TAB_ID {
+            return;
+        }
+        if !self.session.apply_tab_title(id, title) {
+            return;
+        }
+        self.repaint_tab_strips();
+        self.painter.discard();
+    }
+
     fn persist_session(&self) {
         let _ = save_session(&self.user_data_dir, &self.session);
     }
@@ -792,8 +860,8 @@ impl App {
         }));
         self.callback_ctxs.insert(id, ctx);
         let callbacks = GorkViewCallbacks {
-            on_title_changed: None,
-            on_url_changed: None,
+            on_title_changed: Some(on_title_changed),
+            on_url_changed: Some(on_url_changed),
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
@@ -839,9 +907,35 @@ impl App {
             }
         }
         self.views.clear();
+        self.drain_nav_messages();
         let ids: Vec<TabId> = self.callback_ctxs.keys().copied().collect();
         for id in ids {
             self.drop_callback_ctx(id);
+        }
+    }
+
+    fn drain_nav_messages(&mut self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(
+                &mut msg,
+                self.hwnd,
+                WM_URL_CHANGED,
+                WM_TITLE_CHANGED,
+                PM_REMOVE,
+            )
+            .as_bool()
+            {
+                if msg.lParam.0 == 0 {
+                    continue;
+                }
+                let payload = Box::from_raw(msg.lParam.0 as *mut NavTextPayload);
+                if msg.message == WM_URL_CHANGED {
+                    self.apply_live_url(TabId(payload.tab_id), &payload.text);
+                } else if msg.message == WM_TITLE_CHANGED {
+                    self.apply_live_title(TabId(payload.tab_id), &payload.text);
+                }
+            }
         }
     }
 
@@ -1173,8 +1267,8 @@ impl App {
         }));
         self.glance_ctx = ctx;
         let callbacks = GorkViewCallbacks {
-            on_title_changed: None,
-            on_url_changed: None,
+            on_title_changed: Some(on_title_changed),
+            on_url_changed: Some(on_url_changed),
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
@@ -1420,7 +1514,7 @@ impl App {
                 )
             })
         });
-        let Some((username, password, credential_url)) = creds else {
+        let Some((username, mut password, credential_url)) = creds else {
             return;
         };
         let active_url = self
@@ -1439,6 +1533,7 @@ impl App {
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let _ = autofill_credentials(backend, view.0, &username, &password, &expected_origin);
         }
+        zeroize_string(&mut password);
         self.dismiss_passwords();
     }
 
@@ -1492,8 +1587,8 @@ impl App {
         }));
         self.grok_ctx = ctx;
         let callbacks = GorkViewCallbacks {
-            on_title_changed: None,
-            on_url_changed: None,
+            on_title_changed: Some(on_title_changed),
+            on_url_changed: Some(on_url_changed),
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
@@ -1852,8 +1947,9 @@ impl App {
         self.dismiss_passwords();
         self.destroy_glance_view();
         self.destroy_all_views();
-        self.backend.take();
-        self.backend_lib.take();
+        self.drain_nav_messages();
+        // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
+        // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.discard();
         clear_crash_marker(&self.user_data_dir);
         self.persist_session();
@@ -2352,6 +2448,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
         }
+        WM_URL_CHANGED => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut NavTextPayload);
+                app.apply_live_url(TabId(payload.tab_id), &payload.text);
+            }
+            LRESULT(0)
+        }
+        WM_TITLE_CHANGED => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut NavTextPayload);
+                app.apply_live_title(TabId(payload.tab_id), &payload.text);
+            }
+            LRESULT(0)
+        }
         WM_GLANCE_EXPAND => {
             app.expand_glance_to_tab();
             LRESULT(0)
@@ -2453,6 +2563,42 @@ unsafe extern "C" fn on_loading_changed(user: *mut std::ffi::c_void, loading: i3
         WPARAM(loading as usize),
         LPARAM(ctx.tab_id.load(Ordering::SeqCst) as isize),
     );
+}
+
+unsafe fn post_nav_text(user: *mut std::ffi::c_void, text: *const std::ffi::c_char, msg: u32) {
+    if user.is_null() || text.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const ViewCallbackCtx);
+    let copied = std::ffi::CStr::from_ptr(text)
+        .to_string_lossy()
+        .into_owned();
+    if copied.is_empty() {
+        return;
+    }
+    let payload = Box::new(NavTextPayload {
+        tab_id: ctx.tab_id.load(Ordering::SeqCst),
+        text: copied,
+    });
+    let raw = Box::into_raw(payload);
+    if windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        msg,
+        WPARAM(0),
+        LPARAM(raw as isize),
+    )
+    .is_err()
+    {
+        drop(Box::from_raw(raw));
+    }
+}
+
+unsafe extern "C" fn on_url_changed(user: *mut std::ffi::c_void, url: *const std::ffi::c_char) {
+    post_nav_text(user, url, WM_URL_CHANGED);
+}
+
+unsafe extern "C" fn on_title_changed(user: *mut std::ffi::c_void, title: *const std::ffi::c_char) {
+    post_nav_text(user, title, WM_TITLE_CHANGED);
 }
 
 fn default_user_data_dir() -> PathBuf {

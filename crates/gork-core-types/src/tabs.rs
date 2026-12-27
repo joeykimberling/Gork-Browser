@@ -341,6 +341,32 @@ impl BrowserSession {
         }
     }
 
+    /// Apply a live engine URL to a tab. Returns `None` for unknown/closed ids.
+    pub fn apply_tab_url(&mut self, id: TabId, url: &str) -> Option<LiveNavUpdate> {
+        let is_active = self.active == Some(id);
+        let tab = self.tab_mut(id)?;
+        let previous = tab.url.clone();
+        tab.url = url.to_string();
+        Some(LiveNavUpdate {
+            tab_found: true,
+            is_active,
+            origin_changed: https_origin_key(&previous) != https_origin_key(url),
+        })
+    }
+
+    /// Apply a live engine title to a tab. Returns false for unknown/closed ids.
+    pub fn apply_tab_title(&mut self, id: TabId, title: &str) -> bool {
+        if title.is_empty() {
+            return self.tab(id).is_some();
+        }
+        if let Some(tab) = self.tab_mut(id) {
+            tab.title = title.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn active_loading(&self) -> bool {
         self.active_tab().map(|tab| tab.loading).unwrap_or(false)
     }
@@ -754,4 +780,58 @@ impl BrowserSession {
         self.split = split;
         self.sanitize_split();
     }
+}
+
+/// Result of applying a live engine URL/title callback to session state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveNavUpdate {
+    pub tab_found: bool,
+    pub is_active: bool,
+    pub origin_changed: bool,
+}
+
+/// True when the address bar should follow the active tab URL.
+pub fn should_sync_omnibar(omnibar_focused: bool, omnibar_modal_open: bool) -> bool {
+    !omnibar_focused && !omnibar_modal_open
+}
+
+fn https_origin_key(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://")?;
+    let authority_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..authority_end)?;
+    if authority.is_empty() {
+        return None;
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let (host, port) = if let Some(stripped) = host_port.strip_prefix('[') {
+        let end = stripped.find(']')?;
+        let host = &stripped[..end];
+        let port = stripped
+            .get(end + 1..)
+            .and_then(|tail| tail.strip_prefix(':'))
+            .unwrap_or("443");
+        (host.to_string(), port.to_string())
+    } else if let Some((host, port)) = host_port.rsplit_once(':') {
+        if host.contains(':') {
+            (host_port.to_string(), "443".to_string())
+        } else {
+            (host.to_string(), port.to_string())
+        }
+    } else {
+        (host_port.to_string(), "443".to_string())
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = if port.is_empty() {
+        "443"
+    } else {
+        port.as_str()
+    };
+    Some(format!("{host}:{port}"))
 }

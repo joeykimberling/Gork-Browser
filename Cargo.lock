@@ -43,6 +43,7 @@ dependencies = [
 name = "gork-core-types"
 version = "0.1.0"
 dependencies = [
+ "gork-passwords",
  "percent-encoding",
  "serde",
  "serde_json",

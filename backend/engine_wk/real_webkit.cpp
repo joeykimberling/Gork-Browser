@@ -9,6 +9,7 @@
 #include "js_escape.h"
 #include "memory_config.h"
 #include "page_context.h"
+#include "secure_zero.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -17,12 +18,16 @@
 #  include <windows.h>
 #  include <WebKit/WKBase.h>
 #  include <WebKit/WKContextConfigurationRef.h>
-#  include <WebKit/WKContextRef.h>
+#  include <WebKit/WKContext.h>
+#  include <WebKit/WKFramePolicyListener.h>
+#  include <WebKit/WKNavigationActionRef.h>
 #  include <WebKit/WKPageConfigurationRef.h>
-#  include <WebKit/WKPageRef.h>
-#  include <WebKit/WKStringRef.h>
-#  include <WebKit/WKURLRef.h>
-#  include <WebKit/WKURLRequestRef.h>
+#  include <WebKit/WKPageNavigationClient.h>
+#  include <WebKit/WKPage.h>
+#  include <WebKit/WKPageStateClient.h>
+#  include <WebKit/WKString.h>
+#  include <WebKit/WKURL.h>
+#  include <WebKit/WKURLRequest.h>
 #  include <WebKit/WKView.h>
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
@@ -32,7 +37,7 @@
 #      include <WebKit/WKSerializedScriptValue.h>
 #      define GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE 1
 #    endif
-#    if __has_include(<JavaScriptCore/JavaScript.h>)
+#    if defined(GORK_HAS_JAVASCRIPTCORE_LIB) && __has_include(<JavaScriptCore/JavaScript.h>)
 #      include <JavaScriptCore/JavaScript.h>
 #      define GORK_HAS_JAVASCRIPTCORE 1
 #    endif
@@ -44,6 +49,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 namespace {
@@ -58,11 +64,162 @@ std::string from_wk(WKStringRef value)
     if (!value)
         return {};
     const size_t max = WKStringGetMaximumUTF8CStringSize(value);
+    if (max == 0)
+        return {};
     std::string out(max, '\0');
     const size_t n = WKStringGetUTF8CString(value, out.data(), max);
-    if (n > 0)
-        out.resize(n - 1);
+    if (n == 0)
+        return {};
+    out.resize(n - 1);
     return out;
+}
+
+std::string copy_wk_url(WKURLRef url)
+{
+    if (!url)
+        return {};
+    WKStringRef text = WKURLCopyString(url);
+    std::string out = from_wk(text);
+    if (text)
+        WKRelease(text);
+    return out;
+}
+
+std::string copy_page_url(WKPageRef page)
+{
+    if (!page)
+        return {};
+    WKURLRef url = WKPageCopyCommittedURL(page);
+    if (!url)
+        url = WKPageCopyActiveURL(page);
+    if (!url)
+        url = WKPageCopyPendingAPIRequestURL(page);
+    if (!url)
+        url = WKPageCopyProvisionalURL(page);
+    std::string out = copy_wk_url(url);
+    if (url)
+        WKRelease(url);
+    return out;
+}
+
+std::string copy_page_title(WKPageRef page)
+{
+    if (!page)
+        return {};
+    WKStringRef title = WKPageCopyTitle(page);
+    std::string out = from_wk(title);
+    if (title)
+        WKRelease(title);
+    return out;
+}
+
+EngineView* find_view_by_page(GorkEngine* engine, WKPageRef page)
+{
+    if (!engine || !page)
+        return nullptr;
+    for (auto& [hwnd, item] : engine->views) {
+        (void)hwnd;
+        if (item.wk_page == page && !item.destroying)
+            return &item;
+    }
+    return nullptr;
+}
+
+void emit_url_changed(GorkEngine* engine, WKPageRef page, const std::string& url)
+{
+    if (!engine || url.empty())
+        return;
+    GorkViewCallbacks callbacks {};
+    std::string committed = url;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        EngineView* item = find_view_by_page(engine, page);
+        if (!item)
+            return;
+        item->url = committed;
+        callbacks = item->callbacks;
+    }
+    if (callbacks.on_url_changed)
+        callbacks.on_url_changed(callbacks.user, committed.c_str());
+}
+
+void emit_title_changed(GorkEngine* engine, WKPageRef page, const std::string& title)
+{
+    if (!engine || title.empty())
+        return;
+    GorkViewCallbacks callbacks {};
+    std::string committed = title;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        EngineView* item = find_view_by_page(engine, page);
+        if (!item)
+            return;
+        item->title = committed;
+        callbacks = item->callbacks;
+    }
+    if (callbacks.on_title_changed)
+        callbacks.on_title_changed(callbacks.user, committed.c_str());
+}
+
+void emit_loading_changed(GorkEngine* engine, WKPageRef page, int loading, double progress)
+{
+    if (!engine)
+        return;
+    GorkViewCallbacks callbacks {};
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        EngineView* item = find_view_by_page(engine, page);
+        if (!item)
+            return;
+        item->loading = loading != 0;
+        callbacks = item->callbacks;
+    }
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, loading, progress);
+}
+
+void sync_navigation_state(GorkEngine* engine, WKPageRef page)
+{
+    emit_url_changed(engine, page, copy_page_url(page));
+    emit_title_changed(engine, page, copy_page_title(page));
+}
+
+void decide_navigation_policy(WKPageRef,
+                              WKNavigationActionRef action,
+                              WKFramePolicyListenerRef listener,
+                              WKTypeRef,
+                              const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    bool blocked = false;
+    if (eng && action) {
+        WKURLRequestRef request = WKNavigationActionCopyRequest(action);
+        if (request) {
+            WKURLRef request_url = WKURLRequestCopyURL(request);
+            const std::string url = copy_wk_url(request_url);
+            if (!url.empty())
+                blocked = eng->adblock.url_is_blocked(url.c_str());
+            if (request_url)
+                WKRelease(request_url);
+            WKRelease(request);
+        }
+    }
+    if (!listener)
+        return;
+    if (blocked)
+        WKFramePolicyListenerIgnore(listener);
+    else
+        WKFramePolicyListenerUse(listener);
+}
+
+void decide_navigation_response(WKPageRef,
+                                WKNavigationResponseRef,
+                                WKFramePolicyListenerRef listener,
+                                WKTypeRef,
+                                const void*)
+{
+    if (listener)
+        WKFramePolicyListenerUse(listener);
 }
 
 struct JsExtractWait {
@@ -212,6 +369,118 @@ std::string run_extract_javascript(WKPageRef page, uint32_t max_chars)
     return {};
 }
 
+void install_page_clients(GorkEngine* engine, WKPageRef page)
+{
+    WKPageNavigationClientV0 navigation {};
+    navigation.base.version = 0;
+    navigation.base.clientInfo = engine;
+    navigation.decidePolicyForNavigationAction = &decide_navigation_policy;
+    navigation.decidePolicyForNavigationResponse = &decide_navigation_response;
+    navigation.didStartProvisionalNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            emit_loading_changed(eng, page_ref, 1, 0.05);
+        };
+    navigation.didReceiveServerRedirectForProvisionalNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            sync_navigation_state(eng, page_ref);
+        };
+    navigation.didCommitNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            sync_navigation_state(eng, page_ref);
+        };
+    navigation.didFinishNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            sync_navigation_state(eng, page_ref);
+            emit_loading_changed(eng, page_ref, 0, 1.0);
+        };
+    navigation.didFailNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKErrorRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            emit_loading_changed(eng, page_ref, 0, 1.0);
+        };
+    navigation.didFailProvisionalNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKErrorRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            emit_loading_changed(eng, page_ref, 0, 1.0);
+        };
+    navigation.didSameDocumentNavigation =
+        [](WKPageRef page_ref, WKNavigationRef, WKSameDocumentNavigationType, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            sync_navigation_state(eng, page_ref);
+        };
+    WKPageSetPageNavigationClient(page, &navigation.base);
+
+    WKPageStateClientV0 state {};
+    state.base.version = 0;
+    state.base.clientInfo = engine;
+    state.didChangeTitle = [](const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        WKPageRef found = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            for (auto& [hwnd, item] : eng->views) {
+                (void)hwnd;
+                if (item.wk_page && !item.destroying) {
+                    found = static_cast<WKPageRef>(item.wk_page);
+                    break;
+                }
+            }
+        }
+        // Title-change notifications are page-scoped through the state client
+        // installed on each page; look up by iterating live pages and matching
+        // the engine. Prefer copying the title from every live page that still
+        // belongs to this engine so redirects update the tab strip.
+        if (!found)
+            return;
+        std::vector<WKPageRef> pages;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            for (auto& [hwnd, item] : eng->views) {
+                (void)hwnd;
+                if (item.wk_page && !item.destroying)
+                    pages.push_back(static_cast<WKPageRef>(item.wk_page));
+            }
+        }
+        for (WKPageRef live : pages)
+            emit_title_changed(eng, live, copy_page_title(live));
+    };
+    state.didChangeActiveURL = [](const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        std::vector<WKPageRef> pages;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            for (auto& [hwnd, item] : eng->views) {
+                (void)hwnd;
+                if (item.wk_page && !item.destroying)
+                    pages.push_back(static_cast<WKPageRef>(item.wk_page));
+            }
+        }
+        for (WKPageRef live : pages)
+            emit_url_changed(eng, live, copy_page_url(live));
+    };
+    WKPageSetPageStateClient(page, &state.base);
+}
+
+void clear_page_clients(WKPageRef page)
+{
+    if (!page)
+        return;
+    // WKPageSetPageNavigationClient always constructs a client from the pointer,
+    // so pass an empty struct instead of nullptr.
+    WKPageNavigationClientV0 navigation {};
+    navigation.base.version = 0;
+    WKPageSetPageNavigationClient(page, &navigation.base);
+    WKPageSetPageStateClient(page, nullptr);
+}
+
 }  // namespace
 #endif
 
@@ -234,6 +503,7 @@ GorkHwnd engine_create_native_view(
         view.callbacks = *callbacks;
 
 #if defined(_WIN32)
+    WKPageRef page = nullptr;
     auto memory = gork::WebKitMemoryConfig::defaults();
     (void)memory;
 
@@ -251,81 +521,12 @@ GorkHwnd engine_create_native_view(
 
     RECT rect { 0, 0, 100, 100 };
     WKViewRef wk_view = WKViewCreate(rect, page_conf, parent);
-    WKPageRef page = WKViewGetPage(wk_view);
+    page = WKViewGetPage(wk_view);
     view.wk_view = const_cast<void*>(static_cast<const void*>(wk_view));
     view.wk_page = const_cast<void*>(static_cast<const void*>(page));
     view.hwnd = WKViewGetWindow(wk_view);
     view.loading = true;
-    WKPageLoaderClientV0 loader {};
-    loader.base.version = 0;
-    loader.base.clientInfo = engine;
-    loader.didFinishLoadForFrame = [](WKPageRef page_ref, WKFrameRef, WKTypeRef, const void* info) {
-        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-        if (!eng)
-            return;
-        for (auto& [hwnd, item] : eng->views) {
-            (void)hwnd;
-            if (item.wk_page == page_ref) {
-                item.loading = false;
-                if (item.callbacks.on_loading_changed)
-                    item.callbacks.on_loading_changed(item.callbacks.user, 0, 1.0);
-            }
-        }
-    };
-    loader.didFailLoadWithErrorForFrame =
-        [](WKPageRef page_ref, WKFrameRef, WKErrorRef, WKTypeRef, const void* info) {
-            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-            if (!eng)
-                return;
-            for (auto& [hwnd, item] : eng->views) {
-                (void)hwnd;
-                if (item.wk_page == page_ref) {
-                    item.loading = false;
-                    if (item.callbacks.on_loading_changed)
-                        item.callbacks.on_loading_changed(item.callbacks.user, 0, 1.0);
-                }
-            }
-        };
-    WKPageSetPageLoaderClient(page, &loader.base);
-
-    WKPagePolicyClientV0 policy {};
-    policy.base.version = 0;
-    policy.base.clientInfo = engine;
-    policy.decidePolicyForNavigationAction = [](WKPageRef,
-                                                WKFrameRef,
-                                                WKFrameNavigationType,
-                                                WKEventModifiers,
-                                                WKEventMouseButton,
-                                                WKFrameRef,
-                                                WKURLRequestRef request,
-                                                WKFramePolicyListenerRef listener,
-                                                WKTypeRef,
-                                                const void* info) {
-        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-        bool blocked = false;
-        if (eng && request) {
-            WKURLRef request_url = WKURLRequestCopyURL(request);
-            if (request_url) {
-                WKStringRef host_or_url = WKURLCopyString(request_url);
-                const std::string url = from_wk(host_or_url);
-                blocked = eng->adblock.url_is_blocked(url.c_str());
-                if (host_or_url)
-                    WKRelease(host_or_url);
-                WKRelease(request_url);
-            }
-        }
-        if (blocked)
-            WKFramePolicyListenerIgnore(listener);
-        else
-            WKFramePolicyListenerUse(listener);
-    };
-    WKPageSetPagePolicyClient(page, &policy.base);
-
-    WKStringRef wk_url = wk_string(view.url);
-    WKURLRef parsed = WKURLCreateWithUTF8CString(view.url.c_str());
-    WKPageLoadURL(page, parsed);
-    WKRelease(parsed);
-    WKRelease(wk_url);
+    install_page_clients(engine, page);
     WKRelease(page_conf);
     WKRelease(store);
     WKRelease(context);
@@ -335,106 +536,171 @@ GorkHwnd engine_create_native_view(
 #endif
 
     GorkHwnd hwnd = view.hwnd;
-    engine->views[hwnd] = std::move(view);
+    std::string loaded = view.url;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        engine->views[hwnd] = std::move(view);
+    }
+#if defined(_WIN32)
+    if (page) {
+        WKURLRef parsed = WKURLCreateWithUTF8CString(loaded.c_str());
+        WKPageLoadURL(page, parsed);
+        if (parsed)
+            WKRelease(parsed);
+    }
+#endif
     return hwnd;
 }
 
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return;
+    void* page = nullptr;
+    void* wk_view = nullptr;
+    GorkHwnd hwnd = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return;
+        it->second.destroying = true;
+        it->second.callbacks = {};
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        WKPageClose(static_cast<WKPageRef>(it->second.wk_page));
-    if (it->second.hwnd)
-        DestroyWindow(it->second.hwnd);
+        page = it->second.wk_page;
+        wk_view = it->second.wk_view;
+        hwnd = it->second.hwnd;
+        it->second.wk_page = nullptr;
+        it->second.wk_view = nullptr;
 #endif
-    engine->views.erase(it);
+        engine->views.erase(it);
+    }
+#if defined(_WIN32)
+    if (page) {
+        auto* page_ref = static_cast<WKPageRef>(page);
+        clear_page_clients(page_ref);
+        WKPageClose(page_ref);
+    }
+    // WebView owns the child HWND. Destroy it only while it is still alive,
+    // then release the WKView so WebKit can finish teardown.
+    if (hwnd && IsWindow(hwnd))
+        DestroyWindow(hwnd);
+    if (wk_view)
+        WKRelease(static_cast<WKViewRef>(wk_view));
+#else
+    (void)page;
+    (void)wk_view;
+    (void)hwnd;
+#endif
 }
 
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end() || it->second.sleeping)
-        return;
-#if defined(_WIN32)
-    if (it->second.hwnd)
-        MoveWindow(it->second.hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
-    if (it->second.wk_view) {
-        WKRect frame { { 0, 0 }, { static_cast<double>(rect.width), static_cast<double>(rect.height) } };
-        WKViewSetViewFrame(static_cast<WKViewRef>(it->second.wk_view), frame);
+    GorkHwnd hwnd = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.sleeping)
+            return;
+        hwnd = it->second.hwnd;
     }
+#if defined(_WIN32)
+    if (hwnd)
+        MoveWindow(hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
 #else
     (void)rect;
+    (void)hwnd;
 #endif
 }
 
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return 0;
     const char* requested = url ? url : "about:blank";
     if (engine->adblock.url_is_blocked(requested))
         return 0;
-    it->second.url = requested;
-    it->second.loading = true;
-    ++it->second.load_generation;
-    if (it->second.callbacks.on_loading_changed)
-        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.05);
+
+    GorkViewCallbacks callbacks {};
+    std::string loaded;
 #if defined(_WIN32)
-    if (it->second.wk_page) {
-        WKURLRef parsed = WKURLCreateWithUTF8CString(it->second.url.c_str());
-        WKPageLoadURL(static_cast<WKPageRef>(it->second.wk_page), parsed);
-        WKRelease(parsed);
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        it->second.url = requested;
+        it->second.loading = true;
+        ++it->second.load_generation;
+        loaded = it->second.url;
+        callbacks = it->second.callbacks;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, 1, 0.05);
+#if defined(_WIN32)
+    if (page) {
+        WKURLRef parsed = WKURLCreateWithUTF8CString(loaded.c_str());
+        WKPageLoadURL(page, parsed);
+        if (parsed)
+            WKRelease(parsed);
     } else {
-        it->second.loading = false;
-        if (it->second.callbacks.on_loading_changed)
-            it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+        if (callbacks.on_loading_changed)
+            callbacks.on_loading_changed(callbacks.user, 0, 1.0);
     }
 #else
-    it->second.loading = false;
-    if (it->second.callbacks.on_loading_changed)
-        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, 0, 1.0);
 #endif
-    if (it->second.callbacks.on_url_changed)
-        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
+    if (callbacks.on_url_changed && !loaded.empty())
+        callbacks.on_url_changed(callbacks.user, loaded.c_str());
     return 1;
 }
 
 void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return;
-    if (engine->adblock.url_is_blocked(it->second.url.c_str()))
-        return;
-    it->second.last_reload_bypass_cache = bypass_cache != 0 ? 1 : 0;
-    it->second.loading = true;
-    ++it->second.load_generation;
-    if (it->second.callbacks.on_loading_changed)
-        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.05);
+    GorkViewCallbacks callbacks {};
+    std::string current;
 #if defined(_WIN32)
-    if (it->second.wk_page) {
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        if (engine->adblock.url_is_blocked(it->second.url.c_str()))
+            return;
+        it->second.last_reload_bypass_cache = bypass_cache != 0 ? 1 : 0;
+        it->second.loading = true;
+        ++it->second.load_generation;
+        current = it->second.url;
+        callbacks = it->second.callbacks;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, 1, 0.05);
+#if defined(_WIN32)
+    if (page) {
         if (bypass_cache)
-            WKPageReloadFromOrigin(static_cast<WKPageRef>(it->second.wk_page));
+            WKPageReloadFromOrigin(page);
         else
-            WKPageReload(static_cast<WKPageRef>(it->second.wk_page));
-    } else {
-        it->second.loading = false;
-        if (it->second.callbacks.on_loading_changed)
-            it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+            WKPageReload(page);
+    } else if (callbacks.on_loading_changed) {
+        callbacks.on_loading_changed(callbacks.user, 0, 1.0);
     }
 #else
-    it->second.loading = false;
-    if (it->second.callbacks.on_loading_changed)
-        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+    (void)current;
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, 0, 1.0);
 #endif
 }
 
 int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
 {
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
     auto it = engine->views.find(view);
     if (it == engine->views.end())
         return -1;
@@ -443,84 +709,155 @@ int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
 
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return;
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        WKPageGoBack(static_cast<WKPageRef>(it->second.wk_page));
+    WKPageRef page = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+    }
+    if (page)
+        WKPageGoBack(page);
 #else
-    if (it->second.history_index == 0)
-        return;
-    it->second.history_index -= 1;
-    it->second.url = it->second.history[it->second.history_index];
-    it->second.title = it->second.url;
+    GorkViewCallbacks callbacks {};
+    std::string url;
+    std::string title;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.history_index == 0)
+            return;
+        it->second.history_index -= 1;
+        it->second.url = it->second.history[it->second.history_index];
+        it->second.title = it->second.url;
+        url = it->second.url;
+        title = it->second.title;
+        callbacks = it->second.callbacks;
+    }
+    if (callbacks.on_url_changed && !url.empty())
+        callbacks.on_url_changed(callbacks.user, url.c_str());
+    if (callbacks.on_title_changed && !title.empty())
+        callbacks.on_title_changed(callbacks.user, title.c_str());
 #endif
 }
 
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return;
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        WKPageGoForward(static_cast<WKPageRef>(it->second.wk_page));
+    WKPageRef page = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+    }
+    if (page)
+        WKPageGoForward(page);
 #else
-    if (it->second.history.empty() || it->second.history_index + 1 >= it->second.history.size())
-        return;
-    it->second.history_index += 1;
-    it->second.url = it->second.history[it->second.history_index];
-    it->second.title = it->second.url;
+    GorkViewCallbacks callbacks {};
+    std::string url;
+    std::string title;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.history.empty())
+            return;
+        if (it->second.history_index + 1 >= it->second.history.size())
+            return;
+        it->second.history_index += 1;
+        it->second.url = it->second.history[it->second.history_index];
+        it->second.title = it->second.url;
+        url = it->second.url;
+        title = it->second.title;
+        callbacks = it->second.callbacks;
+    }
+    if (callbacks.on_url_changed && !url.empty())
+        callbacks.on_url_changed(callbacks.user, url.c_str());
+    if (callbacks.on_title_changed && !title.empty())
+        callbacks.on_title_changed(callbacks.user, title.c_str());
 #endif
 }
 
 void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return;
-    it->second.loading = false;
-    ++it->second.load_generation;
+    GorkViewCallbacks callbacks {};
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        WKPageStopLoading(static_cast<WKPageRef>(it->second.wk_page));
+    WKPageRef page = nullptr;
 #endif
-    if (it->second.callbacks.on_loading_changed)
-        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        it->second.loading = false;
+        ++it->second.load_generation;
+        callbacks = it->second.callbacks;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+#if defined(_WIN32)
+    if (page)
+        WKPageStopLoading(page);
+#endif
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, 0, 1.0);
 }
 
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end() || it->second.sleeping)
-        return;
-    it->second.sleeping = true;
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        WKPageClose(static_cast<WKPageRef>(it->second.wk_page));
-    it->second.wk_page = nullptr;
-    if (it->second.hwnd)
-        ShowWindow(it->second.hwnd, SW_HIDE);
+    WKPageRef page = nullptr;
+    GorkHwnd hwnd = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.sleeping)
+            return;
+        it->second.sleeping = true;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+        hwnd = it->second.hwnd;
+        it->second.wk_page = nullptr;
+#endif
+    }
+#if defined(_WIN32)
+    if (page) {
+        clear_page_clients(page);
+        WKPageClose(page);
+    }
+    if (hwnd)
+        ShowWindow(hwnd, SW_HIDE);
 #endif
 }
 
 GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return view;
-    if (!it->second.sleeping)
-        return view;
-    const std::string url = it->second.url;
-    const GorkHwnd parent = it->second.parent;
-    GorkViewCallbacks callbacks = it->second.callbacks;
+    std::string url;
+    GorkHwnd parent = nullptr;
+    GorkViewCallbacks callbacks {};
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return view;
+        if (!it->second.sleeping)
+            return view;
+        url = it->second.url;
+        parent = it->second.parent;
+        callbacks = it->second.callbacks;
+    }
     engine_destroy_native_view(engine, view);
     return engine_create_native_view(engine, parent, url.c_str(), &callbacks);
 }
 
 int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
 {
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
     auto it = engine->views.find(view);
     return it != engine->views.end() && it->second.loading ? 1 : 0;
 }
@@ -552,8 +889,9 @@ int engine_extract_page_context(
     WKPageRef page = nullptr;
 #endif
     {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
-        if (it == engine->views.end())
+        if (it == engine->views.end() || it->second.destroying)
             return -1;
         url = it->second.url;
         title = it->second.title;
@@ -600,8 +938,9 @@ int engine_autofill_credentials(
 #if defined(_WIN32)
     WKPageRef page = nullptr;
     {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
-        if (it == engine->views.end())
+        if (it == engine->views.end() || it->second.destroying)
             return 0;
         page = static_cast<WKPageRef>(it->second.wk_page);
         if (page)
@@ -618,9 +957,11 @@ int engine_autofill_credentials(
         return 0;
     }
 
-    const std::string script =
-        gork_autofill_script(username_utf8, password_utf8, expected_origin_utf8);
+    std::string password = password_utf8;
+    std::string script = gork_autofill_script(username_utf8, password, expected_origin_utf8);
     WKStringRef wk_script = wk_string(script);
+    gork_secure_zero_string(password);
+    gork_secure_zero_string(script);
 
     using AutofillHolder = std::shared_ptr<int>;
     auto sink = std::make_shared<int>(1);

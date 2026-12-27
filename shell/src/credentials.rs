@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use gork_passwords::zeroize_bytes;
 use windows::core::PWSTR;
 use windows::Win32::Security::Credentials::{
     CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE,
@@ -71,12 +72,18 @@ fn read_credential() -> Option<String> {
         {
             return None;
         }
-        let cred_ref = &*cred;
-        let bytes = std::slice::from_raw_parts(
-            cred_ref.CredentialBlob,
-            cred_ref.CredentialBlobSize as usize,
-        );
-        let token = String::from_utf8_lossy(bytes).into_owned();
+        let cred_ref = &mut *cred;
+        let token = if cred_ref.CredentialBlob.is_null() || cred_ref.CredentialBlobSize == 0 {
+            String::new()
+        } else {
+            let bytes = std::slice::from_raw_parts_mut(
+                cred_ref.CredentialBlob,
+                cred_ref.CredentialBlobSize as usize,
+            );
+            let token = String::from_utf8_lossy(bytes).into_owned();
+            zeroize_bytes(bytes);
+            token
+        };
         CredFree(cred as *const _);
         if token.is_empty() {
             None

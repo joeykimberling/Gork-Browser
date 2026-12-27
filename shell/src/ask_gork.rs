@@ -9,13 +9,14 @@ use gork_core_types::uia::{control_id, AutomationId};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
     CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_HIDE, SW_SHOW, WINDOWPOS,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_PAINT,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_DRAWITEM, WM_GETOBJECT, WM_KEYDOWN, WM_PAINT,
     WM_WINDOWPOSCHANGING, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
@@ -283,7 +284,7 @@ unsafe fn create_button(parent: HWND, id: i32, label: &str) {
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         windows::core::PCWSTR(wide.as_ptr()),
-        crate::winutil::child_style(WS_TABSTOP.0),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         0,
         0,
         80,
@@ -539,6 +540,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             paint_glass_card(hdc, hwnd, &theme);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            let draw = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
+            crate::pill_button::draw_pill_button(draw, glass_fill(&theme));
+            LRESULT(1)
         }
         WM_KEYDOWN => {
             if wparam.0 as u16 == VK_ESCAPE.0 {

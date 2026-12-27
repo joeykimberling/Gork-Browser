@@ -61,8 +61,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
     WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -192,7 +192,7 @@ pub fn run() -> windows::core::Result<()> {
         register_class()?;
         register_overlay()?;
         let hwnd = CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
+            WINDOW_EX_STYLE::default(),
             CLASS,
             w!("Gork Browser"),
             WS_POPUP

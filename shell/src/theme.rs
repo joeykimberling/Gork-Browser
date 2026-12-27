@@ -90,7 +90,7 @@ impl Theme {
         if self.dark {
             0.17
         } else {
-            0.60
+            0.64
         }
     }
 

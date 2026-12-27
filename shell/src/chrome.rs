@@ -12,10 +12,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DeviceContext, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
@@ -24,16 +24,15 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsZoomed};
 
-use crate::compositor::Compositor;
 use crate::glass::{
-    colorref, draw_text, fill_round, floating_shadow, luminous_rim, rect, rgb_u8, rounded,
-    specular_rim, stroke_round, TypeWeight,
+    colorref, draw_text, draw_text_single_line, fill_round, floating_shadow, luminous_rim, rect,
+    rgb_u8, rounded, specular_rim, stroke_round, TypeWeight,
 };
 use crate::theme::{
     Theme, FALLBACK_BOTTOM, FALLBACK_MID, FALLBACK_TOP, LIGHT_FALLBACK_BOTTOM, LIGHT_FALLBACK_MID,
     LIGHT_FALLBACK_TOP,
 };
-use crate::titlebar::{dwm_composition_enabled, scale, strip_noredirection_bitmap};
+use crate::titlebar::{dwm_composition_enabled, scale};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HoverTarget {
@@ -65,7 +64,6 @@ pub struct ChromePainter {
     dwrite: IDWriteFactory,
     target: Option<ID2D1RenderTarget>,
     hwnd_target: Option<ID2D1HwndRenderTarget>,
-    compositor: Option<Compositor>,
     shutdown: bool,
 }
 
@@ -79,7 +77,6 @@ impl ChromePainter {
                 dwrite,
                 target: None,
                 hwnd_target: None,
-                compositor: None,
                 shutdown: false,
             })
         }
@@ -88,10 +85,6 @@ impl ChromePainter {
     pub fn discard(&mut self) {
         self.target = None;
         self.hwnd_target = None;
-        if let Some(compositor) = self.compositor.as_mut() {
-            compositor.begin_shutdown();
-        }
-        self.compositor = None;
     }
 
     /// Drop the HWND render target and refuse to recreate it. Call while the
@@ -152,9 +145,6 @@ impl ChromePainter {
             self.paint_viewport_card(&target, session, chrome, theme, metrics, dpi, hover)?;
             self.paint_caption(&target, chrome, theme, metrics, dpi, hover)?;
             target.EndDraw(None, None)?;
-            if let Some(compositor) = &self.compositor {
-                compositor.present()?;
-            }
             Ok(())
         }
     }
@@ -462,15 +452,7 @@ impl ChromePainter {
         } else {
             theme.pill_fill_alpha()
         };
-        fill_round(
-            target,
-            shape,
-            if theme.dark {
-                rgb_u8(255, 255, 255, fill)
-            } else {
-                rgb_u8(255, 255, 255, fill.max(0.34))
-            },
-        );
+        fill_round(target, shape, rgb_u8(255, 255, 255, fill));
         luminous_rim(target, shape, theme);
         if omnibar_focused {
             stroke_round(target, shape, colorref(theme.accent, 0.85), 1.0);
@@ -487,7 +469,7 @@ impl ChromePainter {
             } else {
                 omnibar_text
             };
-            draw_text(
+            draw_text_single_line(
                 &self.dwrite,
                 target,
                 label,
@@ -524,7 +506,7 @@ impl ChromePainter {
                 theme.pill_fill_alpha()
             };
             fill_round(target, shape, rgb_u8(255, 255, 255, fill));
-            stroke_round(target, shape, colorref(theme.specular, 0.16), 1.0);
+            specular_rim(target, shape, theme);
             let title = session
                 .essentials
                 .get(i)
@@ -618,12 +600,7 @@ impl ChromePainter {
                             dip_rounded(active_row, dpi, 8),
                             rgb_u8(255, 255, 255, theme.pill_active_alpha()),
                         );
-                        stroke_round(
-                            target,
-                            dip_rounded(active_row, dpi, 8),
-                            colorref(theme.specular, 0.22),
-                            1.0,
-                        );
+                        specular_rim(target, dip_rounded(active_row, dpi, 8), theme);
                         fill_round(
                             target,
                             rounded(
@@ -902,12 +879,10 @@ impl ChromePainter {
         luminous_rim(target, shape, theme);
 
         let content = chrome.web_content_rect(metrics);
-        // Punch the WebKit2 content hole to alpha 0 so child HWNDs show through
-        // the DirectComposition swap chain in both single-tab and Split View.
+        // HWND render targets keep WebKit2 child HWNDs visible through WS_CLIPCHILDREN.
+        // Never punch a DirectComposition hole over those child windows.
         if let Some(split) = &session.split {
             let panes = split_layout(content, split.ratio);
-            punch_transparent(target, panes.left, dpi);
-            punch_transparent(target, panes.right, dpi);
             let divider = panes.divider;
             fill_round(
                 target,
@@ -942,8 +917,6 @@ impl ChromePainter {
                     &brush,
                 );
             }
-        } else {
-            punch_transparent(target, content, dpi);
         }
 
         if let Some(glance) = &session.glance {
@@ -1481,12 +1454,6 @@ impl ChromePainter {
         if self.shutdown {
             return Err(windows::core::Error::empty());
         }
-        if let Some(compositor) = self.compositor.as_mut() {
-            compositor.resize_if_needed()?;
-            let target = compositor.render_target();
-            self.target = Some(target.clone());
-            return Ok(target);
-        }
         if let Some(hwnd_target) = &self.hwnd_target {
             let size = hwnd_target.GetPixelSize();
             if size.width != client.right.max(1) as u32
@@ -1502,15 +1469,11 @@ impl ChromePainter {
             self.target = Some(target.clone());
             return Ok(target);
         }
-        if let Ok(compositor) = Compositor::create(hwnd, &self.d2d) {
-            let target = compositor.render_target();
-            self.compositor = Some(compositor);
-            self.target = Some(target.clone());
-            return Ok(target);
-        }
-        // DirectComposition failed: restore the GDI redirection bitmap so the
-        // HWND fallback renderer can paint on adapters that cannot host DComp.
-        strip_noredirection_bitmap(hwnd);
+        // Classic HWND render target: WebKit2 child HWNDs composite cleanly.
+        // Never attach IDCompositionTarget or WS_EX_NOREDIRECTIONBITMAP to main_hwnd.
+        let _ = gork_core_types::MAIN_WINDOW_HWND_RENDER_TARGET;
+        let _ = gork_core_types::MAIN_WINDOW_DCOMP_TARGET;
+        let _ = gork_core_types::MAIN_WINDOW_PREMULTIPLIED_ALPHA;
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -1540,32 +1503,6 @@ impl ChromePainter {
 
 pub fn action_slot_centers(pill: gork_core_types::layout::ContentRect) -> [(i32, i32); 6] {
     gork_core_types::action_slot_centers(pill)
-}
-
-unsafe fn punch_transparent(
-    target: &ID2D1RenderTarget,
-    rect_dip: gork_core_types::layout::ContentRect,
-    dpi: u32,
-) {
-    let hole = rect(
-        scale(rect_dip.x, dpi) as f32,
-        scale(rect_dip.y, dpi) as f32,
-        scale(rect_dip.right(), dpi) as f32,
-        scale(rect_dip.bottom(), dpi) as f32,
-    );
-    // COPY blend lives on the Direct2D device context used by DirectComposition.
-    // HWND fallback targets keep child HWNDs visible through WS_CLIPCHILDREN.
-    let Ok(context) = target.cast::<ID2D1DeviceContext>() else {
-        return;
-    };
-    context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-    if let Ok(brush) = target.CreateSolidColorBrush(
-        &rgb_u8(0, 0, 0, gork_core_types::VIEWPORT_CONTENT_ALPHA),
-        None,
-    ) {
-        target.FillRectangle(&hole, &brush);
-    }
-    context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
 }
 
 fn dip_rounded(

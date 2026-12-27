@@ -143,6 +143,9 @@ add_executable(gork_engine_override_tests tests/engine_override_tests.cpp)
 target_include_directories(gork_engine_override_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_engine_override_tests PRIVATE gork_backend)
 target_compile_definitions(gork_engine_override_tests PRIVATE GORK_EXPECT_ENGINE_OVERRIDE=0)
+if(NOT GORK_USE_STUB_WEBKIT)
+    target_compile_definitions(gork_engine_override_tests PRIVATE GORK_EXPECT_REAL_ENGINE=1)
+endif()
 
 add_executable(gork_engine_override_allowed_tests tests/engine_override_tests.cpp)
 target_include_directories(gork_engine_override_allowed_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -224,11 +227,22 @@ foreach(gork_engine_test
         ENVIRONMENT "${GORK_STUB_ENGINE_TEST_ENV}"
     )
 endforeach()
-add_dependencies(gork_engine_override_tests gork_engine_wk gork_backend)
+add_dependencies(gork_engine_override_tests gork_engine_wk gork_backend gork_engine_stub)
+set_target_properties(gork_engine_override_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
 set_tests_properties(gork_engine_override_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
     ENVIRONMENT "GORK_ENGINE_DLL=$<TARGET_FILE:gork_engine_stub>"
 )
+# Real WebKit2 ctest runs before SDK DLLs are staged next to gork_engine_wk.dll.
+# Prepend the restored SDK bin so LoadLibrary can resolve WebKit2/JSC/WTF.
+if(WIN32 AND NOT GORK_WEBKIT_SDK_DIR STREQUAL "")
+    set_property(TEST gork_engine_override_tests APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<SHELL_PATH:${GORK_WEBKIT_SDK_DIR}/bin>"
+    )
+endif()
 
 set_target_properties(gork_backend gork_engine_wk PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

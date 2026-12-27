@@ -1,10 +1,15 @@
 #include "gork_backend.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
+#include <string>
 
 #ifndef GORK_EXPECT_ENGINE_OVERRIDE
 #  define GORK_EXPECT_ENGINE_OVERRIDE 0
+#endif
+#ifndef GORK_EXPECT_REAL_ENGINE
+#  define GORK_EXPECT_REAL_ENGINE 0
 #endif
 
 namespace {
@@ -17,6 +22,24 @@ void expect(bool cond, const char* msg)
         std::cerr << "FAIL: " << msg << "\n";
         ++g_fails;
     }
+}
+
+std::string read_engine_override()
+{
+#if defined(_WIN32)
+    char* buf = nullptr;
+    size_t len = 0;
+    std::string value;
+    if (_dupenv_s(&buf, &len, "GORK_ENGINE_DLL") == 0 && buf) {
+        value = buf;
+        free(buf);
+    }
+    return value;
+#else
+    if (const char* path = std::getenv("GORK_ENGINE_DLL"))
+        return path;
+    return {};
+#endif
 }
 
 void set_engine_override(const char* path)
@@ -40,13 +63,20 @@ GorkBackend* create_backend()
     return gork_backend_create(&config);
 }
 
+#if GORK_EXPECT_ENGINE_OVERRIDE || GORK_EXPECT_REAL_ENGINE
+bool version_is_stub(const char* version)
+{
+    return version && std::strstr(version, "stub") != nullptr;
+}
+#endif
+
 }  // namespace
 
 int main()
 {
 #if GORK_EXPECT_ENGINE_OVERRIDE
-    const char* stub_path = std::getenv("GORK_ENGINE_DLL");
-    expect(stub_path && stub_path[0], "ctest supplies GORK_ENGINE_DLL for the test backend");
+    const std::string stub_path = read_engine_override();
+    expect(!stub_path.empty(), "ctest supplies GORK_ENGINE_DLL for the test backend");
 
     set_engine_override("/definitely/missing/gork-engine-override.so");
     GorkBackend* missing = create_backend();
@@ -54,18 +84,41 @@ int main()
     if (missing)
         gork_backend_destroy(missing);
 
-    set_engine_override(stub_path);
+    set_engine_override(stub_path.c_str());
     GorkBackend* allowed = create_backend();
     expect(allowed != nullptr, "test backend loads the stub plugin from GORK_ENGINE_DLL");
-    if (allowed)
+    if (allowed) {
+        expect(version_is_stub(gork_backend_webkit_version()),
+               "test backend reports the stub engine version");
         gork_backend_destroy(allowed);
+    }
 #else
-    set_engine_override("/definitely/missing/gork-engine-override.so");
-    GorkBackend* backend = create_backend();
-    expect(backend != nullptr,
+    const std::string stub_path = read_engine_override();
+    expect(!stub_path.empty(), "ctest supplies a stub GORK_ENGINE_DLL for the ignore check");
+
+    set_engine_override(stub_path.c_str());
+    GorkBackend* ignored_stub = create_backend();
+    expect(ignored_stub != nullptr,
            "production gork_backend ignores GORK_ENGINE_DLL and loads the adjacent engine plugin");
-    if (backend)
-        gork_backend_destroy(backend);
+    if (ignored_stub) {
+#if GORK_EXPECT_REAL_ENGINE
+        expect(!version_is_stub(gork_backend_webkit_version()),
+               "production gork_backend never loads the stub plugin from GORK_ENGINE_DLL");
+#endif
+        gork_backend_destroy(ignored_stub);
+    }
+
+    set_engine_override("/definitely/missing/gork-engine-override.dll");
+    GorkBackend* ignored_missing = create_backend();
+    expect(ignored_missing != nullptr,
+           "production gork_backend still loads the adjacent engine when GORK_ENGINE_DLL is missing");
+    if (ignored_missing) {
+#if GORK_EXPECT_REAL_ENGINE
+        expect(!version_is_stub(gork_backend_webkit_version()),
+               "production gork_backend still reports the adjacent engine, not the stub");
+#endif
+        gork_backend_destroy(ignored_missing);
+    }
 #endif
 
     if (g_fails) {

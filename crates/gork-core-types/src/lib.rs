@@ -19,10 +19,12 @@ pub mod telemetry;
 pub mod uia;
 
 pub use ask_gork::{
-    build_question_prompt, build_summarize_prompt, parse_session_record, session_record_json,
-    truncate_chars, AskGorkMode, AskGorkState, AskGorkSubmitError, AskGorkSubmitKind,
-    GrokAuthState, GrokSessionRecord, PageContext, ASK_GORK_CALLBACK_TAB_ID,
-    ASK_GORK_MAX_PAGE_CHARS, ASK_GORK_SESSION_FILE, GROK_SIGN_IN_URL,
+    ask_gork_button_rects, ask_gork_visible_button_overlap, build_question_prompt,
+    build_summarize_prompt, find_grok_tab, grok_handoff_status, grok_prompt_url,
+    parse_session_record, plan_grok_handoff, session_record_json, truncate_chars, url_is_grok,
+    AskGorkButtonRects, AskGorkMode, AskGorkState, AskGorkSubmitError, AskGorkSubmitKind,
+    GrokAuthState, GrokHandoffPlan, GrokSessionRecord, PageContext, ASK_GORK_CALLBACK_TAB_ID,
+    ASK_GORK_MAX_PAGE_CHARS, ASK_GORK_SESSION_FILE, GROK_QUERY_URL_MAX_BYTES, GROK_SIGN_IN_URL,
 };
 pub use chrome_events::{
     awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,

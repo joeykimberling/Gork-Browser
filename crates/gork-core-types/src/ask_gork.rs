@@ -4,7 +4,11 @@
 //! passwords, and never attaches page context unless the user is in This Page
 //! mode and has explicitly submitted.
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
+
+use crate::layout::ContentRect;
+use crate::tabs::{BrowserSession, TabId};
 
 /// Hard cap for extracted page text attached to a This Page prompt.
 pub const ASK_GORK_MAX_PAGE_CHARS: usize = 16_384;
@@ -16,7 +20,22 @@ pub const ASK_GORK_MAX_URL_CHARS: usize = 2_048;
 pub const ASK_GORK_MAX_QUESTION_CHARS: usize = 4_096;
 
 pub const GROK_SIGN_IN_URL: &str = "https://grok.com";
+pub const GROK_QUERY_URL_MAX_BYTES: usize = 1_800;
 pub const ASK_GORK_SESSION_FILE: &str = "ask_gork_session.json";
+
+const GROK_QUERY_ENCODE: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'+')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}');
 
 /// Sentinel callback id for the dedicated Grok session view.
 pub const ASK_GORK_CALLBACK_TAB_ID: u64 = u64::MAX - 1;
@@ -304,6 +323,138 @@ pub fn parse_session_record(json: &str) -> GrokSessionRecord {
     serde_json::from_str(json).unwrap_or_default()
 }
 
+/// Build a Grok navigation URL for a fresh tab. Short prompts use `?q=`;
+/// anything that would exceed the safe URL length falls back to grok.com.
+pub fn grok_prompt_url(prompt: &str) -> String {
+    let encoded = utf8_percent_encode(prompt, GROK_QUERY_ENCODE).to_string();
+    let url = format!("{GROK_SIGN_IN_URL}/?q={encoded}");
+    if url.len() <= GROK_QUERY_URL_MAX_BYTES {
+        url
+    } else {
+        GROK_SIGN_IN_URL.to_string()
+    }
+}
+
+pub fn url_is_grok(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let host = host.split(':').next().unwrap_or(host);
+    host.eq_ignore_ascii_case("grok.com") || host.eq_ignore_ascii_case("www.grok.com")
+}
+
+pub fn find_grok_tab(session: &BrowserSession) -> Option<TabId> {
+    session
+        .tabs
+        .iter()
+        .find(|tab| url_is_grok(&tab.url))
+        .map(|tab| tab.id)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrokHandoffPlan {
+    /// Focus an existing grok.com tab and do not reload it.
+    Reuse { tab_id: TabId },
+    /// Open a fresh Grok tab at this URL.
+    Open { url: String },
+}
+
+pub fn plan_grok_handoff(session: &BrowserSession, prompt: &str) -> GrokHandoffPlan {
+    if let Some(tab_id) = find_grok_tab(session) {
+        GrokHandoffPlan::Reuse { tab_id }
+    } else {
+        GrokHandoffPlan::Open {
+            url: grok_prompt_url(prompt),
+        }
+    }
+}
+
+pub fn grok_handoff_status(plan: &GrokHandoffPlan) -> &'static str {
+    match plan {
+        GrokHandoffPlan::Reuse { .. } => "Focused Grok tab and copied prompt to clipboard",
+        GrokHandoffPlan::Open { .. } => "Opened Grok tab and copied prompt to clipboard",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskGorkButtonRects {
+    pub summarize: Option<ContentRect>,
+    pub sign_in: Option<ContentRect>,
+    pub confirm_sign_in: Option<ContentRect>,
+    pub submit: Option<ContentRect>,
+}
+
+fn dip_rect(x: i32, y: i32, width: i32, height: i32) -> ContentRect {
+    ContentRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn rects_overlap(a: ContentRect, b: ContentRect) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+/// DIP layout for Ask Gork action buttons. Hidden buttons are `None`.
+pub fn ask_gork_button_rects(
+    signed_in: bool,
+    mode: AskGorkMode,
+    show_session: bool,
+) -> AskGorkButtonRects {
+    let summarize = if signed_in && mode == AskGorkMode::ThisPage {
+        Some(dip_rect(16, 78, 160, 28))
+    } else {
+        None
+    };
+    let sign_in = if !signed_in && !show_session {
+        Some(dip_rect(16, 78, 180, 28))
+    } else {
+        None
+    };
+    let confirm_sign_in = if !signed_in && show_session {
+        Some(dip_rect(16, 78, 160, 28))
+    } else {
+        None
+    };
+    let submit = if signed_in {
+        Some(dip_rect(328, 146, 96, 28))
+    } else {
+        None
+    };
+    AskGorkButtonRects {
+        summarize,
+        sign_in,
+        confirm_sign_in,
+        submit,
+    }
+}
+
+pub fn ask_gork_visible_button_overlap(rects: AskGorkButtonRects) -> bool {
+    let visible: Vec<ContentRect> = [
+        rects.summarize,
+        rects.sign_in,
+        rects.confirm_sign_in,
+        rects.submit,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for (i, left) in visible.iter().enumerate() {
+        for right in visible.iter().skip(i + 1) {
+            if rects_overlap(*left, *right) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +559,56 @@ mod tests {
         assert_eq!(truncate_chars("abcdef", 3), "abc");
         assert_eq!(truncate_chars("你好世界", 2), "你好");
         assert_eq!(truncate_chars("abc", 0), "");
+    }
+
+    #[test]
+    fn grok_prompt_url_encodes_short_prompts_and_falls_back_when_long() {
+        assert_eq!(grok_prompt_url("Hello"), "https://grok.com/?q=Hello");
+        assert!(grok_prompt_url("a b").contains("%20"));
+        let long = "x".repeat(GROK_QUERY_URL_MAX_BYTES);
+        assert_eq!(grok_prompt_url(&long), GROK_SIGN_IN_URL);
+    }
+
+    #[test]
+    fn grok_handoff_reuses_existing_tab_without_reload() {
+        let mut session = BrowserSession::default();
+        session.tabs[0].url = "https://kagi.com".into();
+        let opened = plan_grok_handoff(&session, "Hello");
+        assert_eq!(
+            opened,
+            GrokHandoffPlan::Open {
+                url: "https://grok.com/?q=Hello".into()
+            }
+        );
+        let grok = session.open_tab("https://grok.com/chat");
+        let reused = plan_grok_handoff(&session, "Hello");
+        assert_eq!(reused, GrokHandoffPlan::Reuse { tab_id: grok });
+        assert_eq!(
+            grok_handoff_status(&reused),
+            "Focused Grok tab and copied prompt to clipboard"
+        );
+        assert_eq!(
+            grok_handoff_status(&opened),
+            "Opened Grok tab and copied prompt to clipboard"
+        );
+    }
+
+    #[test]
+    fn ask_gork_action_buttons_never_overlap() {
+        for signed_in in [false, true] {
+            for mode in [AskGorkMode::ThisPage, AskGorkMode::General] {
+                for show_session in [false, true] {
+                    let rects = ask_gork_button_rects(signed_in, mode, show_session);
+                    assert!(
+                        !ask_gork_visible_button_overlap(rects),
+                        "overlap signed_in={signed_in} mode={mode:?} session={show_session}"
+                    );
+                    if !signed_in && mode == AskGorkMode::ThisPage {
+                        assert!(rects.summarize.is_none());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

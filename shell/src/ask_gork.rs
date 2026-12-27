@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gork_core_types::ask_gork::{
-    parse_session_record, session_record_json, AskGorkMode, AskGorkState, GrokAuthState,
+    ask_gork_button_rects, parse_session_record, session_record_json, AskGorkState, GrokAuthState,
     ASK_GORK_SESSION_FILE,
 };
 use gork_core_types::uia::{control_id, AutomationId};
@@ -132,7 +132,7 @@ impl AskGorkDropdown {
                 self.hwnd, rect.left, rect.top, width, height, true,
             );
             apply_state(self.hwnd, state, show_session);
-            layout_children(self.hwnd, dpi, width, height, show_session);
+            layout_children(self.hwnd, dpi, width, height, state, show_session);
         }
     }
 
@@ -255,7 +255,7 @@ unsafe fn create_children(
         None,
     );
     apply_state(hwnd, state, show_session);
-    layout_children(hwnd, dpi, width, height, show_session);
+    layout_children(hwnd, dpi, width, height, state, show_session);
 }
 
 unsafe fn create_button(parent: HWND, id: i32, label: &str) {
@@ -280,25 +280,29 @@ unsafe fn apply_state(hwnd: HWND, state: &AskGorkState, show_session: bool) {
     if let Ok(status) = GetDlgItem(hwnd, control_id::ASK_GORK_DROPDOWN) {
         set_hwnd_text(status, &state.status);
     }
+    let rects = ask_gork_button_rects(state.auth.is_signed_in(), state.mode, show_session);
     show_ctrl(
         hwnd,
         control_id::ASK_GORK_SUMMARIZE,
-        state.mode == AskGorkMode::ThisPage,
+        rects.summarize.is_some(),
     );
-    show_ctrl(
-        hwnd,
-        control_id::ASK_GORK_SIGN_IN,
-        !state.auth.is_signed_in() && !show_session,
-    );
+    show_ctrl(hwnd, control_id::ASK_GORK_SIGN_IN, rects.sign_in.is_some());
     show_ctrl(
         hwnd,
         control_id::ASK_GORK_CONFIRM_SIGN_IN,
-        !state.auth.is_signed_in() && show_session,
+        rects.confirm_sign_in.is_some(),
     );
-    show_ctrl(hwnd, control_id::ASK_GORK_SUBMIT, state.auth.is_signed_in());
+    show_ctrl(hwnd, control_id::ASK_GORK_SUBMIT, rects.submit.is_some());
 }
 
-unsafe fn layout_children(hwnd: HWND, dpi: u32, width: i32, _height: i32, show_session: bool) {
+unsafe fn layout_children(
+    hwnd: HWND,
+    dpi: u32,
+    width: i32,
+    _height: i32,
+    state: &AskGorkState,
+    show_session: bool,
+) {
     place(
         hwnd,
         control_id::ASK_GORK_MODE_THIS_PAGE,
@@ -317,26 +321,51 @@ unsafe fn layout_children(hwnd: HWND, dpi: u32, width: i32, _height: i32, show_s
         28,
         dpi,
     );
-    place(hwnd, control_id::ASK_GORK_SUMMARIZE, 16, 78, 160, 28, dpi);
-    place(hwnd, control_id::ASK_GORK_SIGN_IN, 16, 78, 180, 28, dpi);
-    place(
-        hwnd,
-        control_id::ASK_GORK_CONFIRM_SIGN_IN,
-        204,
-        78,
-        160,
-        28,
-        dpi,
-    );
-    place(
-        hwnd,
-        control_id::ASK_GORK_SUBMIT,
-        width_dip(width, dpi) - 112,
-        146,
-        96,
-        28,
-        dpi,
-    );
+    let rects = ask_gork_button_rects(state.auth.is_signed_in(), state.mode, show_session);
+    if let Some(rect) = rects.summarize {
+        place(
+            hwnd,
+            control_id::ASK_GORK_SUMMARIZE,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            dpi,
+        );
+    }
+    if let Some(rect) = rects.sign_in {
+        place(
+            hwnd,
+            control_id::ASK_GORK_SIGN_IN,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            dpi,
+        );
+    }
+    if let Some(rect) = rects.confirm_sign_in {
+        place(
+            hwnd,
+            control_id::ASK_GORK_CONFIRM_SIGN_IN,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            dpi,
+        );
+    }
+    if let Some(rect) = rects.submit {
+        place(
+            hwnd,
+            control_id::ASK_GORK_SUBMIT,
+            width_dip(width, dpi) - 112,
+            rect.y,
+            rect.width,
+            rect.height,
+            dpi,
+        );
+    }
     if let Ok(input) = GetDlgItem(hwnd, control_id::ASK_GORK_INPUT) {
         let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
             input,

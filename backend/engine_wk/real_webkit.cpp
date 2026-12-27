@@ -14,6 +14,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <WebKit/WKBase.h>
 #  include <WebKit/WKContextConfigurationRef.h>
 #  include <WebKit/WKContextRef.h>
 #  include <WebKit/WKPageConfigurationRef.h>
@@ -39,6 +40,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -91,10 +93,18 @@ bool wait_for_js(JsExtractWait* wait, uint32_t timeout_ms)
                 return true;
         }
         MSG msg;
+        bool saw_quit = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                saw_quit = true;
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if (saw_quit)
+            break;
         std::unique_lock<std::mutex> lock(wait->mu);
         wait->cv.wait_for(lock, std::chrono::milliseconds(10), [&] { return wait->done; });
         if (wait->done)
@@ -112,10 +122,20 @@ std::string bounded_extract_script(uint32_t max_chars)
         + std::to_string(max_chars) + ");return t;}catch(e){return '';}})()";
 }
 
+using JsExtractHolder = std::shared_ptr<JsExtractWait>;
+
+JsExtractHolder take_js_holder(void* context)
+{
+    std::unique_ptr<JsExtractHolder> holder(static_cast<JsExtractHolder*>(context));
+    if (!holder)
+        return {};
+    return *holder;
+}
+
 #if defined(GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE) && defined(GORK_HAS_JAVASCRIPTCORE)
 void on_run_javascript(WKSerializedScriptValueRef result, WKErrorRef, void* context)
 {
-    auto* wait = static_cast<JsExtractWait*>(context);
+    JsExtractHolder wait = take_js_holder(context);
     std::string text;
     if (result) {
         JSGlobalContextRef script_context = JSGlobalContextCreate(nullptr);
@@ -136,17 +156,17 @@ void on_run_javascript(WKSerializedScriptValueRef result, WKErrorRef, void* cont
             JSGlobalContextRelease(script_context);
         }
     }
-    finish_js_wait(wait, std::move(text));
+    finish_js_wait(wait.get(), std::move(text));
 }
 #endif
 
 void on_evaluate_javascript(WKTypeRef result, WKErrorRef, void* context)
 {
-    auto* wait = static_cast<JsExtractWait*>(context);
+    JsExtractHolder wait = take_js_holder(context);
     std::string text;
     if (result && WKGetTypeID(result) == WKStringGetTypeID())
         text = from_wk(static_cast<WKStringRef>(const_cast<void*>(result)));
-    finish_js_wait(wait, std::move(text));
+    finish_js_wait(wait.get(), std::move(text));
 }
 
 std::string run_extract_javascript(WKPageRef page, uint32_t max_chars)
@@ -159,7 +179,7 @@ std::string run_extract_javascript(WKPageRef page, uint32_t max_chars)
     if (!webkit)
         return {};
 
-    JsExtractWait wait;
+    auto state = std::make_shared<JsExtractWait>();
     const std::string script = bounded_extract_script(max_chars);
     WKStringRef wk_script = wk_string(script);
 
@@ -167,20 +187,24 @@ std::string run_extract_javascript(WKPageRef page, uint32_t max_chars)
     using RunJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKSerializedScriptValueRef, WKErrorRef, void*));
     auto run_js = reinterpret_cast<RunJsFn>(GetProcAddress(webkit, "WKPageRunJavaScriptInMainFrame"));
     if (run_js) {
-        run_js(page, wk_script, &wait, &on_run_javascript);
-        const bool ok = wait_for_js(&wait, 2000);
+        auto* ctx = new JsExtractHolder(state);
+        run_js(page, wk_script, ctx, &on_run_javascript);
+        const bool ok = wait_for_js(state.get(), 2000);
         WKRelease(wk_script);
-        return ok ? wait.text : std::string();
+        std::lock_guard<std::mutex> lock(state->mu);
+        return ok ? state->text : std::string();
     }
 #endif
 
     using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
     auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
     if (eval_js) {
-        eval_js(page, wk_script, &wait, &on_evaluate_javascript);
-        const bool ok = wait_for_js(&wait, 2000);
+        auto* ctx = new JsExtractHolder(state);
+        eval_js(page, wk_script, ctx, &on_evaluate_javascript);
+        const bool ok = wait_for_js(state.get(), 2000);
         WKRelease(wk_script);
-        return ok ? wait.text : std::string();
+        std::lock_guard<std::mutex> lock(state->mu);
+        return ok ? state->text : std::string();
     }
 
     WKRelease(wk_script);
@@ -514,17 +538,49 @@ int engine_extract_page_context(
     out_buf[0] = '\0';
     if (!engine || !view)
         return -1;
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
+
+#if defined(_WIN32)
+    thread_local bool in_js_extract = false;
+    if (in_js_extract)
         return -1;
+#endif
+
+    std::string url;
+    std::string title;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+#endif
+    {
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return -1;
+        url = it->second.url;
+        title = it->second.title;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+        if (page)
+            WKRetain(page);
+#endif
+    }
 
     std::string text;
 #if defined(_WIN32)
-    if (it->second.wk_page)
-        text = run_extract_javascript(static_cast<WKPageRef>(it->second.wk_page), gork_clamp_max_chars(max_chars));
+    struct ExtractGuard {
+        bool& flag;
+        explicit ExtractGuard(bool& flag)
+            : flag(flag)
+        {
+            flag = true;
+        }
+        ~ExtractGuard() { flag = false; }
+    } guard(in_js_extract);
+    if (page)
+        text = run_extract_javascript(page, gork_clamp_max_chars(max_chars));
+    if (page)
+        WKRelease(page);
 #endif
     if (text.empty()) {
-        text = "URL: " + it->second.url + "\nTitle: " + it->second.title;
+        text = "URL: " + url + "\nTitle: " + title;
     }
     return gork_copy_page_context(text, max_chars, out_buf, out_buf_len);
 }

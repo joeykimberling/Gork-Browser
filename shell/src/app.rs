@@ -9,7 +9,8 @@ use gork_adblock::load_rules;
 use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
 use gork_backend_sys::GorkViewCallbacks;
 use gork_core_types::ask_gork::{
-    AskGorkMode, AskGorkState, GrokAuthState, ASK_GORK_CALLBACK_TAB_ID, GROK_SIGN_IN_URL,
+    grok_handoff_status, plan_grok_handoff, AskGorkMode, AskGorkState, GrokAuthState,
+    GrokHandoffPlan, ASK_GORK_CALLBACK_TAB_ID, GROK_SIGN_IN_URL,
 };
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
@@ -1250,11 +1251,24 @@ impl App {
         if !self.ask_gork.auth.is_signed_in() {
             return;
         }
-        self.ensure_grok_session_view(GROK_SIGN_IN_URL);
-        self.grok_session_open = true;
+        let _ = crate::http::copy_to_clipboard(self.hwnd, prompt);
+        let plan = plan_grok_handoff(&self.session, prompt);
+        match plan {
+            GrokHandoffPlan::Reuse { tab_id } => {
+                if self.session.active != Some(tab_id) {
+                    self.blur_active_view();
+                    self.session.activate(tab_id);
+                    self.activate_current_tab();
+                }
+            }
+            GrokHandoffPlan::Open { ref url } => {
+                self.blur_active_view();
+                self.session.open_tab(url);
+                self.activate_current_tab();
+            }
+        }
         self.ask_gork.last_prompt = Some(prompt.to_string());
-        self.ask_gork.status = format!("Sent to Grok session:\n{prompt}");
-        self.layout_grok_view();
+        self.ask_gork.status = grok_handoff_status(&plan).to_string();
     }
 
     fn open_grok_sign_in(&mut self) {

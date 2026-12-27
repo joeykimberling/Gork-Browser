@@ -48,6 +48,7 @@ pub struct AskGorkDropdown {
 struct DropdownState {
     parent: HWND,
     edit_proc: isize,
+    bg_brush: windows::Win32::Graphics::Gdi::HBRUSH,
 }
 
 impl AskGorkDropdown {
@@ -91,6 +92,9 @@ impl AskGorkDropdown {
                 Box::into_raw(Box::new(DropdownState {
                     parent,
                     edit_proc: 0,
+                    bg_brush: windows::Win32::Graphics::Gdi::CreateSolidBrush(
+                        windows::Win32::Foundation::COLORREF(0x00221C1A),
+                    ),
                 })) as isize,
             );
             create_children(hwnd, dpi, width, height, state, show_session);
@@ -494,10 +498,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 hdc,
                 windows::Win32::Foundation::COLORREF(0x00F5F5F5),
             );
-            let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(
-                windows::Win32::Foundation::COLORREF(0x00221C1A),
-            );
-            LRESULT(brush.0 as isize)
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownState;
+            if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT((*ptr).bg_brush.0 as isize)
+            }
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -533,13 +539,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_DESTROY => LRESULT(0),
+        windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownState;
             if !ptr.is_null() {
+                if !(*ptr).bg_brush.0.is_null() {
+                    let _ = windows::Win32::Graphics::Gdi::DeleteObject((*ptr).bg_brush);
+                }
                 drop(Box::from_raw(ptr));
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
-            LRESULT(0)
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }

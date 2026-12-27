@@ -21,6 +21,7 @@ use gork_core_types::layout::{
 };
 use gork_core_types::passwords::{PasswordDropdownRow, PasswordDropdownState};
 use gork_core_types::settings::BrowserSettings;
+use gork_core_types::sidebar::clamp_tab_scroll;
 use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
@@ -34,8 +35,8 @@ use gork_passwords::{
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, EndPaint, InvalidateRect,
-    SetWindowRgn, HBRUSH, HFONT, PAINTSTRUCT,
+    BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+    InvalidateRect, SetWindowRgn, HBRUSH, HFONT, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -584,7 +585,9 @@ impl App {
     fn layout_children(&mut self) {
         self.session.chrome.maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
         let (dpi, metrics, client) = self.metrics();
+        self.tab_scroll = clamp_tab_scroll(self.tab_scroll, &self.session, metrics);
         let omni = self.session.chrome.omnibar_rect(metrics);
+        let rail = self.session.chrome.sidebar == SidebarMode::Rail;
         unsafe {
             let _ = MoveWindow(
                 self.omnibar,
@@ -593,6 +596,13 @@ impl App {
                 scale((omni.width - 42).max(24), dpi),
                 scale((omni.height - 12).max(16), dpi),
                 true,
+            );
+            show(
+                self.omnibar,
+                self.session.chrome.tab_layout == TabLayout::Vertical
+                    && !rail
+                    && self.session.chrome.sidebar != SidebarMode::Hidden
+                    || self.session.chrome.tab_layout == TabLayout::Horizontal,
             );
             let vertical = self.session.chrome.tab_layout == TabLayout::Vertical;
             let sidebar = scale(self.session.chrome.sidebar_width(), dpi);
@@ -687,10 +697,13 @@ impl App {
                     self.place_view(pair.left_tab_id, split.left, dpi);
                     self.place_view(pair.right_tab_id, split.right, dpi);
                 }
-            } else {
-                let ids: Vec<_> = self.views.keys().copied().collect();
-                for id in ids {
-                    self.place_view(id, placement.content, dpi);
+            } else if let Some(id) = self.session.active {
+                self.place_view(id, placement.content, dpi);
+            }
+            let visible = self.session.visible_tab_ids();
+            for (id, view) in &self.views {
+                if !visible.contains(id) {
+                    Self::hide_view_hwnd(*view);
                 }
             }
             if let (Some(glance), Some(view)) = (placement.glance, self.glance_view) {
@@ -784,7 +797,6 @@ impl App {
             }
         }
         self.repaint_tab_strips();
-        self.painter.discard();
     }
 
     fn apply_live_title(&mut self, id: TabId, title: &str) {
@@ -795,7 +807,6 @@ impl App {
             return;
         }
         self.repaint_tab_strips();
-        self.painter.discard();
     }
 
     fn persist_session(&self) {
@@ -1934,8 +1945,8 @@ impl App {
         if self.session.chrome.tab_layout != TabLayout::Vertical {
             return;
         }
-        let (_, _, client) = self.metrics();
-        match hit_test_sidebar_px(&self.session, x, y, dpi, client.bottom) {
+        let (_, metrics, _) = self.metrics();
+        match hit_test_sidebar_px(&self.session, x, y, dpi, metrics, self.tab_scroll) {
             Some(SidebarClick::Essential(i)) => {
                 self.blur_active_view();
                 if self.session.essentials.get(i).is_some() {
@@ -2000,7 +2011,7 @@ impl App {
     fn paint(&mut self) {
         let text = read_hwnd_text(self.omnibar);
         let focused = self.omnibar_is_being_edited();
-        let _ = self.painter.paint(
+        if let Err(err) = self.painter.paint(
             self.hwnd,
             &self.session,
             &self.theme,
@@ -2008,7 +2019,20 @@ impl App {
             focused,
             self.hover,
             self.tab_scroll,
-        );
+        ) {
+            if err.code() == windows::core::HRESULT(0x8899_000C_u32 as i32) {
+                self.painter.discard();
+                let _ = self.painter.paint(
+                    self.hwnd,
+                    &self.session,
+                    &self.theme,
+                    &text,
+                    focused,
+                    self.hover,
+                    self.tab_scroll,
+                );
+            }
+        }
     }
 
     fn shutdown(&mut self) {
@@ -2288,8 +2312,8 @@ fn clip_round_hwnd(hwnd: HWND, dpi: u32) {
         let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
         let radius = scale(VIEWPORT_CLIP_RADIUS_DIP, dpi).max(1);
         let rgn = CreateRoundRectRgn(0, 0, rect.right + 1, rect.bottom + 1, radius, radius);
-        if !rgn.0.is_null() {
-            let _ = SetWindowRgn(hwnd, rgn, true);
+        if !rgn.0.is_null() && SetWindowRgn(hwnd, rgn, true) == 0 {
+            let _ = DeleteObject(rgn);
         }
     }
 }
@@ -2519,7 +2543,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 app.tracking_mouse = true;
             }
-            let hover = hover_target_px(&app.session, x, y, dpi, metrics);
+            let hover = hover_target_px(&app.session, x, y, dpi, metrics, app.tab_scroll);
             if hover != app.hover {
                 app.hover = hover;
                 unsafe {
@@ -2549,7 +2573,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
-            app.tab_scroll = (app.tab_scroll - delta / 4).max(0);
+            let (_, metrics, _) = app.metrics();
+            app.tab_scroll = clamp_tab_scroll(app.tab_scroll - delta / 4, &app.session, metrics);
             unsafe {
                 let _ = InvalidateRect(hwnd, None, false);
             }

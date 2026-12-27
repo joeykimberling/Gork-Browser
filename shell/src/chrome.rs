@@ -139,14 +139,16 @@ impl ChromePainter {
         } else {
             ((0xE8, 0xEE, 0xF6), (0xF4, 0xF7, 0xFB), (0xD9, 0xE2, 0xEE))
         };
-        target.Clear(Some(&rgb_u8(mid.0, mid.1, mid.2, 1.0)));
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, 0.92), None) {
+        // Transparent clear lets DWM Acrylic/MicaAlt show through the gutter.
+        // A light atmospheric wash keeps cards readable on headless CI runners.
+        target.Clear(Some(&rgb_u8(0, 0, 0, 0.0)));
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, 0.28), None) {
             target.FillRectangle(
                 &rect(0.0, 0.0, client.right as f32, client.bottom as f32 * 0.42),
                 &brush,
             );
         }
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 0.88), None) {
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 0.22), None) {
             target.FillRectangle(
                 &rect(
                     0.0,
@@ -172,6 +174,7 @@ impl ChromePainter {
                 );
             }
         }
+        let _ = mid;
         Ok(())
     }
 
@@ -243,37 +246,33 @@ impl ChromePainter {
             scale(card.y + 16, dpi) as f32,
             scale(18, dpi) as f32,
         );
-        let icons = [
-            (HoverTarget::Back, 56),
-            (HoverTarget::Forward, 88),
-            (HoverTarget::Reload, 120),
-            (HoverTarget::NewTab, 160),
-            (
-                HoverTarget::Settings,
-                metrics.height_dip - chrome.glass_rim_dip() - 80,
-            ),
-            (
-                HoverTarget::AskGork,
-                metrics.height_dip - chrome.glass_rim_dip() - 48,
-            ),
-        ];
-        for (kind, y) in icons {
+        for (hit, icon) in gork_core_types::rail_icon_layout(chrome, metrics) {
+            let kind = match hit {
+                gork_core_types::LiquidSidebarHit::SidebarToggle => HoverTarget::SidebarToggle,
+                gork_core_types::LiquidSidebarHit::Back => HoverTarget::Back,
+                gork_core_types::LiquidSidebarHit::Forward => HoverTarget::Forward,
+                gork_core_types::LiquidSidebarHit::Reload => HoverTarget::Reload,
+                gork_core_types::LiquidSidebarHit::NewTab => HoverTarget::NewTab,
+                gork_core_types::LiquidSidebarHit::Settings => HoverTarget::Settings,
+                gork_core_types::LiquidSidebarHit::AskGork => HoverTarget::AskGork,
+                _ => HoverTarget::None,
+            };
             let hovered = hover == kind;
             if hovered {
                 fill_round(
                     target,
                     rounded(
-                        scale(card.x + 8, dpi) as f32,
-                        scale(y, dpi) as f32,
-                        scale(card.x + 40, dpi) as f32,
-                        scale(y + 28, dpi) as f32,
+                        scale(icon.x, dpi) as f32,
+                        scale(icon.y, dpi) as f32,
+                        scale(icon.right(), dpi) as f32,
+                        scale(icon.bottom(), dpi) as f32,
                         scale(8, dpi) as f32,
                     ),
                     rgb_u8(255, 255, 255, theme.pill_hover_alpha()),
                 );
             }
-            let cx = scale(card.x + 24, dpi) as f32;
-            let cy = scale(y + 14, dpi) as f32;
+            let cx = scale(icon.x + icon.width / 2, dpi) as f32;
+            let cy = scale(icon.y + icon.height / 2, dpi) as f32;
             match kind {
                 HoverTarget::Back => self.stroke_chevron(target, cx, cy, true, theme),
                 HoverTarget::Forward => self.stroke_chevron(target, cx, cy, false, theme),
@@ -281,9 +280,11 @@ impl ChromePainter {
                 HoverTarget::NewTab => self.stroke_plus(target, cx, cy, theme),
                 HoverTarget::Settings => self.stroke_gear(target, cx, cy, theme),
                 HoverTarget::AskGork => self.stroke_spark(target, cx, cy, theme),
+                HoverTarget::SidebarToggle => self.stroke_sidebar(target, cx, cy, theme),
                 _ => {}
             }
         }
+        let _ = card;
         Ok(())
     }
 
@@ -1300,17 +1301,7 @@ impl ChromePainter {
 }
 
 pub fn action_slot_centers(pill: gork_core_types::layout::ContentRect) -> [(i32, i32); 6] {
-    let cy = pill.y + pill.height / 2;
-    let left = [pill.x + 18, pill.x + 46, pill.x + 74];
-    let right_origin = pill.x + pill.width / 2 + 10;
-    [
-        (left[0], cy),
-        (left[1], cy),
-        (left[2], cy),
-        (right_origin + 14, cy),
-        (right_origin + 42, cy),
-        (right_origin + 70, cy),
-    ]
+    gork_core_types::action_slot_centers(pill)
 }
 
 fn dip_rounded(

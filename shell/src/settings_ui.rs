@@ -9,7 +9,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SetBkMode,
-    SetTextColor, HFONT, PAINTSTRUCT, TRANSPARENT,
+    SetTextColor, HBRUSH, HFONT, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -20,8 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW,
     WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_CAPTION,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WNDCLASSW,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
@@ -53,6 +54,8 @@ pub struct SettingsWindow {
 struct SettingsState {
     user_data_dir: PathBuf,
     settings: BrowserSettings,
+    bg_brush: HBRUSH,
+    font: HFONT,
 }
 
 impl SettingsWindow {
@@ -102,6 +105,8 @@ impl SettingsWindow {
                 Box::into_raw(Box::new(SettingsState {
                     user_data_dir,
                     settings,
+                    bg_brush: CreateSolidBrush(COLORREF(0x00221C1A)),
+                    font: HFONT::default(),
                 })) as isize,
             );
             create_children(
@@ -349,7 +354,11 @@ unsafe fn create_children(
         status,
         &format!("Local list loaded ({rule_count} domains). No network until Refresh."),
     );
-    apply_dialog_font(hwnd);
+    let font = apply_dialog_font(hwnd);
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if !ptr.is_null() {
+        (*ptr).font = font;
+    }
 
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
@@ -454,8 +463,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
             let _ = SetBkMode(hdc, TRANSPARENT);
             let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
-            let brush = CreateSolidBrush(COLORREF(0x00221C1A));
-            LRESULT(brush.0 as isize)
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT((*ptr).bg_brush.0 as isize)
+            }
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -496,19 +509,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_DESTROY => LRESULT(0),
+        WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             if !ptr.is_null() {
+                if !(*ptr).bg_brush.0.is_null() {
+                    let _ = DeleteObject((*ptr).bg_brush);
+                }
+                if !(*ptr).font.0.is_null() {
+                    let _ = DeleteObject((*ptr).font);
+                }
                 drop(Box::from_raw(ptr));
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
-            LRESULT(0)
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
-unsafe fn apply_dialog_font(hwnd: HWND) {
+unsafe fn apply_dialog_font(hwnd: HWND) -> HFONT {
     let font: HFONT = CreateFontW(
         -15,
         0,
@@ -531,13 +551,14 @@ unsafe fn apply_dialog_font(hwnd: HWND) {
         font
     };
     if font.0.is_null() {
-        return;
+        return font;
     }
     let _ = windows::Win32::UI::WindowsAndMessaging::EnumChildWindows(
         hwnd,
         Some(enum_set_font),
         LPARAM(font.0 as isize),
     );
+    font
 }
 
 unsafe extern "system" fn enum_set_font(

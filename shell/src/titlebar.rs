@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -37,9 +38,22 @@ struct WindowCompositionAttribData {
     cb_data: usize,
 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut WindowCompositionAttribData) -> i32;
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+unsafe fn set_window_composition_attribute(
+    hwnd: HWND,
+    data: *mut WindowCompositionAttribData,
+) -> i32 {
+    let Ok(module) = GetModuleHandleW(windows::core::w!("user32.dll")) else {
+        return 0;
+    };
+    let Some(proc) = GetProcAddress(module, windows::core::s!("SetWindowCompositionAttribute"))
+    else {
+        return 0;
+    };
+    let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+    func(hwnd, data)
 }
 
 fn enable_transparency() -> Option<u32> {
@@ -88,7 +102,7 @@ unsafe fn apply_accent_acrylic_fallback(hwnd: HWND) {
         pv_data: (&mut policy as *mut AccentPolicy).cast(),
         cb_data: std::mem::size_of::<AccentPolicy>(),
     };
-    let ok = SetWindowCompositionAttribute(hwnd, &mut data);
+    let ok = set_window_composition_attribute(hwnd, &mut data);
     eprintln!(
         "gork-browser: SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) ok={ok}"
     );

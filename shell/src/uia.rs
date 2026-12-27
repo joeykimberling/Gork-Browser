@@ -3,8 +3,10 @@ use std::sync::Mutex;
 
 use gork_core_types::uia::AutomationId;
 use windows::core::implement;
+use windows::core::w;
 use windows::core::{IUnknown, BSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{
     IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
     IRawElementProviderSimple_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
@@ -14,9 +16,13 @@ use windows::Win32::UI::Accessibility::{
     UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, GetDlgCtrlID, GetParent, PostMessageW, SetWindowLongPtrW,
-    BN_CLICKED, GWLP_WNDPROC, WM_COMMAND, WM_GETOBJECT, WNDPROC,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetDlgCtrlID, GetParent, PostMessageW,
+    RegisterClassW, SetWindowLongPtrW, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, HMENU,
+    WM_COMMAND, WM_GETOBJECT, WM_LBUTTONUP, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_EX_TRANSPARENT, WS_VISIBLE,
 };
+
+pub const FEEDBACK_BUTTON_CLASS: windows::core::PCWSTR = w!("GorkFeedbackButton");
 
 static UIA_IDS: Mutex<Option<HashMap<isize, AutomationId>>> = Mutex::new(None);
 static PREV_PROCS: Mutex<Option<HashMap<isize, isize>>> = Mutex::new(None);
@@ -161,6 +167,63 @@ pub fn attach_automation_id(hwnd: HWND, id: AutomationId) {
             .get_or_insert_with(HashMap::new)
             .insert(hwnd.0 as isize, prev);
     }
+}
+
+pub unsafe fn register_feedback_button_class() {
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(feedback_button_proc),
+        hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+        lpszClassName: FEEDBACK_BUTTON_CLASS,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&class);
+}
+
+pub unsafe fn create_feedback_button(parent: HWND, id: i32) -> windows::core::Result<HWND> {
+    register_feedback_button_class();
+    CreateWindowExW(
+        WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        FEEDBACK_BUTTON_CLASS,
+        w!("Feedback"),
+        WS_CHILD | WS_VISIBLE,
+        0,
+        0,
+        24,
+        24,
+        parent,
+        HMENU(id as isize as *mut core::ffi::c_void),
+        None,
+        None,
+    )
+}
+
+unsafe extern "system" fn feedback_button_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        if let Some(result) = handle_getobject(
+            hwnd,
+            wparam,
+            lparam,
+            AutomationId::FeedbackButton,
+            "Feedback",
+        ) {
+            return result;
+        }
+    }
+    if msg == WM_LBUTTONUP {
+        if let Ok(parent) = GetParent(hwnd) {
+            let id = GetDlgCtrlID(hwnd) as u32;
+            let wparam = WPARAM((id & 0xFFFF) as usize | ((BN_CLICKED as usize) << 16));
+            let _ = PostMessageW(parent, WM_COMMAND, wparam, LPARAM(hwnd.0 as isize));
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
 unsafe extern "system" fn uia_subclass_proc(

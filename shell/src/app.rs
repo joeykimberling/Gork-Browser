@@ -480,7 +480,7 @@ impl App {
             create_hidden_button(self.hwnd, control_id::RELOAD_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::NEW_TAB_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::TAB_LAYOUT_TOGGLE)?;
-            create_uia_anchor_button(self.hwnd, control_id::FEEDBACK_BUTTON)?;
+            crate::uia::create_feedback_button(self.hwnd, control_id::FEEDBACK_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::SETTINGS_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::PIN_ESSENTIAL)?;
             create_hidden_button(self.hwnd, control_id::ASK_GORK_BUTTON)?;
@@ -495,12 +495,6 @@ impl App {
                 control_id::TAB_LAYOUT_TOGGLE,
             ) {
                 crate::uia::attach_automation_id(toggle, AutomationId::TabLayoutToggle);
-            }
-            if let Ok(feedback) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
-                self.hwnd,
-                control_id::FEEDBACK_BUTTON,
-            ) {
-                crate::uia::attach_automation_id(feedback, AutomationId::FeedbackButton);
             }
             let grid = self.session.chrome.essentials_grid_rect();
             let grid_hwnd = CreateWindowExW(
@@ -670,8 +664,8 @@ impl App {
                 control_id::FEEDBACK_BUTTON,
                 feedback_x,
                 footer_y + scale(8, dpi),
-                1,
-                1,
+                scale(24, dpi),
+                scale(24, dpi),
                 true,
             );
             let _ = client;
@@ -2274,23 +2268,6 @@ unsafe fn create_hidden_button(parent: HWND, id: i32) -> windows::core::Result<H
         w!("BUTTON"),
         w!(""),
         WS_CHILD,
-        0,
-        0,
-        1,
-        1,
-        parent,
-        crate::winutil::ctrl_id(id),
-        None,
-        None,
-    )
-}
-
-unsafe fn create_uia_anchor_button(parent: HWND, id: i32) -> windows::core::Result<HWND> {
-    CreateWindowExW(
-        WS_EX_TRANSPARENT,
-        w!("BUTTON"),
-        w!(""),
-        WS_CHILD | WS_VISIBLE,
         0,
         0,
         1,

@@ -68,12 +68,12 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
             WINDOW_EX_STYLE::default(),
             CLASS,
             w!("Gork Browser closed unexpectedly."),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
             180,
             140,
             520,
             560,
-            parent,
+            HWND::default(),
             HMENU::default(),
             None,
             None,
@@ -112,12 +112,6 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
         set_review_visible(hwnd, false);
         if open.hide_report {
             hide_ctrl(hwnd, control_id::CRASH_REPORT_REVIEW);
-        } else if let Ok(review) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
-            hwnd,
-            control_id::CRASH_REPORT_REVIEW,
-        ) {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(review, true);
-            let _ = ShowWindow(review, SW_SHOW);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         Some(hwnd)
@@ -170,11 +164,6 @@ unsafe fn create_children(hwnd: HWND) {
         240,
         false,
     );
-    if let Ok(review) =
-        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::CRASH_REPORT_REVIEW)
-    {
-        crate::uia::attach_automation_id(review, AutomationId::CrashReportReviewButton);
-    }
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),

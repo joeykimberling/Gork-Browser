@@ -361,14 +361,14 @@ impl App {
         apply_backdrop(self.hwnd, self.theme.dark, self.settings.glass_backdrop);
         self.create_ui_font();
         self.create_chrome_children()?;
+        if previous_session_crashed(&self.user_data_dir) {
+            let _ = show_dialog(self.hwnd, self.crash_open());
+        }
         self.load_backend();
         self.sync_omnibar();
         self.layout_children();
         unsafe {
             let _ = SetTimer(self.hwnd, IDLE_TIMER, 1000, None);
-        }
-        if previous_session_crashed(&self.user_data_dir) {
-            let _ = show_dialog(self.hwnd, self.crash_open());
         }
         write_crash_marker(&self.user_data_dir);
         let _ = save_session(&self.user_data_dir, &self.session);

@@ -3400,17 +3400,6 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
-        self.dismiss_ask_gork();
-        self.close_settings_view();
-        self.dismiss_passwords();
-        self.destroy_glance_view();
-        self.destroy_all_views();
-        self.drain_nav_messages();
-        // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
-        // is destroyed. WebKit child WM_DESTROY can still call into those modules.
-        self.painter.begin_shutdown();
-        clear_crash_marker(&self.user_data_dir);
-        self.persist_session();
         if let Some(ui) = self.autocomplete_ui.take() {
             ui.close();
         }
@@ -3419,12 +3408,23 @@ impl App {
                 backend.set_find_count_callback(None, ptr::null_mut());
             }
         }
+        self.dismiss_ask_gork();
+        self.close_settings_view();
+        self.dismiss_passwords();
+        self.destroy_glance_view();
+        self.destroy_all_views();
+        self.drain_nav_messages();
         if !self.find_cb_ctx.is_null() {
             unsafe {
                 drop(Box::from_raw(self.find_cb_ctx));
             }
             self.find_cb_ctx = ptr::null_mut();
         }
+        // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
+        // is destroyed. WebKit child WM_DESTROY can still call into those modules.
+        self.painter.begin_shutdown();
+        clear_crash_marker(&self.user_data_dir);
+        self.persist_session();
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
@@ -3952,6 +3952,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     let Some(app) = app_mut(hwnd) else {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
+
+    if app.shutdown_done
+        && !matches!(
+            msg,
+            WM_PAINT | WM_GETOBJECT | WM_DESTROY | WM_NCDESTROY | WM_CLOSE
+        )
+    {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
 
     match msg {
         WM_GETOBJECT => {

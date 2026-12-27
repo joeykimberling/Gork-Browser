@@ -284,6 +284,8 @@ fn phase8_shell_wires_persistence_autocomplete_and_polish() {
     assert!(app.contains("Reset Pinned Tab"));
     assert!(app.contains("show_workspace_menu"));
     assert!(app.contains("apply_drop"));
+    assert!(app.contains("if app.shutdown_done"));
+    assert!(app.contains("autocomplete_ui.take()"));
     assert!(modal.contains("suggest("));
     assert!(backend.contains("gork_backend_set_find_count_callback"));
     assert!(webkit.contains("engine_notify_find_count"));

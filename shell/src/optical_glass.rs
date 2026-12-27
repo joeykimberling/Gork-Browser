@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
-    IDXGIOutputDuplication, DXGI_ADAPTER_FLAG, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_OUTDUPL_FRAME_INFO,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput, IDXGIOutput1,
+    IDXGIOutputDuplication, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_OUTDUPL_FRAME_INFO,
 };
 
 const BLUR_W: u32 = 64;
@@ -196,10 +196,10 @@ fn probe_liquid_verre() -> bool {
 fn software_adapter() -> windows::core::Result<bool> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        let adapter: IDXGIAdapter = factory.EnumAdapters(0)?;
-        let desc = adapter.GetDesc()?;
-        let flags = DXGI_ADAPTER_FLAG(desc.Flags as i32);
-        Ok(flags.contains(DXGI_ADAPTER_FLAG_SOFTWARE) || desc.VendorId == 0x1414)
+        let adapter: IDXGIAdapter1 = factory.EnumAdapters1(0)?;
+        let desc = adapter.GetDesc1()?;
+        let software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        Ok(software || desc.VendorId == 0x1414)
     }
 }
 

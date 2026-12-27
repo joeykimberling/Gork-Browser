@@ -115,14 +115,21 @@ function Write-QaFeedbackDiagnostics {
     $previewText = ''
     $statusText = ''
     $modalAlive = $false
+    $responding = $false
     if ($ModalHwnd -gt 0 -and (Test-QaWindowExists -Hwnd $ModalHwnd)) {
         $modalAlive = $true
+        $responding = Test-QaWindowResponding -Hwnd $ModalHwnd
         $summaryText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1021)
         $detailsText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1022)
         $previewText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1109)
         $statusText = Get-QaWindowTitle -Hwnd $ModalHwnd
+        $children = @(Get-QaChildDump -ParentHwnd $ModalHwnd)
+        foreach ($child in $children) {
+            $childText = ([string]$child.text) -replace '\s+', ' '
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback-diag: child id=$($child.id) class=$($child.class) text='$childText'")
+        }
     }
-    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback-diag: reason=$Reason modal_alive=$modalAlive title='$statusText' summary='$summaryText' details='$detailsText'")
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback-diag: reason=$Reason modal_alive=$modalAlive responding=$responding title='$statusText' summary='$summaryText' details='$detailsText' preview_len=$($previewText.Length)")
     if ($previewText) {
         $previewOneLine = ($previewText -replace '\s+', ' ').Trim()
         if ($previewOneLine.Length -gt 400) { $previewOneLine = $previewOneLine.Substring(0, 400) }
@@ -165,6 +172,26 @@ try {
     $feedbackToken = 'gork-qa-feedback-token'
 
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: listener started'
+    $endpointProbe = "http://127.0.0.1:$port/feedback"
+    $http = [System.Net.Http.HttpClient]::new()
+    try {
+        $probeBody = [System.Net.Http.StringContent]::new('{"probe":true}', [Text.Encoding]::UTF8, 'application/json')
+        $probeTask = $http.PostAsync($endpointProbe, $probeBody)
+        $probeDeadline = (Get-Date).AddSeconds(5)
+        while (-not $probeTask.IsCompleted -and (Get-Date) -lt $probeDeadline) {
+            Receive-FeedbackMock -Listener $listener -Items $items
+            Start-Sleep -Milliseconds 50
+        }
+        if (-not $probeTask.IsCompleted -or -not $probeTask.Result.IsSuccessStatusCode) {
+            throw "feedback mock listener self-test failed listening=$($listener.IsListening) completed=$($probeTask.IsCompleted)"
+        }
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: listener self-test captured $($items.Count) request(s)"
+    }
+    finally {
+        $http.Dispose()
+        $items.Clear()
+        Write-QaFeedbackRequests -Path $requestsPath -Items $items
+    }
     $exe = Find-GorkBrowserExe -PackageRoot $PackageRoot
     if (-not $exe) {
         Stop-QaHttpListener -Listener $listener
@@ -181,6 +208,13 @@ try {
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: endpoint=$endpoint token_file=$tokenFile token_file_present=$(Test-Path -LiteralPath $tokenFile)"
     $proc = Start-QaBrowser -Exe $exe -UserDataDir $profile -ExtraArgs @("--feedback-endpoint=$endpoint") -LogPath $browserLog
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: launched pid $($proc.Id)"
+    try {
+        $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)").CommandLine
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: cmdline=$cmd"
+    }
+    catch {
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: cmdline unavailable: $($_.Exception.Message)"
+    }
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: hwnd $hwnd"
     if (-not $hwnd) {
@@ -240,7 +274,12 @@ try {
         $summaryRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1021)
         $detailsRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1022)
         $previewRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1109)
-        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: readback summary='$summaryRead' details='$detailsRead' preview_len=$($previewRead.Length)"
+        $previewHwnd = [GorkQaWin]::GetDlgItem([IntPtr]$modalHwnd, 1109)
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: readback summary='$summaryRead' details='$detailsRead' preview_hwnd=$previewHwnd preview_len=$($previewRead.Length)"
+        foreach ($child in @(Get-QaChildDump -ParentHwnd $modalHwnd)) {
+            $childText = ([string]$child.text) -replace '\s+', ' '
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback: child id=$($child.id) class=$($child.class) text='$childText'")
+        }
         if (-not $summarySet -or -not $detailsSet) {
             Add-QaCase -Summary $summary -Id 'F4' -Status 'fail' -Reason "Set-QaControlText failed summary=$summarySet details=$detailsSet (expected FEEDBACK_SUMMARY=1021 FEEDBACK_DETAILS=1022)"
             Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'set-text-failed'
@@ -254,9 +293,12 @@ try {
             Add-QaCase -Summary $summary -Id 'F4' -Status 'fail' -Reason 'FeedbackSendButton was not clickable'
             Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'send-not-clickable'
         }
-        Start-Sleep -Milliseconds 300
-        Receive-FeedbackMock -Listener $listener -Items $items
-        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: modal_alive_after_send=$(Test-QaWindowExists -Hwnd $modalHwnd)"
+        $pumpUntil = (Get-Date).AddSeconds(2)
+        while ((Get-Date) -lt $pumpUntil) {
+            Receive-FeedbackMock -Listener $listener -Items $items
+            Start-Sleep -Milliseconds 50
+        }
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: modal_alive_after_send=$(Test-QaWindowExists -Hwnd $modalHwnd) responding=$(if (Test-QaWindowExists -Hwnd $modalHwnd) { Test-QaWindowResponding -Hwnd $modalHwnd } else { $false }) captured=$($items.Count)"
         Add-QaCase -Summary $summary -Id 'F4' -Status 'pass'
     }
     else {

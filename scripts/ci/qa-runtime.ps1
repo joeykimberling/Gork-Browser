@@ -225,6 +225,8 @@ using System.Runtime.InteropServices;
 public static class GorkQaWin {
     public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -638,15 +640,56 @@ function Invoke-QaClickControl {
     }
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    # BM_CLICK on an inactive overlapped window often never notifies the parent.
-    # feedback_ui.rs / crash_ui.rs dispatch WM_COMMAND by LOWORD(wParam) only, so
-    # posting WM_COMMAND with MAKEWPARAM(id, BN_CLICKED) reaches send() reliably.
-    # Post rather than Send so the UI thread can WinHttp POST while this harness
-    # pumps the mock HttpListener.
+    # feedback_ui.rs / crash_ui.rs dispatch WM_COMMAND by LOWORD(wParam) only.
+    # send() calls WinHttp synchronously on the UI thread, so this must not use a
+    # blocking SendMessage: timeout out and let the caller pump the mock listener.
     Invoke-QaFocusWindow -Hwnd $ParentHwnd
     $wparam = [IntPtr](($ControlId -band 0xFFFF) -bor (([GorkQaWin]::BN_CLICKED -band 0xFFFF) -shl 16))
-    [void][GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
+    $result = [IntPtr]::Zero
+    $sent = [GorkQaWin]::SendMessageTimeout(
+        [IntPtr]$ParentHwnd,
+        [GorkQaWin]::WM_COMMAND,
+        $wparam,
+        $child,
+        0x0002,
+        [uint32]1500,
+        [ref]$result
+    )
+    if ($sent -eq [IntPtr]::Zero) {
+        # Timed out or hung: still queue the command so a blocked WinHttp POST can
+        # finish after the harness pumps the mock listener.
+        [void][GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
+    }
     return $true
+}
+
+function Get-QaChildDump {
+    param([long]$ParentHwnd)
+    if ($ParentHwnd -le 0) { return @() }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    $script:qaChildDump = New-Object System.Collections.Generic.List[object]
+    $callback = [GorkQaWin+EnumProc]{
+        param([IntPtr]$hWnd, [IntPtr]$lParam)
+        $id = [GorkQaWin]::GetDlgCtrlID($hWnd)
+        $cls = New-Object System.Text.StringBuilder 128
+        [void][GorkQaWin]::GetClassName($hWnd, $cls, $cls.Capacity)
+        $len = [GorkQaWin]::GetWindowTextLength($hWnd)
+        $sb = New-Object System.Text.StringBuilder ([Math]::Max(1, $len + 1))
+        [void][GorkQaWin]::GetWindowText($hWnd, $sb, $sb.Capacity)
+        $text = $sb.ToString()
+        if ($text.Length -gt 120) { $text = $text.Substring(0, 120) }
+        $script:qaChildDump.Add(@{
+                id    = $id
+                class = $cls.ToString()
+                text  = $text
+                hwnd  = [int64]$hWnd
+            }) | Out-Null
+        return $true
+    }
+    [void][GorkQaWin]::EnumChildWindows([IntPtr]$ParentHwnd, $callback, [IntPtr]::Zero)
+    return @($script:qaChildDump.ToArray())
 }
 
 function Test-QaWindowResponding {

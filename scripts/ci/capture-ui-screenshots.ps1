@@ -28,6 +28,11 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Security
 
 if (-not ('GorkUiShotNative' -as [type])) {
+    # Force-load forwarded WinRT/desktop assemblies before Add-Type on pwsh.
+    [void][System.Drawing.Bitmap]
+    [void][System.Drawing.Graphics]
+    [void][System.Drawing.Rectangle]
+    [void][System.Drawing.Imaging.BitmapData]
     $refAsms = @(
         [AppDomain]::CurrentDomain.GetAssemblies() |
             ForEach-Object {
@@ -39,7 +44,6 @@ if (-not ('GorkUiShotNative' -as [type])) {
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -205,53 +209,6 @@ public static class GorkUiShotPixels {
         }
     }
 }
-
-public static class GorkUiShotHttp {
-    private static HttpListener _listener;
-    private static string _mainHtml;
-    private static string _splitHtml;
-    private static volatile bool _running;
-
-    public static bool IsRunning { get { return _running; } }
-
-    public static void Start(int port, string mainHtml, string splitHtml) {
-        Stop();
-        _mainHtml = mainHtml ?? "";
-        _splitHtml = splitHtml ?? "";
-        _listener = new HttpListener();
-        _listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
-        _listener.Start();
-        _running = true;
-    }
-
-    public static HttpListenerContext GetContext() {
-        HttpListener listener = _listener;
-        if (listener == null) throw new ObjectDisposedException("listener");
-        return listener.GetContext();
-    }
-
-    public static void Respond(HttpListenerContext ctx) {
-        if (ctx == null) return;
-        string path = ctx.Request.Url.AbsolutePath;
-        string html = _mainHtml;
-        if (path == "/split" || path == "/split.html") html = _splitHtml;
-        byte[] bytes = Encoding.UTF8.GetBytes(html ?? "");
-        ctx.Response.StatusCode = 200;
-        ctx.Response.ContentType = "text/html; charset=utf-8";
-        ctx.Response.ContentLength64 = bytes.Length;
-        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
-        ctx.Response.OutputStream.Close();
-    }
-
-    public static void Stop() {
-        _running = false;
-        HttpListener listener = _listener;
-        _listener = null;
-        if (listener != null) {
-            try { listener.Close(); } catch { }
-        }
-    }
-}
 "@
 }
 
@@ -265,6 +222,7 @@ function Write-CaptureLog {
 $script:HttpRunspace = $null
 $script:HttpPowerShell = $null
 $script:HttpHandle = $null
+$script:HttpStopFlag = $null
 $script:BrowserProc = $null
 $script:MainHwnd = [int64]0
 
@@ -628,24 +586,46 @@ function Start-ShowcaseServer {
     Write-CaptureLog "starting local HTTP server on 127.0.0.1:$Port"
     $mainHtml = Get-ShowcaseHtml -Kind 'main'
     $splitHtml = Get-ShowcaseHtml -Kind 'split'
-    [GorkUiShotHttp]::Start($Port, $mainHtml, $splitHtml)
+    $stopFlag = Join-Path $env:TEMP ("gork-ui-http-stop-" + [guid]::NewGuid().ToString('N'))
+    if (Test-Path -LiteralPath $stopFlag) { Remove-Item -Force -LiteralPath $stopFlag }
     $runspace = [runspacefactory]::CreateRunspace()
     $runspace.Open()
     $ps = [powershell]::Create()
     $ps.Runspace = $runspace
     [void]$ps.AddScript({
-            while ([GorkUiShotHttp]::IsRunning) {
-                try {
-                    $ctx = [GorkUiShotHttp]::GetContext()
-                    [GorkUiShotHttp]::Respond($ctx)
-                }
-                catch {
-                    break
+            param($Port, $MainHtml, $SplitHtml, $StopFlag)
+            $listener = [System.Net.HttpListener]::new()
+            $listener.Prefixes.Add("http://127.0.0.1:$Port/")
+            $listener.Start()
+            try {
+                while (-not (Test-Path -LiteralPath $StopFlag)) {
+                    $ar = $listener.BeginGetContext($null, $null)
+                    while (-not $ar.AsyncWaitHandle.WaitOne(200)) {
+                        if (Test-Path -LiteralPath $StopFlag) { return }
+                    }
+                    if (Test-Path -LiteralPath $StopFlag) { return }
+                    $ctx = $listener.EndGetContext($ar)
+                    $path = $ctx.Request.Url.AbsolutePath
+                    $html = $MainHtml
+                    if ($path -eq '/split' -or $path -eq '/split.html') { $html = $SplitHtml }
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($html)
+                    $ctx.Response.StatusCode = 200
+                    $ctx.Response.ContentType = 'text/html; charset=utf-8'
+                    $ctx.Response.ContentLength64 = $bytes.Length
+                    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                    $ctx.Response.OutputStream.Close()
                 }
             }
-        })
+            catch {
+                # Listener closed or stop flag raised.
+            }
+            finally {
+                try { $listener.Close() } catch { }
+            }
+        }).AddArgument($Port).AddArgument($mainHtml).AddArgument($splitHtml).AddArgument($stopFlag)
     $script:HttpRunspace = $runspace
     $script:HttpPowerShell = $ps
+    $script:HttpStopFlag = $stopFlag
     $script:HttpHandle = $ps.BeginInvoke()
     $deadline = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $deadline) {
@@ -665,8 +645,10 @@ function Start-ShowcaseServer {
 
 function Stop-ShowcaseServer {
     Write-CaptureLog "stopping local HTTP server"
-    try { [GorkUiShotHttp]::Stop() } catch { }
-    if ($script:HttpHandle -and $script:HttpPowerShell) {
+    if ($script:HttpStopFlag) {
+        try { Set-Content -LiteralPath $script:HttpStopFlag -Value 'stop' -Encoding ascii } catch { }
+    }
+    if ($script:HttpHandle) {
         try { [void]$script:HttpHandle.AsyncWaitHandle.WaitOne(2000) } catch { }
     }
     if ($script:HttpPowerShell) {
@@ -678,7 +660,11 @@ function Stop-ShowcaseServer {
         try { $script:HttpRunspace.Dispose() } catch { }
         $script:HttpRunspace = $null
     }
+    if ($script:HttpStopFlag -and (Test-Path -LiteralPath $script:HttpStopFlag)) {
+        Remove-Item -Force -LiteralPath $script:HttpStopFlag -ErrorAction SilentlyContinue
+    }
     $script:HttpHandle = $null
+    $script:HttpStopFlag = $null
 }
 
 function Get-DescendantPids {

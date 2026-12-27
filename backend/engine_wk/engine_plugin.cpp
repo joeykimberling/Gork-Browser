@@ -161,3 +161,38 @@ extern "C" const GorkEngineVTable* GorkCreateEngine(void)
 {
     return &kVTable;
 }
+
+extern "C" void GorkEnginePresentView(GorkEngine* engine, GorkHwnd view)
+{
+    engine_present_native_view(engine, view);
+}
+
+extern "C" int GorkEngineSetPageZoom(GorkEngine* engine, GorkHwnd view, double zoom)
+{
+    return engine_set_page_zoom(engine, view, zoom);
+}
+
+extern "C" double GorkEngineGetPageZoom(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_get_page_zoom(engine, view);
+}
+
+extern "C" int GorkEngineFindInPage(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* query_utf8,
+    int forward,
+    int match_case)
+{
+    return engine_find_in_page(engine, view, query_utf8, forward, match_case);
+}
+
+extern "C" unsigned GorkEngineFindMatchCount(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_find_match_count(engine, view);
+}
+
+extern "C" void GorkEngineHideFindUi(GorkEngine* engine, GorkHwnd view)
+{
+    engine_hide_find_ui(engine, view);
+}

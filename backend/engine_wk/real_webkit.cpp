@@ -32,6 +32,7 @@
 #  include <WebKit/WKURL.h>
 #  include <WebKit/WKURLRequest.h>
 #  include <WebKit/WKView.h>
+#  include <WebKit/WKPageFindClient.h>
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
 #  include <WebKit/WebKit2_C.h>
@@ -867,10 +868,9 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
             SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOW);
         if (wk_view) {
-            // Shrink from a full-width tab into the left Split View pane drops
-            // the Win32 backing store unless the view is marked out of window
-            // and then back in after the new rect is applied.
-            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false);
+            // Keep the view in-window across Split View resizes. Toggling
+            // WKViewSetIsInWindow(false) drops the compositor surface; the
+            // previously visible left pane then never presents again.
             WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
         }
         SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
@@ -1323,4 +1323,195 @@ int engine_autofill_credentials(
 const char* engine_webkit_version_string(void)
 {
     return "WebKit PORT=Win";
+}
+
+void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return;
+    GorkHwnd hwnd = nullptr;
+    void* wk_view = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.sleeping || it->second.destroying)
+            return;
+        hwnd = it->second.hwnd;
+#if defined(_WIN32)
+        wk_view = it->second.wk_view;
+#endif
+    }
+#if defined(_WIN32)
+    if (wk_view)
+        WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
+    if (hwnd && IsWindow(hwnd)) {
+        SetWindowRgn(hwnd, nullptr, TRUE);
+        ShowWindow(hwnd, SW_SHOW);
+        RECT client {};
+        GetClientRect(hwnd, &client);
+        SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(client.right, client.bottom));
+        InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    }
+#else
+    (void)hwnd;
+    (void)wk_view;
+#endif
+}
+
+int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom)
+{
+    if (!engine || !view)
+        return 0;
+    if (zoom < 0.5)
+        zoom = 0.5;
+    if (zoom > 3.0)
+        zoom = 3.0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        it->second.zoom = zoom;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+#if defined(_WIN32)
+    if (page)
+        WKPageSetPageZoomFactor(page, zoom);
+#endif
+    return 1;
+}
+
+double engine_get_page_zoom(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 1.0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 1.0;
+    return it->second.zoom;
+}
+
+#if defined(_WIN32)
+namespace {
+enum {
+    kGorkFindCaseInsensitive = 1 << 0,
+    kGorkFindBackwards = 1 << 3,
+    kGorkFindWrapAround = 1 << 4,
+    kGorkFindShowIndicator = 1 << 6,
+    kGorkFindShowHighlight = 1 << 7,
+};
+
+void install_find_client(GorkEngine* engine, WKPageRef page)
+{
+    WKPageFindClientV0 client {};
+    client.base.version = 0;
+    client.base.clientInfo = engine;
+    client.didFindString = [](WKPageRef page_ref, WKStringRef, unsigned match_count, const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        std::lock_guard<std::mutex> lock(eng->stub_mu);
+        if (EngineView* item = find_view_by_page(eng, page_ref)) {
+            item->find_matches = match_count;
+            item->find_active = match_count == 0 ? 0 : 1;
+        }
+    };
+    client.didFailToFindString = [](WKPageRef page_ref, WKStringRef, const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        std::lock_guard<std::mutex> lock(eng->stub_mu);
+        if (EngineView* item = find_view_by_page(eng, page_ref)) {
+            item->find_matches = 0;
+            item->find_active = 0;
+        }
+    };
+    client.didCountStringMatches = [](WKPageRef page_ref, WKStringRef, unsigned match_count, const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        std::lock_guard<std::mutex> lock(eng->stub_mu);
+        if (EngineView* item = find_view_by_page(eng, page_ref))
+            item->find_matches = match_count;
+    };
+    WKPageSetPageFindClient(page, &client.base);
+}
+}  // namespace
+#endif
+
+int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, int forward, int match_case)
+{
+    if (!engine || !view || !query)
+        return 0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+    }
+    if (!page)
+        return 0;
+    install_find_client(engine, page);
+    WKStringRef text = WKStringCreateWithUTF8CString(query);
+    WKFindOptions options = kGorkFindWrapAround | kGorkFindShowIndicator | kGorkFindShowHighlight;
+    if (!match_case)
+        options |= kGorkFindCaseInsensitive;
+    if (!forward)
+        options |= kGorkFindBackwards;
+    WKPageFindString(page, text, static_cast<WKFindOptions>(options), 1000);
+    WKPageCountStringMatches(page, text, static_cast<WKFindOptions>(options), 1000);
+    if (text)
+        WKRelease(text);
+    return 1;
+#else
+    (void)forward;
+    (void)match_case;
+    return 0;
+#endif
+}
+
+unsigned engine_find_match_count(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    return it->second.find_matches;
+}
+
+void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return;
+        it->second.find_matches = 0;
+        it->second.find_active = 0;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+#if defined(_WIN32)
+    if (page)
+        WKPageHideFindUI(page);
+#endif
 }

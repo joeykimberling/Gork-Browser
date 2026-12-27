@@ -105,7 +105,7 @@ fn split_view_places_both_engine_views_visible_nonzero_and_non_overlapping() {
 
     let webkit = read_repo("backend/engine_wk/real_webkit.cpp");
     assert!(webkit.contains("GetClientRect(parent, &parent_client)"));
-    assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false)"));
     assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true)"));
+    assert!(!webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false)"));
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, true)"));
 }

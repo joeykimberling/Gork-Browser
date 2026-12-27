@@ -21,6 +21,10 @@
       <span>Built-in Adblocker</span>
       <div class="toggle" id="adblock" role="switch"><i></i></div>
     </div>
+    <div class="row">
+      <span>Compact Mode</span>
+      <div class="toggle" id="compact" role="switch"><i></i></div>
+    </div>
     <div class="muted">Glass Clarity · Clear ↔ Frosted</div>
     <input type="range" id="clarity" min="0" max="100" value="70">
     <div class="muted">Theme</div>
@@ -51,6 +55,7 @@
     const html = document.documentElement;
     if (state.dark) html.classList.add('dark');
     const adblock = document.getElementById('adblock');
+    const compact = document.getElementById('compact');
     const clarity = document.getElementById('clarity');
     const webhook = document.getElementById('webhook');
     const token = document.getElementById('token');
@@ -58,6 +63,9 @@
     const status = document.getElementById('status');
     function setToggle(on) { adblock.classList.toggle('on', !!on); adblock.setAttribute('aria-checked', on ? 'true' : 'false'); }
     setToggle(state.adblock !== false);
+    function setCompact(on) { compact.classList.toggle('on', !!on); compact.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    setCompact(!!state.compact);
+    compact.onclick = () => setCompact(!compact.classList.contains('on'));
     clarity.value = state.clarity ?? 70;
     webhook.value = state.webhook || '';
     token.value = state.token || '';
@@ -80,6 +88,7 @@
       const theme = document.querySelector('#theme button.active')?.dataset.theme || 'system';
       const q = new URLSearchParams({
         adblock: adblock.classList.contains('on') ? '1' : '0',
+        compact: compact.classList.contains('on') ? '1' : '0',
         clarity: String(clarity.value),
         theme,
         webhook: webhook.value,

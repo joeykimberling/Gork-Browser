@@ -30,6 +30,9 @@ struct EngineView {
     int last_reload_bypass_cache = -1;
     int callback_inflight = 0;
     bool destroying = false;
+    double zoom = 1.0;
+    unsigned find_matches = 0;
+    unsigned find_active = 0;
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
@@ -77,6 +80,12 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url);
 void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache);
 int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view);
 int engine_extract_page_context(GorkEngine* engine, GorkHwnd view, uint32_t max_chars, char* out_buf, uint32_t out_buf_len);
+void engine_present_native_view(GorkEngine* engine, GorkHwnd view);
+int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom);
+double engine_get_page_zoom(GorkEngine* engine, GorkHwnd view);
+int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, int forward, int match_case);
+unsigned engine_find_match_count(GorkEngine* engine, GorkHwnd view);
+void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view);
 int engine_autofill_credentials(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8, const char* expected_origin_utf8);
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);

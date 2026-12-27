@@ -68,6 +68,14 @@ pub type FnSetAdblockDomains = unsafe extern "C" fn(*mut GorkBackend, *const c_c
 pub type FnUrlBlocked = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;
 pub type FnExtractPageContext =
     unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, u32, *mut c_char, u32) -> c_int;
+pub type FnPresentView = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);
+pub type FnSetPageZoom = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, f64) -> c_int;
+pub type FnGetPageZoom = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> f64;
+pub type FnFindInPage =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, c_int, c_int) -> c_int;
+pub type FnFindMatchCount = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> u32;
+pub type FnHideFindUi = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);
+
 pub type FnAutofillCredentials = unsafe extern "C" fn(
     *mut GorkBackend,
     GorkHwnd,

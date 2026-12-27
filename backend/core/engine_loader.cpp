@@ -117,6 +117,17 @@ bool EngineLoader::load(std::string* error)
     return true;
 }
 
+void* EngineLoader::symbol(const char* name) const
+{
+    if (!module_ || !name)
+        return nullptr;
+#if defined(_WIN32)
+    return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(module_), name));
+#else
+    return dlsym(module_, name);
+#endif
+}
+
 void EngineLoader::unload()
 {
     if (engine_ && vtable_)

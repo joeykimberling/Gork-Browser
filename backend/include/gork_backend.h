@@ -100,6 +100,18 @@ GORK_API int gork_extract_page_context(
 /* Fill username/password on explicit user selection only. Never call on page load.
    expected_origin_utf8 is the normalized https://host[:port] of the active tab.
    Returns 1 on success, 0 on invalid handle or arguments. */
+GORK_API void gork_backend_present_view(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_set_page_zoom(GorkBackend* backend, GorkHwnd view, double zoom);
+GORK_API double gork_backend_get_page_zoom(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_find_in_page(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* query_utf8,
+    int forward,
+    int match_case);
+GORK_API unsigned gork_backend_find_match_count(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_hide_find_ui(GorkBackend* backend, GorkHwnd view);
+
 GORK_API int gork_autofill_credentials(
     GorkBackend* handle,
     GorkHwnd view,

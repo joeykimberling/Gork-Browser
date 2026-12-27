@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::compact::{CompactEvent, CompactState};
 use crate::layout::{ChromeLayout, SidebarMode, TabLayout, GORK_EMERALD_RGB};
 use crate::omnibar::resolve_omnibar;
 
@@ -25,6 +26,7 @@ pub struct Tab {
     pub pinned: bool,
     pub sleeping: bool,
     pub loading: bool,
+    pub zoom: f64,
 }
 
 impl Tab {
@@ -40,6 +42,7 @@ impl Tab {
             pinned: false,
             sleeping: false,
             loading: false,
+            zoom: 1.0,
         }
     }
 }
@@ -235,6 +238,7 @@ pub struct BrowserSession {
     pub folders: Vec<TabFolder>,
     pub split: Option<SplitPair>,
     pub glance: Option<GlancePreview>,
+    pub compact: CompactState,
     closed: Vec<Tab>,
     next_id: u64,
     next_workspace_id: u64,
@@ -253,6 +257,7 @@ impl Default for BrowserSession {
             folders: Vec::new(),
             split: None,
             glance: None,
+            compact: CompactState::default(),
             closed: Vec::new(),
             next_id: 1,
             next_workspace_id: 2,
@@ -416,10 +421,87 @@ impl BrowserSession {
     }
 
     pub fn toggle_sidebar(&mut self) {
-        self.chrome.sidebar = self.chrome.sidebar.toggle_hidden();
-        if self.chrome.sidebar != SidebarMode::Hidden {
-            self.chrome.compact_overlay = false;
+        self.toggle_compact_mode();
+    }
+
+    pub fn enable_compact_mode(&mut self) {
+        self.enable_compact_mode_with_hover_suppress(false);
+    }
+
+    pub fn enable_compact_mode_with_hover_suppress(&mut self, suppress_hover: bool) {
+        if self.compact.enabled {
+            self.sync_compact_chrome();
+            return;
         }
+        let previous = if self.chrome.sidebar == SidebarMode::Hidden {
+            SidebarMode::Expanded
+        } else {
+            self.chrome.sidebar
+        };
+        self.compact.enable(previous, suppress_hover);
+        self.sync_compact_chrome();
+    }
+
+    pub fn disable_compact_mode(&mut self) {
+        if !self.compact.enabled {
+            return;
+        }
+        let previous = self.compact.disable();
+        self.chrome.sidebar = previous;
+        self.chrome.compact_overlay = false;
+    }
+
+    pub fn toggle_compact_mode(&mut self) {
+        if self.compact.enabled {
+            self.disable_compact_mode();
+        } else {
+            self.enable_compact_mode_with_hover_suppress(true);
+        }
+    }
+
+    pub fn sync_compact_chrome(&mut self) {
+        if self.compact.enabled {
+            self.chrome.sidebar = SidebarMode::Hidden;
+            self.chrome.compact_overlay = self.compact.sidebar_visible();
+        }
+    }
+
+    pub fn toggle_compact_pin(&mut self) {
+        if !self.compact.enabled {
+            self.enable_compact_mode();
+        }
+        self.compact.handle(CompactEvent::TogglePin);
+        self.sync_compact_chrome();
+    }
+
+    pub fn duplicate_tab(&mut self, id: TabId) -> Option<TabId> {
+        let tab = self.tab(id)?.clone();
+        let new_id = self.open_tab(tab.url);
+        if let Some(created) = self.tab_mut(new_id) {
+            created.title = tab.title;
+            created.pinned = tab.pinned;
+            created.zoom = tab.zoom;
+        }
+        Some(new_id)
+    }
+
+    pub fn toggle_tab_pin(&mut self, id: TabId) {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.pinned = !tab.pinned;
+        }
+    }
+
+    pub fn set_tab_zoom(&mut self, id: TabId, zoom: f64) -> f64 {
+        let clamped = clamp_zoom(zoom);
+        if let Some(tab) = self.tab_mut(id) {
+            tab.zoom = clamped;
+        }
+        clamped
+    }
+
+    pub fn nudge_tab_zoom(&mut self, id: TabId, delta: f64) -> f64 {
+        let current = self.tab(id).map(|t| t.zoom).unwrap_or(1.0);
+        self.set_tab_zoom(id, current + delta)
     }
 
     pub fn toggle_sidebar_rail(&mut self) {
@@ -834,4 +916,15 @@ fn https_origin_key(url: &str) -> Option<String> {
         port.as_str()
     };
     Some(format!("{host}:{port}"))
+}
+
+pub const ZOOM_MIN: f64 = 0.5;
+pub const ZOOM_MAX: f64 = 3.0;
+pub const ZOOM_STEP: f64 = 0.1;
+
+pub fn clamp_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return 1.0;
+    }
+    ((zoom * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
 }

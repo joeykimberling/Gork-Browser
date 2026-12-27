@@ -91,6 +91,24 @@ pub struct BrowserSettings {
     /// Optional override URL for the Refresh Adblock List button. Empty uses the default list.
     #[serde(default)]
     pub adblock_list_url: String,
+    /// Zen Compact Mode: webpage fills the 4 DIP bezel and the sidebar floats.
+    #[serde(default)]
+    pub compact_mode: bool,
+    #[serde(default = "default_true")]
+    pub compact_hide_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub compact_hide_top_toolbar: bool,
+    /// Left-edge hover strip in DIP. Clamped to 2..=8; default matches the 4 DIP bezel.
+    #[serde(default = "default_compact_edge_zone")]
+    pub compact_edge_zone_dip: i32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_compact_edge_zone() -> i32 {
+    4
 }
 
 fn default_adblock_enabled() -> bool {
@@ -179,6 +197,10 @@ impl Default for BrowserSettings {
             never_send_crash_reports: false,
             adblock_enabled: true,
             adblock_list_url: String::new(),
+            compact_mode: false,
+            compact_hide_sidebar: true,
+            compact_hide_top_toolbar: true,
+            compact_edge_zone_dip: default_compact_edge_zone(),
         }
     }
 }
@@ -198,7 +220,20 @@ impl BrowserSettings {
         let Ok(text) = fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_default()
+        let mut settings: Self = serde_json::from_str(&text).unwrap_or_default();
+        settings.migrate_legacy_hidden_sidebar();
+        settings.compact_edge_zone_dip =
+            crate::compact::clamp_edge_zone_dip(settings.compact_edge_zone_dip);
+        settings
+    }
+
+    /// Older profiles stored a permanently hidden sidebar. Compact Mode replaces
+    /// that state: restore the expanded sidebar preference and enable Compact Mode.
+    pub fn migrate_legacy_hidden_sidebar(&mut self) {
+        if self.sidebar_mode == SidebarModeSerde::Hidden {
+            self.compact_mode = true;
+            self.sidebar_mode = SidebarModeSerde::Expanded;
+        }
     }
 
     pub fn save_to_path(&self, path: &Path) -> io::Result<()> {

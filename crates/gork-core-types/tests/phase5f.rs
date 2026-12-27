@@ -80,6 +80,7 @@ fn split_view_native_path_presents_both_webkit_hwnds() {
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, true)"));
     assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true)"));
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, false)"));
+    assert!(webkit.contains("Keep the view in-window across Split View resizes"));
     assert!(webkit.contains("SWP_NOZORDER | SWP_SHOWWINDOW"));
     assert!(webkit.contains("ShowWindow(hwnd, SW_SHOW)"));
     assert!(webkit.contains("InvalidateRect(hwnd, nullptr, TRUE)"));

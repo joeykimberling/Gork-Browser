@@ -11,6 +11,7 @@ public:
     bool load(std::string* error);
     const GorkEngineVTable* vtable() const { return vtable_; }
     GorkEngine* engine() const { return engine_; }
+    void* symbol(const char* name) const;
     void unload();
 
 private:

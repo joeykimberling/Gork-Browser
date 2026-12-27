@@ -96,6 +96,27 @@ int main()
     expect((GetWindowLongW(left, GWL_STYLE) & WS_VISIBLE) != 0,
            "focusing the right pane does not hide the left sibling");
     expect((GetWindowLongW(right, GWL_STYLE) & WS_VISIBLE) != 0, "right pane stays visible after focus");
+
+    // Capture sequence: first tab stays loaded, second tab is created and shown,
+    // then both panes are placed side-by-side and resized again.
+    ShowWindow(left, SW_HIDE);
+    GorkViewRect full { 8, 8, 600, 400 };
+    gork_backend_resize_view(backend, right, full);
+    ShowWindow(right, SW_SHOW);
+    gork_backend_resize_view(backend, left, left_rect);
+    gork_backend_resize_view(backend, right, right_rect);
+    expect((GetWindowLongW(left, GWL_STYLE) & WS_VISIBLE) != 0,
+           "left pane is shown after the split resize");
+    expect((GetWindowLongW(right, GWL_STYLE) & WS_VISIBLE) != 0,
+           "right pane stays shown after the split resize");
+    RECT left_after {};
+    RECT right_after {};
+    GetWindowRect(left, &left_after);
+    GetWindowRect(right, &right_after);
+    expect((left_after.right - left_after.left) > 0 && (left_after.bottom - left_after.top) > 0,
+           "left pane keeps a positive rect after the capture resize sequence");
+    expect(left_after.right <= right_after.left, "resized split panes stay non-overlapping");
+    expect(left != right, "split panes keep distinct HWNDs after resize");
 #endif
 
     gork_backend_destroy_view(backend, left);

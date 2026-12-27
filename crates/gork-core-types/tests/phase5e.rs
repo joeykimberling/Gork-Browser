@@ -62,9 +62,9 @@ fn main_hwnd_uses_premultiplied_hwnd_render_target_without_dcomp() {
 
 #[test]
 fn acrylic_glass_tokens_and_backdrop_match_phase_5e() {
-    assert_eq!(SIDEBAR_GLASS_ALPHA, 0.22);
-    assert_eq!(PILL_GLASS_ALPHA, 0.56);
-    assert_eq!(SPECULAR_RIM_ALPHA, 0.85);
+    assert_eq!(SIDEBAR_GLASS_ALPHA, 0.42);
+    assert_eq!(PILL_GLASS_ALPHA, 0.05);
+    assert_eq!(SPECULAR_RIM_ALPHA, 0.78);
 
     let chrome = read_repo("shell/src/chrome.rs");
     assert!(
@@ -74,7 +74,7 @@ fn acrylic_glass_tokens_and_backdrop_match_phase_5e() {
     assert!(
         chrome.contains("SIDEBAR_GLASS_ALPHA")
             || read_repo("shell/src/theme.rs").contains("SIDEBAR_GLASS_ALPHA"),
-        "sidebar fill must use the 0.22 glass token"
+        "sidebar fill must use the adaptive glass token"
     );
 
     let titlebar = read_repo("shell/src/titlebar.rs");

@@ -36,7 +36,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
-    InvalidateRect, SetWindowRgn, UpdateWindow, HBRUSH, HFONT, PAINTSTRUCT,
+    InvalidateRect, RedrawWindow, SetWindowRgn, UpdateWindow, HBRUSH, HFONT, HRGN, PAINTSTRUCT,
+    RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -53,16 +54,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
     DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
     KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateAcceleratorW, TranslateMessage,
-    ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY,
-    GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR,
-    WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateAcceleratorW,
+    TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL,
+    FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG,
+    PM_REMOVE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE,
+    WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -95,7 +97,7 @@ use crate::settings_ui::{
 };
 use crate::sidebar::{hit_test_sidebar_px, hover_target_px, SidebarClick};
 use crate::theme::Theme;
-use crate::titlebar::{apply_backdrop, handle_nccalcsize, hit_test, scale};
+use crate::titlebar::{apply_backdrop, handle_ncactivate, handle_nccalcsize, hit_test, scale};
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
@@ -228,6 +230,9 @@ pub fn run() -> windows::core::Result<()> {
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // DWM Acrylic turns opaque #C5C5C6 while the HWND is inactive. Force
+        // foreground/active before capture and re-apply the backdrop.
+        let _ = SetForegroundWindow(hwnd);
         if let Some(app) = app_mut(hwnd) {
             apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
         }
@@ -337,7 +342,11 @@ impl App {
             hwnd,
             args,
             session,
-            theme: Theme::system(settings.glass_clarity, settings.glass_backdrop),
+            theme: Theme::resolve(
+                settings.glass_clarity,
+                settings.glass_backdrop,
+                settings.appearance,
+            ),
             settings,
             painter: ChromePainter::new()?,
             optical: OpticalGlass::start(hwnd),
@@ -475,7 +484,7 @@ impl App {
                 WS_CHILD,
                 0,
                 80,
-                236,
+                214,
                 400,
                 self.hwnd,
                 crate::winutil::ctrl_id(control_id::VERTICAL_TAB_STRIP),
@@ -786,9 +795,12 @@ impl App {
             backend.resize_view(live, content_rect_to_view(rect, dpi));
         }
         let hwnd = HWND(live.as_raw());
-        clip_round_hwnd(hwnd, dpi);
         unsafe {
             if !hwnd.0.is_null() {
+                // Drop any stale region from the previous full-width layout before
+                // resizing. A leftover rounded region on a shrunk WKView leaves the
+                // left split pane as an unpainted #D3D3D3 HWND.
+                let _ = SetWindowRgn(hwnd, HRGN::default(), true);
                 let view = content_rect_to_view(rect, dpi);
                 let _ = SetWindowPos(
                     hwnd,
@@ -797,13 +809,28 @@ impl App {
                     view.y,
                     view.width,
                     view.height,
-                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                    SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SIZE,
+                    windows::Win32::Foundation::WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(
+                        ((view.height as u32) << 16 | (view.width as u32 & 0xFFFF)) as isize,
+                    ),
+                );
                 let _ = InvalidateRect(hwnd, None, true);
                 let _ = UpdateWindow(hwnd);
+                let _ = RedrawWindow(
+                    hwnd,
+                    None,
+                    None,
+                    RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+                );
             }
         }
+        clip_round_hwnd(hwnd, dpi);
     }
 
     fn reveal_split_panes(&mut self, left: TabId, right: TabId) {
@@ -823,8 +850,18 @@ impl App {
                     unsafe {
                         let hwnd = HWND(view.0.as_raw());
                         if !hwnd.0.is_null() {
+                            // Hide/show forces WebKit2 to rebuild the backing store
+                            // after the visible left pane is resized into Split View.
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                            let _ = ShowWindow(hwnd, SW_SHOW);
                             let _ = InvalidateRect(hwnd, None, true);
                             let _ = UpdateWindow(hwnd);
+                            let _ = RedrawWindow(
+                                hwnd,
+                                None,
+                                None,
+                                RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
+                            );
                         }
                     }
                 }
@@ -1274,7 +1311,11 @@ impl App {
         let mut settings =
             BrowserSettings::load_from_path(&BrowserSettings::settings_path(&self.user_data_dir));
         settings.feedback_webhook_token = load_token(&self.user_data_dir);
-        self.theme = Theme::system(settings.glass_clarity, settings.glass_backdrop);
+        self.theme = Theme::resolve(
+            settings.glass_clarity,
+            settings.glass_backdrop,
+            settings.appearance,
+        );
         apply_backdrop(self.hwnd, self.theme.dark, settings.glass_backdrop);
         self.settings = settings;
         self.painter.discard();
@@ -2439,6 +2480,10 @@ fn clip_round_hwnd(hwnd: HWND, dpi: u32) {
     unsafe {
         let mut rect = windows::Win32::Foundation::RECT::default();
         let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
+        if rect.right < 8 || rect.bottom < 8 {
+            let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+            return;
+        }
         let radius = scale(VIEWPORT_CLIP_RADIUS_DIP, dpi).max(1);
         let rgn = CreateRoundRectRgn(0, 0, rect.right + 1, rect.bottom + 1, radius, radius);
         if !rgn.0.is_null() && SetWindowRgn(hwnd, rgn, true) == 0 {
@@ -2505,6 +2550,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
     if msg == WM_NCCALCSIZE {
         return handle_nccalcsize(hwnd, wparam, lparam);
+    }
+    if msg == WM_NCACTIVATE {
+        // Keep DWM active-backdrop state, but do not paint native caption buttons.
+        return handle_ncactivate(hwnd, wparam);
+    }
+    if msg == WM_NCPAINT {
+        return LRESULT(0);
     }
     if msg == WM_NCHITTEST {
         let chrome = app_mut(hwnd)
@@ -2597,7 +2649,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     app.blur_active_view();
                     app.hide_all_views();
                 }
-                ViewVisibilityAction::ShowAndFocus => app.focus_active_view(),
+                ViewVisibilityAction::ShowAndFocus => {
+                    apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
+                    app.focus_active_view();
+                }
             }
             LRESULT(0)
         }
@@ -2611,7 +2666,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            app.theme = Theme::system(app.settings.glass_clarity, app.settings.glass_backdrop);
+            app.theme = Theme::resolve(
+                app.settings.glass_clarity,
+                app.settings.glass_backdrop,
+                app.settings.appearance,
+            );
             apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
             app.refresh_edit_brush();
             app.painter.discard();

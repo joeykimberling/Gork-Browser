@@ -128,15 +128,18 @@ const TAB_CLOSE_HIT_DIP: i32 = 26;
 
 pub fn action_slot_centers(pill: ContentRect) -> [(i32, i32); 6] {
     let cy = pill.y + pill.height / 2;
-    let left = [pill.x + 18, pill.x + 46, pill.x + 74];
-    let right_origin = pill.x + pill.width / 2 + 10;
+    // Left: sidebar toggle. Right: back, forward, reload. Remaining slots stay hittable.
+    let toggle = pill.x + 13;
+    let reload = pill.right() - 13;
+    let forward = reload - 26;
+    let back = forward - 26;
     [
-        (left[0], cy),
-        (left[1], cy),
-        (left[2], cy),
-        (right_origin + 14, cy),
-        (right_origin + 42, cy),
-        (right_origin + 70, cy),
+        (back, cy),
+        (forward, cy),
+        (reload, cy),
+        (toggle, cy),
+        (pill.x + pill.width / 2, cy),
+        (pill.x + pill.width / 2 + 26, cy),
     ]
 }
 

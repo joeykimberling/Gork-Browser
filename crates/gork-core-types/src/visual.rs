@@ -19,12 +19,38 @@ pub const LIGHT_GLASS_PILL_WALLPAPER_ALPHA: f32 = 0.45;
 /// Crisp specular rim on light glass (`rgba(255,255,255,0.75)`).
 pub const LIGHT_GLASS_SPECULAR_ALPHA: f32 = 0.75;
 
-/// Phase 5e sidebar glass fill over wallpaper (`rgba(255,255,255,0.22)`).
-pub const SIDEBAR_GLASS_ALPHA: f32 = 0.22;
-/// Phase 5e pill / essentials / omnibar / active-tab glass fill (`rgba(255,255,255,0.56)`).
-pub const PILL_GLASS_ALPHA: f32 = 0.56;
-/// Phase 5e crisp 1px specular rim (`rgba(255,255,255,0.85)`).
-pub const SPECULAR_RIM_ALPHA: f32 = 0.85;
+/// Phase 6 light adaptive glass tint (`rgba(244, 246, 250, 0.42)`).
+pub const SIDEBAR_GLASS_ALPHA: f32 = 0.42;
+/// Phase 6 omnibar / essentials tile fill on light glass (`rgba(0, 0, 0, 0.05)`).
+pub const PILL_GLASS_ALPHA: f32 = 0.05;
+/// Phase 6 specular rim highlight.
+pub const SPECULAR_RIM_ALPHA: f32 = 0.78;
+/// Light adaptive glass RGB (`#F4F6FA`).
+pub const LIGHT_GLASS_TINT_RGB: (u8, u8, u8) = (0xF4, 0xF6, 0xFA);
+/// Dark adaptive glass RGB (`#12161C`) at 52% opacity.
+pub const DARK_GLASS_TINT_RGB: (u8, u8, u8) = (0x12, 0x16, 0x1C);
+pub const DARK_GLASS_TINT_ALPHA: f32 = 0.52;
+pub const LIGHT_HOVER_PILL_ALPHA: f32 = 0.09;
+pub const DARK_HOVER_PILL_ALPHA: f32 = 0.145;
+pub const LIGHT_TILE_FILL_ALPHA: f32 = 0.05;
+pub const LIGHT_TILE_HOVER_ALPHA: f32 = 0.09;
+pub const DARK_TILE_FILL_ALPHA: f32 = 0.08;
+pub const DARK_TILE_HOVER_ALPHA: f32 = 0.14;
+pub const LIGHT_ACTIVE_TAB_ALPHA: f32 = 0.72;
+pub const DARK_ACTIVE_TAB_ALPHA: f32 = 0.15;
+pub const LIGHT_HAIRLINE_ALPHA: f32 = 0.08;
+pub const DARK_HAIRLINE_ALPHA: f32 = 0.10;
+pub const LIGHT_PRIMARY_TEXT_ALPHA: f32 = 0.95;
+pub const DARK_PRIMARY_TEXT_ALPHA: f32 = 0.95;
+pub const LIGHT_SECONDARY_TEXT_ALPHA: f32 = 0.58;
+pub const DARK_SECONDARY_TEXT_ALPHA: f32 = 0.62;
+pub const SPECULAR_LIGHT_ANGLE_DEG: f32 = -120.0;
+pub const CAPTION_IDLE_OPACITY: f32 = 0.55;
+pub const CAPTION_HOVER_OPACITY: f32 = 1.0;
+pub const BRAND_ACCENT_LIGHT_RGB: (u8, u8, u8) = (0x0E, 0xA8, 0x58);
+pub const BRAND_ACCENT_LIGHT_BRIGHT_RGB: (u8, u8, u8) = (0x10, 0xCE, 0x6A);
+pub const BRAND_ACCENT_DARK_RGB: (u8, u8, u8) = (0x10, 0xCE, 0x6A);
+pub const BRAND_ACCENT_DARK_BRIGHT_RGB: (u8, u8, u8) = (0x2E, 0xE8, 0x85);
 /// Main HWND paints with `ID2D1HwndRenderTarget`, never an `IDCompositionTarget`.
 pub const MAIN_WINDOW_HWND_RENDER_TARGET: bool = true;
 /// DirectComposition is never attached to `main_hwnd`.
@@ -54,16 +80,16 @@ pub const MODAL_EXTEND_DWM_GLASS: bool = false;
 /// Soft floating shadow alpha under glass cards.
 pub const LIGHT_GLASS_SHADOW_ALPHA: f32 = 0.10;
 /// Soft dark sidebar tint used in dark mode over wallpaper.
-pub const DARK_GLASS_CARD_ALPHA: f32 = 0.36;
+pub const DARK_GLASS_CARD_ALPHA: f32 = 0.52;
 
-/// Light-mode primary ink (`#181C24`).
-pub const INK_PRIMARY_LIGHT_RGB: (u8, u8, u8) = (0x18, 0x1C, 0x24);
-/// Light-mode secondary ink (`#4B5563`).
-pub const INK_SECONDARY_LIGHT_RGB: (u8, u8, u8) = (0x4B, 0x55, 0x63);
-/// Dark-mode primary ink (`#F8FAFC`).
-pub const INK_PRIMARY_DARK_RGB: (u8, u8, u8) = (0xF8, 0xFA, 0xFC);
-/// Dark-mode secondary ink (`#94A3B8`).
-pub const INK_SECONDARY_DARK_RGB: (u8, u8, u8) = (0x94, 0xA3, 0xB8);
+/// Light-mode primary ink (`#15141A`).
+pub const INK_PRIMARY_LIGHT_RGB: (u8, u8, u8) = (0x15, 0x14, 0x1A);
+/// Light-mode secondary ink (`rgba(21, 20, 26, 0.58)` over glass).
+pub const INK_SECONDARY_LIGHT_RGB: (u8, u8, u8) = (0x15, 0x14, 0x1A);
+/// Dark-mode primary ink (`#F7F6FB`).
+pub const INK_PRIMARY_DARK_RGB: (u8, u8, u8) = (0xF7, 0xF6, 0xFB);
+/// Dark-mode secondary ink (`rgba(247, 246, 251, 0.62)`).
+pub const INK_SECONDARY_DARK_RGB: (u8, u8, u8) = (0xF7, 0xF6, 0xFB);
 
 /// Light-mode omnibar / body text. Phase 5c locks this to `#181C24`.
 pub const OMNIBAR_TEXT_LIGHT_RGB: (u8, u8, u8) = INK_PRIMARY_LIGHT_RGB;
@@ -124,7 +150,7 @@ pub const SETTINGS_ABOUT_BUTTON_ID: i32 = 1304;
 /// Brand mark is always square.
 pub const BRAND_MARK_DIP: i32 = 18;
 /// Essentials vector icon size.
-pub const ESSENTIAL_ICON_DIP: i32 = 28;
+pub const ESSENTIAL_ICON_DIP: i32 = 18;
 /// Split-view divider width.
 pub const SPLIT_DIVIDER_GLASS_DIP: i32 = 6;
 /// Active split-pane top indicator.
@@ -300,7 +326,14 @@ pub fn ask_gork_popover_rect(parent: ContentRect, chrome: ChromeLayout) -> Conte
     let mut omnibar = chrome.omnibar_rect(metrics);
     omnibar.x += parent.x;
     omnibar.y += parent.y;
-    popover_below_omnibar(parent, omnibar, ASK_GORK_WIDTH_DIP, ASK_GORK_HEIGHT_DIP)
+    let mut rect = popover_below_omnibar(parent, omnibar, ASK_GORK_WIDTH_DIP, ASK_GORK_HEIGHT_DIP);
+    // Anchor beside the 214 DIP fused sidebar.
+    if chrome.sidebar_width() > 0 {
+        let anchor = parent.x + crate::layout::ASK_GORK_ANCHOR_X_DIP;
+        rect.x = anchor.min(parent.right() - rect.width - MODAL_WINDOW_INSET_DIP);
+        rect.x = rect.x.max(parent.x + MODAL_WINDOW_INSET_DIP);
+    }
+    rect
 }
 
 pub fn passwords_popover_rect(

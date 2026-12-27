@@ -842,6 +842,9 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
     }
 #if defined(_WIN32)
     if (hwnd) {
+        // Clear a stale rounded region before the split-pane resize. Leaving the
+        // previous full-width region in place produces an unpainted #D3D3D3 HWND.
+        SetWindowRgn(hwnd, nullptr, TRUE);
         SetWindowPos(
             hwnd,
             nullptr,
@@ -849,12 +852,14 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
             rect.y,
             rect.width,
             rect.height,
-            SWP_NOZORDER | SWP_SHOWWINDOW);
+            SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOW);
         if (wk_view)
             WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
+        SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
         InvalidateRect(hwnd, nullptr, TRUE);
         UpdateWindow(hwnd);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
     }
 #else
     (void)rect;

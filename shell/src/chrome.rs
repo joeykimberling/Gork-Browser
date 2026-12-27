@@ -227,15 +227,7 @@ impl ChromePainter {
         let card = chrome.sidebar_card_rect(metrics);
         let card_px = dip_rounded(card, dpi, CARD_RADIUS_DIP);
         floating_shadow(target, card_px, theme);
-        fill_round(
-            target,
-            card_px,
-            if theme.dark {
-                rgb_u8(0x1A, 0x1C, 0x22, theme.card_fill_alpha())
-            } else {
-                rgb_u8(0xFF, 0xFF, 0xFF, theme.card_fill_alpha())
-            },
-        );
+        fill_round(target, card_px, theme.glass_fill());
         luminous_rim(target, card_px, theme);
 
         if chrome.sidebar == gork_core_types::layout::SidebarMode::Rail {
@@ -243,7 +235,6 @@ impl ChromePainter {
             return Ok(());
         }
 
-        self.paint_brand(target, chrome, theme, metrics, dpi)?;
         self.paint_action_pill(target, chrome, theme, metrics, dpi, hover)?;
         self.paint_omnibar(
             target,
@@ -321,6 +312,7 @@ impl ChromePainter {
         Ok(())
     }
 
+    #[allow(dead_code)]
     unsafe fn paint_brand(
         &self,
         target: &ID2D1RenderTarget,
@@ -367,13 +359,12 @@ impl ChromePainter {
         hover: HoverTarget,
     ) -> windows::core::Result<()> {
         let pill = chrome.action_pill_rect(metrics);
-        let shape = dip_rounded(pill, dpi, ACTION_PILL_RADIUS_DIP);
-        fill_round(
+        self.draw_orbital_mark(
             target,
-            shape,
-            rgb_u8(255, 255, 255, theme.pill_fill_alpha()),
+            scale(pill.x, dpi) as f32,
+            scale(pill.y + (pill.height - 18) / 2, dpi) as f32,
+            scale(18, dpi) as f32,
         );
-        luminous_rim(target, shape, theme);
         let slots = action_slot_centers(pill);
         for (i, (cx, cy)) in slots.iter().enumerate() {
             let kind = match i {
@@ -384,17 +375,20 @@ impl ChromePainter {
                 4 => HoverTarget::Split,
                 _ => HoverTarget::Menu,
             };
+            if matches!(kind, HoverTarget::Split | HoverTarget::Menu) {
+                continue;
+            }
             if hover == kind {
                 fill_round(
                     target,
                     rounded(
-                        scale(*cx - 14, dpi) as f32,
-                        scale(*cy - 14, dpi) as f32,
-                        scale(*cx + 14, dpi) as f32,
-                        scale(*cy + 14, dpi) as f32,
-                        scale(8, dpi) as f32,
+                        scale(*cx - 13, dpi) as f32,
+                        scale(*cy - 13, dpi) as f32,
+                        scale(*cx + 13, dpi) as f32,
+                        scale(*cy + 13, dpi) as f32,
+                        scale(6, dpi) as f32,
                     ),
-                    rgb_u8(255, 255, 255, theme.pill_hover_alpha()),
+                    theme.tile_fill(true),
                 );
             }
             let px = scale(*cx, dpi) as f32;
@@ -404,32 +398,11 @@ impl ChromePainter {
                 HoverTarget::Forward => self.stroke_chevron(target, px, py, false, theme),
                 HoverTarget::Reload => self.stroke_reload(target, px, py, theme),
                 HoverTarget::SidebarToggle => self.stroke_sidebar(target, px, py, theme),
-                HoverTarget::Split => self.stroke_split(target, px, py, theme),
-                HoverTarget::Menu => self.stroke_menu(target, px, py, theme),
+                HoverTarget::Split | HoverTarget::Menu => {}
                 _ => {}
             }
         }
-        let hair_x = scale(pill.x + pill.width / 2, dpi) as f32;
-        let hair = if theme.dark {
-            colorref(theme.specular, 0.28)
-        } else {
-            colorref(theme.hairline, 0.28)
-        };
-        if let Ok(brush) = target.CreateSolidColorBrush(&hair, None) {
-            target.DrawLine(
-                D2D_POINT_2F {
-                    x: hair_x,
-                    y: scale(pill.y + 8, dpi) as f32,
-                },
-                D2D_POINT_2F {
-                    x: hair_x,
-                    y: scale(pill.bottom() - 8, dpi) as f32,
-                },
-                &brush,
-                1.0,
-                None,
-            );
-        }
+        let _ = ACTION_PILL_RADIUS_DIP;
         Ok(())
     }
 
@@ -447,12 +420,11 @@ impl ChromePainter {
     ) -> windows::core::Result<()> {
         let omni = chrome.omnibar_rect(metrics);
         let shape = dip_rounded(omni, dpi, OMNIBAR_PILL_RADIUS_DIP);
-        let fill = if hover == HoverTarget::Omnibar || omnibar_focused {
-            theme.pill_hover_alpha()
-        } else {
-            theme.pill_fill_alpha()
-        };
-        fill_round(target, shape, rgb_u8(255, 255, 255, fill));
+        fill_round(
+            target,
+            shape,
+            theme.tile_fill(hover == HoverTarget::Omnibar || omnibar_focused),
+        );
         luminous_rim(target, shape, theme);
         if omnibar_focused {
             stroke_round(target, shape, colorref(theme.accent, 0.85), 1.0);
@@ -476,15 +448,21 @@ impl ChromePainter {
                 rect(
                     scale(omni.x + 32, dpi) as f32,
                     scale(omni.y, dpi) as f32,
-                    scale(omni.right() - 10, dpi) as f32,
+                    scale(omni.right() - 28, dpi) as f32,
                     scale(omni.bottom(), dpi) as f32,
                 ),
                 colorref(theme.omnibar_text(), theme.text_alpha()),
-                13.0,
+                12.5,
                 TypeWeight::Regular,
                 false,
             )?;
         }
+        self.stroke_split(
+            target,
+            scale(omni.right() - 16, dpi) as f32,
+            scale(omni.y + omni.height / 2, dpi) as f32,
+            theme,
+        );
         Ok(())
     }
 
@@ -500,12 +478,11 @@ impl ChromePainter {
         for (i, default) in DEFAULT_ESSENTIALS.iter().enumerate() {
             let tile = chrome.essential_tile_rect(i);
             let shape = dip_rounded(tile, dpi, ESSENTIAL_RADIUS_DIP);
-            let fill = if hover == HoverTarget::Essential(i) {
-                theme.pill_hover_alpha()
-            } else {
-                theme.pill_fill_alpha()
-            };
-            fill_round(target, shape, rgb_u8(255, 255, 255, fill));
+            fill_round(
+                target,
+                shape,
+                theme.tile_fill(hover == HoverTarget::Essential(i)),
+            );
             specular_rim(target, shape, theme);
             let title = session
                 .essentials
@@ -538,12 +515,19 @@ impl ChromePainter {
     ) -> windows::core::Result<()> {
         let has_essentials = true;
         let label = chrome.workspace_label_rect(has_essentials);
+        self.fill_ellipse(
+            target,
+            scale(label.x + 7, dpi) as f32,
+            scale(label.y - tab_scroll + 7, dpi) as f32,
+            scale(7, dpi) as f32,
+            colorref(theme.accent_bright, 0.96),
+        );
         draw_text(
             &self.dwrite,
             target,
             session.workspace_name(),
             rect(
-                scale(label.x, dpi) as f32,
+                scale(label.x + 20, dpi) as f32,
                 scale(label.y - tab_scroll, dpi) as f32,
                 scale(label.right(), dpi) as f32,
                 scale(label.bottom() - tab_scroll, dpi) as f32,
@@ -867,15 +851,6 @@ impl ChromePainter {
         let card = chrome.viewport_card_rect(metrics);
         let shape = dip_rounded(card, dpi, CARD_RADIUS_DIP);
         floating_shadow(target, shape, theme);
-        fill_round(
-            target,
-            shape,
-            if theme.dark {
-                rgb_u8(0x1A, 0x1C, 0x22, theme.card_fill_alpha() * 0.72)
-            } else {
-                rgb_u8(0xFF, 0xFF, 0xFF, 0.24)
-            },
-        );
         luminous_rim(target, shape, theme);
 
         let content = chrome.web_content_rect(metrics);
@@ -956,6 +931,26 @@ impl ChromePainter {
         dpi: u32,
         hover: HoverTarget,
     ) -> windows::core::Result<()> {
+        let capsule = chrome.caption_capsule_rect(metrics);
+        let capsule_hover = matches!(
+            hover,
+            HoverTarget::CaptionMin | HoverTarget::CaptionMax | HoverTarget::CaptionClose
+        );
+        let capsule_alpha = if capsule_hover {
+            gork_core_types::CAPTION_HOVER_OPACITY
+        } else {
+            gork_core_types::CAPTION_IDLE_OPACITY
+        };
+        fill_round(
+            target,
+            dip_rounded(capsule, dpi, 12),
+            if theme.dark {
+                rgb_u8(0x12, 0x16, 0x1C, 0.52 * capsule_alpha)
+            } else {
+                rgb_u8(0xF4, 0xF6, 0xFA, 0.42 * capsule_alpha)
+            },
+        );
+        luminous_rim(target, dip_rounded(capsule, dpi, 12), theme);
         let buttons = chrome.caption_button_rects(metrics);
         let kinds = [
             HoverTarget::CaptionMin,
@@ -968,7 +963,7 @@ impl ChromePainter {
                 let fill = if kinds[i] == HoverTarget::CaptionClose {
                     colorref(theme.close_hover, 0.95)
                 } else {
-                    rgb_u8(255, 255, 255, 0.14)
+                    theme.tile_fill(true)
                 };
                 fill_round(target, dip_rounded(*button, dpi, 8), fill);
             }
@@ -1114,6 +1109,7 @@ impl ChromePainter {
         );
     }
 
+    #[allow(dead_code)]
     unsafe fn stroke_menu(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.text, theme.text_alpha());
         for dy in [-5.0, 0.0, 5.0] {

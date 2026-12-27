@@ -44,7 +44,7 @@ function Get-QaHeaderMap {
 function Write-QaFeedbackRequests {
     param($Path, $Items)
     $rows = @()
-    foreach ($item in @($Items)) {
+    foreach ($item in $Items) {
         $rows += @{
             t       = $item.t
             method  = $item.method
@@ -274,6 +274,7 @@ try {
 }
 catch {
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "infra: $($_.Exception.Message)"
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "infra-stack: $($_.ScriptStackTrace)"
     try { Stop-QaHttpListener -Listener $listener } catch { }
     Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitInfra
 }

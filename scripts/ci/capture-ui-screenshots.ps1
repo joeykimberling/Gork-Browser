@@ -28,10 +28,21 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Security
 
 if (-not ('GorkUiShotNative' -as [type])) {
-    Add-Type -TypeDefinition @"
+    $refAsms = @(
+        [AppDomain]::CurrentDomain.GetAssemblies() |
+            ForEach-Object {
+                try { $_.Location } catch { $null }
+            } |
+            Where-Object { $_ }
+    ) | Select-Object -Unique
+    Add-Type -ReferencedAssemblies $refAsms -TypeDefinition @"
 using System;
-using System.Text;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
+
 public static class GorkUiShotNative {
     public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
     public const uint PW_RENDERFULLCONTENT = 2;
@@ -41,6 +52,7 @@ public static class GorkUiShotNative {
     public const uint WM_SETTEXT = 0x000C;
     public const uint WM_GETTEXT = 0x000D;
     public const uint WM_GETTEXTLENGTH = 0x000E;
+    public const uint SMTO_ABORTIFHUNG = 0x0002;
     public const int SW_RESTORE = 9;
     public const int SW_SHOW = 5;
     public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -70,8 +82,7 @@ public static class GorkUiShotNative {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
-    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
@@ -81,11 +92,175 @@ public static class GorkUiShotNative {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    public static Bitmap CapturePrintWindow(IntPtr hwnd) {
+        RECT rect;
+        if (!GetWindowRect(hwnd, out rect)) throw new InvalidOperationException("GetWindowRect failed");
+        int width = Math.Max(1, rect.Right - rect.Left);
+        int height = Math.Max(1, rect.Bottom - rect.Top);
+        Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using (Graphics gfx = Graphics.FromImage(bmp)) {
+            IntPtr hdc = gfx.GetHdc();
+            try { PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT); }
+            finally { gfx.ReleaseHdc(hdc); }
+        }
+        return bmp;
+    }
+}
+
+public sealed class GorkUiShotStats {
+    public int Width;
+    public int Height;
+    public int Samples;
+    public int UniqueColors;
+    public double DominantRatio;
+    public double LuminanceMean;
+    public double Variance;
+    public bool Uniform;
+    public bool Blank;
+}
+
+public static class GorkUiShotPixels {
+    public static GorkUiShotStats Analyze(Bitmap bitmap) {
+        if (bitmap == null) throw new ArgumentNullException("bitmap");
+        int width = bitmap.Width;
+        int height = bitmap.Height;
+        GorkUiShotStats stats = new GorkUiShotStats();
+        stats.Width = width;
+        stats.Height = height;
+        if (width <= 0 || height <= 0) {
+            stats.Uniform = true;
+            stats.Blank = true;
+            return stats;
+        }
+
+        Rectangle rect = new Rectangle(0, 0, width, height);
+        Bitmap work = bitmap;
+        bool cloned = false;
+        if (bitmap.PixelFormat != PixelFormat.Format32bppArgb) {
+            work = bitmap.Clone(rect, PixelFormat.Format32bppArgb);
+            cloned = true;
+        }
+        BitmapData data = work.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try {
+            int stride = data.Stride;
+            int bytes = Math.Abs(stride) * height;
+            byte[] buffer = new byte[bytes];
+            Marshal.Copy(data.Scan0, buffer, 0, bytes);
+
+            int[] keys = new int[64 * 64];
+            int samples = 0;
+            double sum = 0;
+            double sumSq = 0;
+            int blackish = 0;
+            int grid = 64;
+            for (int gy = 0; gy < grid; gy++) {
+                int y = (int)((gy + 0.5) * height / grid);
+                if (y >= height) y = height - 1;
+                for (int gx = 0; gx < grid; gx++) {
+                    int x = (int)((gx + 0.5) * width / grid);
+                    if (x >= width) x = width - 1;
+                    int offset = (y * stride) + (x * 4);
+                    byte b = buffer[offset];
+                    byte g = buffer[offset + 1];
+                    byte r = buffer[offset + 2];
+                    keys[samples] = (r << 16) | (g << 8) | b;
+                    double lum = (0.2126 * r) + (0.7152 * g) + (0.0722 * b);
+                    sum += lum;
+                    sumSq += lum * lum;
+                    if (r < 8 && g < 8 && b < 8) blackish++;
+                    samples++;
+                }
+            }
+
+            int unique = 0;
+            int max = 0;
+            for (int i = 0; i < samples; i++) {
+                int count = 0;
+                bool seen = false;
+                for (int j = 0; j < i; j++) {
+                    if (keys[j] == keys[i]) { seen = true; break; }
+                }
+                if (seen) continue;
+                unique++;
+                for (int j = 0; j < samples; j++) if (keys[j] == keys[i]) count++;
+                if (count > max) max = count;
+            }
+            double dominant = samples > 0 ? (double)max / samples : 1.0;
+            double mean = samples > 0 ? sum / samples : 0.0;
+            double variance = samples > 0 ? Math.Max(0.0, (sumSq / samples) - (mean * mean)) : 0.0;
+            bool uniform = dominant >= 0.99 || unique <= 2 || blackish >= (int)(samples * 0.98);
+            stats.Samples = samples;
+            stats.UniqueColors = unique;
+            stats.DominantRatio = Math.Round(dominant, 4);
+            stats.LuminanceMean = Math.Round(mean, 3);
+            stats.Variance = Math.Round(variance, 3);
+            stats.Uniform = uniform;
+            stats.Blank = uniform;
+            return stats;
+        }
+        finally {
+            work.UnlockBits(data);
+            if (cloned) work.Dispose();
+        }
+    }
+}
+
+public static class GorkUiShotHttp {
+    private static HttpListener _listener;
+    private static string _mainHtml;
+    private static string _splitHtml;
+    private static volatile bool _running;
+
+    public static bool IsRunning { get { return _running; } }
+
+    public static void Start(int port, string mainHtml, string splitHtml) {
+        Stop();
+        _mainHtml = mainHtml ?? "";
+        _splitHtml = splitHtml ?? "";
+        _listener = new HttpListener();
+        _listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+        _listener.Start();
+        _running = true;
+    }
+
+    public static HttpListenerContext GetContext() {
+        HttpListener listener = _listener;
+        if (listener == null) throw new ObjectDisposedException("listener");
+        return listener.GetContext();
+    }
+
+    public static void Respond(HttpListenerContext ctx) {
+        if (ctx == null) return;
+        string path = ctx.Request.Url.AbsolutePath;
+        string html = _mainHtml;
+        if (path == "/split" || path == "/split.html") html = _splitHtml;
+        byte[] bytes = Encoding.UTF8.GetBytes(html ?? "");
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = "text/html; charset=utf-8";
+        ctx.Response.ContentLength64 = bytes.Length;
+        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+        ctx.Response.OutputStream.Close();
+    }
+
+    public static void Stop() {
+        _running = false;
+        HttpListener listener = _listener;
+        _listener = null;
+        if (listener != null) {
+            try { listener.Close(); } catch { }
+        }
+    }
 }
 "@
 }
 
 [void][GorkUiShotNative]::SetProcessDPIAware()
+
+function Write-CaptureLog {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    Write-Host ("[{0}] [capture] {1}" -f (Get-Date).ToString('o'), $Message)
+}
 
 $script:HttpRunspace = $null
 $script:HttpPowerShell = $null
@@ -293,7 +468,16 @@ function Set-OmnibarUrl {
     param([long]$Hwnd, [string]$Url)
     $edit = [GorkUiShotNative]::GetDlgItem([IntPtr]$Hwnd, 1001)
     if ($edit -eq [IntPtr]::Zero) { return $false }
-    $set = [GorkUiShotNative]::SendMessage($edit, [GorkUiShotNative]::WM_SETTEXT, [IntPtr]::Zero, $Url)
+    $setResult = [IntPtr]::Zero
+    $set = [GorkUiShotNative]::SendMessageTimeout(
+        $edit,
+        [GorkUiShotNative]::WM_SETTEXT,
+        [IntPtr]::Zero,
+        $Url,
+        [GorkUiShotNative]::SMTO_ABORTIFHUNG,
+        2000,
+        [ref]$setResult
+    )
     if ($set -eq [IntPtr]::Zero) { return $false }
     Invoke-FocusWindow -Hwnd $Hwnd
     [void][GorkUiShotNative]::PostMessage([IntPtr]$Hwnd, [GorkUiShotNative]::WM_KEYDOWN, [IntPtr][GorkUiShotNative]::VK_RETURN, [IntPtr]::Zero)
@@ -441,47 +625,36 @@ function Get-ShowcaseHtml {
 
 function Start-ShowcaseServer {
     param([int]$Port)
+    Write-CaptureLog "starting local HTTP server on 127.0.0.1:$Port"
     $mainHtml = Get-ShowcaseHtml -Kind 'main'
     $splitHtml = Get-ShowcaseHtml -Kind 'split'
+    [GorkUiShotHttp]::Start($Port, $mainHtml, $splitHtml)
     $runspace = [runspacefactory]::CreateRunspace()
     $runspace.Open()
     $ps = [powershell]::Create()
     $ps.Runspace = $runspace
     [void]$ps.AddScript({
-            param($Port, $MainHtml, $SplitHtml)
-            $listener = [System.Net.HttpListener]::new()
-            $listener.Prefixes.Add("http://127.0.0.1:$Port/")
-            $listener.Start()
-            try {
-                while ($listener.IsListening) {
-                    $ctx = $listener.GetContext()
-                    $path = $ctx.Request.Url.AbsolutePath
-                    $html = $MainHtml
-                    if ($path -eq '/split' -or $path -eq '/split.html') { $html = $SplitHtml }
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($html)
-                    $ctx.Response.StatusCode = 200
-                    $ctx.Response.ContentType = 'text/html; charset=utf-8'
-                    $ctx.Response.ContentLength64 = $bytes.Length
-                    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
-                    $ctx.Response.OutputStream.Close()
+            while ([GorkUiShotHttp]::IsRunning) {
+                try {
+                    $ctx = [GorkUiShotHttp]::GetContext()
+                    [GorkUiShotHttp]::Respond($ctx)
+                }
+                catch {
+                    break
                 }
             }
-            catch {
-                # Listener closed from the parent script.
-            }
-            finally {
-                try { $listener.Close() } catch { }
-            }
-        }).AddArgument($Port).AddArgument($mainHtml).AddArgument($splitHtml)
-    $handle = $ps.BeginInvoke()
+        })
     $script:HttpRunspace = $runspace
     $script:HttpPowerShell = $ps
-    $script:HttpHandle = $handle
+    $script:HttpHandle = $ps.BeginInvoke()
     $deadline = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $deadline) {
         try {
             $probe = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 2
-            if ($probe.StatusCode -eq 200) { return }
+            if ($probe.StatusCode -eq 200) {
+                Write-CaptureLog "local HTTP server ready on 127.0.0.1:$Port"
+                return
+            }
         }
         catch {
             Start-Sleep -Milliseconds 150
@@ -491,8 +664,12 @@ function Start-ShowcaseServer {
 }
 
 function Stop-ShowcaseServer {
+    Write-CaptureLog "stopping local HTTP server"
+    try { [GorkUiShotHttp]::Stop() } catch { }
+    if ($script:HttpHandle -and $script:HttpPowerShell) {
+        try { [void]$script:HttpHandle.AsyncWaitHandle.WaitOne(2000) } catch { }
+    }
     if ($script:HttpPowerShell) {
-        try { $script:HttpPowerShell.Stop() } catch { }
         try { $script:HttpPowerShell.Dispose() } catch { }
         $script:HttpPowerShell = $null
     }
@@ -551,70 +728,50 @@ function Wait-WebKitRender {
 
 function Get-BitmapStats {
     param([System.Drawing.Bitmap]$Bitmap)
-    $w = $Bitmap.Width
-    $h = $Bitmap.Height
-    $stepX = [Math]::Max(1, [int]($w / 64))
-    $stepY = [Math]::Max(1, [int]($h / 64))
-    $counts = @{}
-    $total = 0
-    $sum = 0.0
-    $sumSq = 0.0
-    $blackish = 0
-    for ($y = 0; $y -lt $h; $y += $stepY) {
-        for ($x = 0; $x -lt $w; $x += $stepX) {
-            $c = $Bitmap.GetPixel($x, $y)
-            $key = '{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B
-            if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
-            $lum = (0.2126 * $c.R) + (0.7152 * $c.G) + (0.0722 * $c.B)
-            $sum += $lum
-            $sumSq += ($lum * $lum)
-            if ($c.R -lt 8 -and $c.G -lt 8 -and $c.B -lt 8) { $blackish++ }
-            $total++
-        }
-    }
-    $unique = $counts.Count
-    $dominant = 1.0
-    if ($total -gt 0) {
-        $max = ($counts.Values | Measure-Object -Maximum).Maximum
-        $dominant = [double]$max / [double]$total
-    }
-    $mean = 0.0
-    $variance = 0.0
-    if ($total -gt 0) {
-        $mean = $sum / $total
-        $variance = [Math]::Max(0.0, ($sumSq / $total) - ($mean * $mean))
-    }
-    $uniform = ($dominant -ge 0.99) -or ($unique -le 2) -or ($blackish -ge [int]($total * 0.98))
+    $stats = [GorkUiShotPixels]::Analyze($Bitmap)
     return [pscustomobject]@{
-        width          = $w
-        height         = $h
-        samples        = $total
-        unique_colors  = $unique
-        dominant_ratio = [math]::Round($dominant, 4)
-        luminance_mean = [math]::Round($mean, 3)
-        variance       = [math]::Round($variance, 3)
-        uniform        = [bool]$uniform
-        blank          = [bool]$uniform
+        width          = [int]$stats.Width
+        height         = [int]$stats.Height
+        samples        = [int]$stats.Samples
+        unique_colors  = [int]$stats.UniqueColors
+        dominant_ratio = [double]$stats.DominantRatio
+        luminance_mean = [double]$stats.LuminanceMean
+        variance       = [double]$stats.Variance
+        uniform        = [bool]$stats.Uniform
+        blank          = [bool]$stats.Blank
     }
 }
 
 function New-PrintWindowBitmap {
     param([IntPtr]$Hwnd)
-    $rect = Get-HwndRect -Hwnd $Hwnd
-    if (-not $rect) { throw "GetWindowRect failed for PrintWindow" }
-    $width = [Math]::Max(1, $rect.Right - $rect.Left)
-    $height = [Math]::Max(1, $rect.Bottom - $rect.Top)
-    $bmp = New-Object System.Drawing.Bitmap $width, $height
-    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-    $hdc = $gfx.GetHdc()
-    try {
-        [void][GorkUiShotNative]::PrintWindow($Hwnd, $hdc, [GorkUiShotNative]::PW_RENDERFULLCONTENT)
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+            param($HwndValue)
+            return [GorkUiShotNative]::CapturePrintWindow([IntPtr]$HwndValue)
+        }).AddArgument([int64]$Hwnd)
+    $handle = $ps.BeginInvoke()
+    $finished = $handle.AsyncWaitHandle.WaitOne(3000)
+    if (-not $finished) {
+        Write-CaptureLog "PrintWindow timed out after 3s; using a blank placeholder so CopyFromScreen can win"
+        try { $ps.Dispose() } catch { }
+        try { $runspace.Dispose() } catch { }
+        $rect = Get-HwndRect -Hwnd $Hwnd
+        $width = 1
+        $height = 1
+        if ($rect) {
+            $width = [Math]::Max(1, $rect.Right - $rect.Left)
+            $height = [Math]::Max(1, $rect.Bottom - $rect.Top)
+        }
+        return (New-Object System.Drawing.Bitmap $width, $height)
     }
-    finally {
-        $gfx.ReleaseHdc($hdc)
-        $gfx.Dispose()
-    }
-    return $bmp
+    $result = $ps.EndInvoke($handle)
+    $ps.Dispose()
+    $runspace.Dispose()
+    if ($result -and $result.Count -gt 0) { return $result[0] }
+    throw "PrintWindow capture returned no bitmap"
 }
 
 function Get-CaptureUnionRect {
@@ -673,13 +830,16 @@ function Save-UiScreenshot {
         [string]$OutPath,
         [string]$View
     )
+    Write-CaptureLog "capturing $View via PrintWindow + CopyFromScreen"
     Invoke-FocusWindow -Hwnd $MainHwnd
     Start-Sleep -Milliseconds 250
     $printBmp = New-PrintWindowBitmap -Hwnd ([IntPtr]$MainHwnd)
     $printStats = Get-BitmapStats -Bitmap $printBmp
+    Write-CaptureLog ("PrintWindow stats {0}: {1}x{2} unique={3} variance={4} blank={5}" -f $View, $printStats.width, $printStats.height, $printStats.unique_colors, $printStats.variance, $printStats.blank)
     $union = Get-CaptureUnionRect -MainHwnd $MainHwnd -ProcessId $ProcessId
     $copyBmp = New-CopyFromScreenBitmap -Union $union
     $copyStats = Get-BitmapStats -Bitmap $copyBmp
+    Write-CaptureLog ("CopyFromScreen stats {0}: {1}x{2} unique={3} variance={4} blank={5}" -f $View, $copyStats.width, $copyStats.height, $copyStats.unique_colors, $copyStats.variance, $copyStats.blank)
     $fg = [GorkUiShotNative]::GetForegroundWindow()
     $fgPid = [uint32]0
     [void][GorkUiShotNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
@@ -749,7 +909,7 @@ function Save-UiScreenshot {
             height = $union.Height
         }
     }
-    Write-Host ("saved {0} method={1} {2}x{3} bytes={4} unique={5} variance={6} uniform={7}" -f $record.file, $method, $stats.width, $stats.height, $bytes, $stats.unique_colors, $stats.variance, $stats.uniform)
+    Write-CaptureLog ("saved {0} method={1} {2}x{3} bytes={4} unique={5} variance={6} uniform={7}" -f $record.file, $method, $stats.width, $stats.height, $bytes, $stats.unique_colors, $stats.variance, $stats.uniform)
     if ($stats.blank -or $bytes -lt 1024 -or $stats.width -lt 200 -or $stats.height -lt 200) {
         throw "Screenshot $OutPath is blank or too small (method=$method unique=$($stats.unique_colors) variance=$($stats.variance) bytes=$bytes)"
     }
@@ -882,7 +1042,8 @@ function Test-HttpsReachable {
     try {
         $req = [System.Net.HttpWebRequest]::Create($Url)
         $req.Method = 'GET'
-        $req.Timeout = 8000
+        $req.Timeout = 5000
+        $req.ReadWriteTimeout = 5000
         $req.AllowAutoRedirect = $true
         $resp = $req.GetResponse()
         $resp.Close()
@@ -922,12 +1083,16 @@ $profile = Join-Path $env:TEMP ("gork-ui-shot-" + [guid]::NewGuid().ToString('N'
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
 
 $httpsUrl = 'https://example.com/'
+Write-CaptureLog "checking HTTPS reachability for $httpsUrl (5s timeout)"
 $httpsReachable = Test-HttpsReachable -Url $httpsUrl
+Write-CaptureLog "HTTPS reachable=$httpsReachable"
 $vaultPath = $null
 $vaultSeeded = $false
 try {
+    Write-CaptureLog "seeding demo password vault"
     $vaultPath = Write-DemoPasswordVault -UserDataDir $profile -HttpsUrl $httpsUrl
     $vaultSeeded = Test-Path -LiteralPath $vaultPath
+    Write-CaptureLog "vault seeded=$vaultSeeded"
 }
 catch {
     Write-Warning "Could not seed demo password vault: $($_.Exception.Message)"
@@ -972,8 +1137,10 @@ $splitUrl = "http://127.0.0.1:$port/split.html"
 $manifest.split_view.pages = @($mainUrl, $splitUrl)
 
 try {
+    Write-CaptureLog "capture start exe=$Exe out=$OutDir window=${winW}x${winH}"
     Start-ShowcaseServer -Port $port
 
+    Write-CaptureLog "launching browser $mainUrl"
     $start = @{
         FilePath         = $Exe
         WorkingDirectory = (Split-Path -Parent $Exe)
@@ -983,34 +1150,46 @@ try {
     }
     $script:BrowserProc = Start-Process @start
     try { $null = $script:BrowserProc.Handle } catch { }
+    Write-CaptureLog "browser pid=$($script:BrowserProc.Id)"
 
+    Write-CaptureLog "waiting for main window"
     $hwnd = Find-ProcessMainWindow -ProcessId $script:BrowserProc.Id -TimeoutSec 30
     if (-not $hwnd) { throw "Gork Browser main window did not appear" }
     $script:MainHwnd = $hwnd
+    Write-CaptureLog "main hwnd=$hwnd"
 
+    Write-CaptureLog "sizing and focusing main window"
     [void][GorkUiShotNative]::MoveWindow([IntPtr]$hwnd, 0, 0, $winW, $winH, $true)
     Invoke-FocusWindow -Hwnd $hwnd
+    Write-CaptureLog "waiting for WebKitWebProcess render"
     $webkitReady = Wait-WebKitRender -ProcessId $script:BrowserProc.Id -TimeoutSec 20
     $manifest.webkit_webprocess = [bool]$webkitReady
+    Write-CaptureLog "webkit_webprocess=$webkitReady"
     if (-not $webkitReady) {
         Write-Warning "WebKitWebProcess.exe was not observed; capturing anyway after the render wait."
     }
     Start-Sleep -Seconds 1
 
+    Write-CaptureLog "view 01-main-page begin"
     $shot1 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '01-main-page.png') -View 'main-page'
     [void]$manifest.shots.Add($shot1)
+    Write-CaptureLog "view 01-main-page end"
 
+    Write-CaptureLog "view 02-ask-gork begin"
     $ask = Open-AskGork -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
     if (-not $ask) { throw "Ask Gork dropdown (GorkAskGorkDropdown) did not open via Ctrl+Shift+A / WM_COMMAND 2024" }
     Start-Sleep -Milliseconds 500
     $shot2 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '02-ask-gork.png') -View 'ask-gork'
     [void]$manifest.shots.Add($shot2)
+    Write-CaptureLog "dismissing Ask Gork"
     Send-Escape -Hwnd $hwnd
     Start-Sleep -Milliseconds 300
     if (Find-ProcessWindowByClass -ClassName 'GorkAskGorkDropdown' -ProcessId $script:BrowserProc.Id -TimeoutSec 1) {
         Send-Escape -Hwnd $ask
     }
+    Write-CaptureLog "view 02-ask-gork end"
 
+    Write-CaptureLog "view 03-settings begin"
     $settings = Open-Settings -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
     if (-not $settings) { throw "Settings window (GorkSettingsWindow) did not open via SETTINGS_BUTTON=1018" }
     $settingsH = [Math]::Min(740, [Math]::Max(480, $work.Height - 16))
@@ -1020,8 +1199,11 @@ try {
     Start-Sleep -Milliseconds 400
     $shot3 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '03-settings.png') -View 'settings'
     [void]$manifest.shots.Add($shot3)
+    Write-CaptureLog "closing Settings"
     Close-SettingsWindow -ProcessId $script:BrowserProc.Id -MainHwnd $hwnd
+    Write-CaptureLog "view 03-settings end"
 
+    Write-CaptureLog "view 04-split-view begin"
     Open-NewTab -Hwnd $hwnd
     Start-Sleep -Milliseconds 400
     if (-not (Set-OmnibarUrl -Hwnd $hwnd -Url $splitUrl)) {
@@ -1034,9 +1216,12 @@ try {
     [void]$manifest.shots.Add($shot4)
     Open-SplitView -Hwnd $hwnd
     Start-Sleep -Milliseconds 400
+    Write-CaptureLog "view 04-split-view end"
 
+    Write-CaptureLog "view 05-passwords begin"
     $passwordNote = $manifest.passwords.note
     if ($httpsReachable) {
+        Write-CaptureLog "navigating to $httpsUrl for Passwords"
         if (-not (Set-OmnibarUrl -Hwnd $hwnd -Url $httpsUrl)) {
             Write-Warning "Could not navigate to $httpsUrl for the Passwords screenshot"
         }
@@ -1056,14 +1241,16 @@ try {
     $shot5.vault_seeded = $vaultSeeded
     [void]$manifest.shots.Add($shot5)
     Send-Escape -Hwnd $hwnd
+    Write-CaptureLog "view 05-passwords end"
 
     $manifest.ok = $true
     $manifest.shots = @($manifest.shots)
     ($manifest | ConvertTo-Json -Depth 8) | Set-Content -Path (Join-Path $OutDir 'manifest.json') -Encoding utf8
-    Write-Host "Wrote $(Join-Path $OutDir 'manifest.json')"
-    Get-ChildItem -LiteralPath $OutDir | ForEach-Object { Write-Host $_.FullName }
+    Write-CaptureLog "wrote $(Join-Path $OutDir 'manifest.json')"
+    Get-ChildItem -LiteralPath $OutDir | ForEach-Object { Write-CaptureLog $_.FullName }
 }
 catch {
+    Write-CaptureLog "capture failed: $($_.Exception.Message)"
     $manifest.ok = $false
     $manifest.error = $_.Exception.Message
     $manifest.shots = @($manifest.shots)
@@ -1074,6 +1261,7 @@ catch {
     throw
 }
 finally {
+    Write-CaptureLog "cleanup begin"
     try {
         if ($script:MainHwnd -gt 0 -and [GorkUiShotNative]::IsWindow([IntPtr]$script:MainHwnd)) {
             [void][GorkUiShotNative]::PostMessage([IntPtr]$script:MainHwnd, [GorkUiShotNative]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -1090,4 +1278,5 @@ finally {
     if (Test-Path -LiteralPath $profile) {
         Remove-Item -Recurse -Force -LiteralPath $profile -ErrorAction SilentlyContinue
     }
+    Write-CaptureLog "cleanup end"
 }

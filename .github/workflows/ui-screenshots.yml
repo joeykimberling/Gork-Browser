@@ -14,14 +14,14 @@ permissions:
   contents: write
 
 concurrency:
-  group: ui-screenshots-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ui-screenshots-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   capture:
     name: capture
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -107,6 +107,7 @@ jobs:
           }
 
       - name: Capture UI screenshots
+        timeout-minutes: 5
         shell: pwsh
         run: |
           ./scripts/ci/capture-ui-screenshots.ps1 `

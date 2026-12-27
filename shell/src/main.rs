@@ -24,6 +24,8 @@ mod ask_gork;
 #[cfg(windows)]
 mod backend_ffi;
 #[cfg(windows)]
+mod caption_popup;
+#[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
 mod crash_handler;
@@ -61,6 +63,8 @@ mod sidebar;
 mod theme;
 #[cfg(windows)]
 mod titlebar;
+#[cfg(windows)]
+mod ui_assets;
 #[cfg(windows)]
 mod uia;
 #[cfg(windows)]

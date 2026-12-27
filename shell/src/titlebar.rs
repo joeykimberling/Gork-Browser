@@ -123,7 +123,8 @@ unsafe fn apply_accent_acrylic_fallback(hwnd: HWND) {
     let mut policy = AccentPolicy {
         accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
         accent_flags: 2,
-        gradient_color: 0x66F4F6FA,
+        // ACCENT_POLICY uses AABBGGRR. 0x66F4F6FA swapped R/B and painted #FAF6F4.
+        gradient_color: 0x66FAF6F4,
         animation_id: 0,
     };
     let mut data = WindowCompositionAttribData {

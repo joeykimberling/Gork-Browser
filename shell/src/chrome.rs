@@ -633,22 +633,29 @@ impl ChromePainter {
                         },
                         false,
                     )?;
-                    let mark = if hovered { "×" } else { "›" };
-                    draw_text(
-                        &self.dwrite,
-                        target,
-                        mark,
-                        rect(
-                            scale(row.right() - 26, dpi) as f32,
-                            scale(row.y, dpi) as f32,
-                            scale(row.right() - 6, dpi) as f32,
-                            scale(row.bottom(), dpi) as f32,
-                        ),
-                        colorref(theme.secondary, theme.secondary_alpha()),
-                        13.0,
-                        TypeWeight::Regular,
-                        true,
-                    )?;
+                    if active || hovered {
+                        let cx = scale(row.right() - 16, dpi) as f32;
+                        let cy = scale(row.y + row.height / 2, dpi) as f32;
+                        let ink = colorref(theme.text, theme.text_alpha());
+                        self.stroke_line(target, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, ink);
+                        self.stroke_line(target, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, ink);
+                    } else {
+                        draw_text(
+                            &self.dwrite,
+                            target,
+                            "›",
+                            rect(
+                                scale(row.right() - 26, dpi) as f32,
+                                scale(row.y, dpi) as f32,
+                                scale(row.right() - 6, dpi) as f32,
+                                scale(row.bottom(), dpi) as f32,
+                            ),
+                            colorref(theme.secondary, theme.secondary_alpha()),
+                            13.0,
+                            TypeWeight::Regular,
+                            true,
+                        )?;
+                    }
                 }
             }
         }

@@ -6,6 +6,7 @@
 pub mod ask_gork;
 pub mod chrome_events;
 pub mod cli;
+pub mod compact;
 pub mod crash_meta;
 pub mod feedback;
 pub mod layout;
@@ -35,6 +36,11 @@ pub use chrome_events::{
     tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
 };
 pub use cli::{parse_cli, CliArgs, CliError};
+pub use compact::{
+    clamp_edge_zone_dip, CompactEscape, CompactEvent, CompactHolds, CompactReveal, CompactState,
+    COMPACT_EDGE_ZONE_DEFAULT_DIP, COMPACT_HIDE_ANIM_MS, COMPACT_HIDE_GRACE_MS,
+    COMPACT_REVEAL_ANIM_MS, COMPACT_SIDEBAR_EXIT_KEEP_DIP,
+};
 pub use crash_meta::{
     read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,
     write_crash_metadata, CrashMetadata,
@@ -70,8 +76,9 @@ pub use sidebar::{
 };
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
-    should_sync_omnibar, BrowserSession, Essential, GlancePreview, LiveNavUpdate, SplitPair,
-    SplitPane, Tab, TabFolder, TabId, Workspace, GLANCE_CALLBACK_TAB_ID,
+    clamp_zoom, should_sync_omnibar, BrowserSession, Essential, GlancePreview, LiveNavUpdate,
+    SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace, GLANCE_CALLBACK_TAB_ID, ZOOM_MAX,
+    ZOOM_MIN, ZOOM_STEP,
 };
 pub use uia::{control_id, AutomationId};
 pub use visual::{

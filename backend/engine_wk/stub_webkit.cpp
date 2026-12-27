@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -754,4 +755,92 @@ GORK_ENGINE_API int GorkStubLastAutofillSecretsZeroized(void)
 const char* engine_webkit_version_string(void)
 {
     return "WebKit PORT=Win stub";
+}
+
+void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return;
+#if defined(_WIN32)
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || !it->second.hwnd)
+        return;
+    ShowWindow(it->second.hwnd, SW_SHOW);
+    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+    UpdateWindow(it->second.hwnd);
+#else
+    (void)engine;
+    (void)view;
+#endif
+}
+
+int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom)
+{
+    if (!engine || !view)
+        return 0;
+    if (!std::isfinite(zoom))
+        zoom = 1.0;
+    if (zoom < 0.5)
+        zoom = 0.5;
+    if (zoom > 3.0)
+        zoom = 3.0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    it->second.zoom = zoom;
+    return 1;
+}
+
+double engine_get_page_zoom(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 1.0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 1.0;
+    return it->second.zoom;
+}
+
+int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, int, int)
+{
+    if (!engine || !view || !query)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    const std::string hay = "Gork WebKit stub view";
+    unsigned count = 0;
+    if (query[0]) {
+        for (size_t pos = 0; (pos = hay.find(query, pos)) != std::string::npos; pos += 1)
+            ++count;
+    }
+    it->second.find_matches = count;
+    it->second.find_active = count == 0 ? 0 : 1;
+    return 1;
+}
+
+unsigned engine_find_match_count(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    return it->second.find_matches;
+}
+
+void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+    it->second.find_matches = 0;
+    it->second.find_active = 0;
 }

@@ -72,6 +72,12 @@ struct Api {
     url_is_blocked: FnUrlBlocked,
     extract_page_context: FnExtractPageContext,
     autofill_credentials: FnAutofillCredentials,
+    present_view: FnPresentView,
+    set_page_zoom: FnSetPageZoom,
+    get_page_zoom: FnGetPageZoom,
+    find_in_page: FnFindInPage,
+    find_match_count: FnFindMatchCount,
+    hide_find_ui: FnHideFindUi,
 }
 
 pub struct Backend {
@@ -196,6 +202,12 @@ impl Api {
             url_is_blocked: *load(lib, b"gork_backend_url_is_blocked\0")?,
             extract_page_context: *load(lib, b"gork_extract_page_context\0")?,
             autofill_credentials: *load(lib, b"gork_autofill_credentials\0")?,
+            present_view: *load(lib, b"gork_backend_present_view\0")?,
+            set_page_zoom: *load(lib, b"gork_backend_set_page_zoom\0")?,
+            get_page_zoom: *load(lib, b"gork_backend_get_page_zoom\0")?,
+            find_in_page: *load(lib, b"gork_backend_find_in_page\0")?,
+            find_match_count: *load(lib, b"gork_backend_find_match_count\0")?,
+            hide_find_ui: *load(lib, b"gork_backend_hide_find_ui\0")?,
         })
     }
 }
@@ -318,6 +330,47 @@ impl Backend {
             return Err(BackendError::CreateFailed);
         }
         Ok(())
+    }
+
+    pub fn present_view(&self, view: ViewHandle) {
+        unsafe { (self.api().present_view)(self.raw, view.0) }
+    }
+
+    pub fn set_page_zoom(&self, view: ViewHandle, zoom: f64) -> bool {
+        unsafe { (self.api().set_page_zoom)(self.raw, view.0, zoom) != 0 }
+    }
+
+    pub fn page_zoom(&self, view: ViewHandle) -> f64 {
+        unsafe { (self.api().get_page_zoom)(self.raw, view.0) }
+    }
+
+    pub fn find_in_page(
+        &self,
+        view: ViewHandle,
+        query: &str,
+        forward: bool,
+        match_case: bool,
+    ) -> bool {
+        let Ok(query) = CString::new(query) else {
+            return false;
+        };
+        unsafe {
+            (self.api().find_in_page)(
+                self.raw,
+                view.0,
+                query.as_ptr(),
+                i32::from(forward),
+                i32::from(match_case),
+            ) != 0
+        }
+    }
+
+    pub fn find_match_count(&self, view: ViewHandle) -> u32 {
+        unsafe { (self.api().find_match_count)(self.raw, view.0) }
+    }
+
+    pub fn hide_find_ui(&self, view: ViewHandle) {
+        unsafe { (self.api().hide_find_ui)(self.raw, view.0) }
     }
 
     pub fn url_is_blocked(&self, url: &str) -> bool {

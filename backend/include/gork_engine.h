@@ -45,6 +45,19 @@ typedef struct GorkEngineVTable {
 /* Single plugin export. WebKit-only; there is no CEF/Blink counterpart. */
 GORK_ENGINE_API const GorkEngineVTable* GorkCreateEngine(void);
 
+/* Optional daily-driver exports. Loaded with GetProcAddress so ABI 2 stays stable. */
+GORK_ENGINE_API void GorkEnginePresentView(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineSetPageZoom(GorkEngine* engine, GorkHwnd view, double zoom);
+GORK_ENGINE_API double GorkEngineGetPageZoom(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineFindInPage(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* query_utf8,
+    int forward,
+    int match_case);
+GORK_ENGINE_API unsigned GorkEngineFindMatchCount(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API void GorkEngineHideFindUi(GorkEngine* engine, GorkHwnd view);
+
 #ifdef __cplusplus
 }
 #endif

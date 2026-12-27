@@ -26,6 +26,8 @@ mod backend_ffi;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod compact_overlay;
+#[cfg(windows)]
 mod crash_handler;
 #[cfg(windows)]
 mod crash_ui;
@@ -33,6 +35,8 @@ mod crash_ui;
 mod credentials;
 #[cfg(windows)]
 mod feedback_ui;
+#[cfg(windows)]
+mod find_bar;
 #[cfg(windows)]
 mod glance;
 #[cfg(windows)]
@@ -61,6 +65,8 @@ mod sidebar;
 mod theme;
 #[cfg(windows)]
 mod titlebar;
+#[cfg(windows)]
+mod toast;
 #[cfg(windows)]
 mod ui_assets;
 #[cfg(windows)]

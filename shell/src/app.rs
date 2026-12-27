@@ -15,9 +15,9 @@ use gork_core_types::ask_gork::{
 };
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
-    SidebarMode, TabLayout, WindowMetrics, COMPACT_HOVER_EDGE_DIP, DEFAULT_ESSENTIALS,
-    DEFAULT_WINDOW_HEIGHT_DIP, DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP,
-    MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP, VIEWPORT_CLIP_RADIUS_DIP,
+    SidebarMode, TabLayout, WindowMetrics, DEFAULT_ESSENTIALS, DEFAULT_WINDOW_HEIGHT_DIP,
+    DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP,
+    VIEWPORT_CLIP_RADIUS_DIP,
 };
 use gork_core_types::passwords::{PasswordDropdownRow, PasswordDropdownState};
 use gork_core_types::settings::BrowserSettings;
@@ -56,16 +56,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
     TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
-    IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
+    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, HTCLIENT,
+    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCPAINT, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -124,6 +124,7 @@ const MAIN_WINDOW_STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const OVERLAY_CLASS: PCWSTR = w!("GorkSidebarOverlay");
 const IDLE_TIMER: usize = 1;
+const COMPACT_TIMER: usize = 2;
 const WM_LOADING_CHANGED: u32 = 0x8006;
 const WM_URL_CHANGED: u32 = 0x8016;
 const WM_TITLE_CHANGED: u32 = 0x8017;
@@ -152,6 +153,11 @@ struct App {
     omnibar_modal: Option<OmnibarModal>,
     settings_ui: Option<SettingsWindow>,
     overlay: HWND,
+    compact_ui: Option<crate::compact_overlay::CompactOverlay>,
+    toast: Option<crate::toast::ToastOverlay>,
+    find_bar: Option<crate::find_bar::FindBar>,
+    find_active: u32,
+    webkit_resize_calls: u32,
     loading: bool,
     shutdown_done: bool,
     callback_ctxs: HashMap<TabId, *mut ViewCallbackCtx>,
@@ -339,6 +345,14 @@ impl App {
         session.chrome.tab_layout = settings.tab_layout.into();
         session.chrome.sidebar = settings.sidebar_mode.into();
         session.chrome.sidebar_width_dip = settings.sidebar_width_dip;
+        session
+            .compact
+            .set_edge_zone_dip(settings.compact_edge_zone_dip);
+        session.compact.hide_sidebar = settings.compact_hide_sidebar;
+        session.compact.hide_top_toolbar = settings.compact_hide_top_toolbar;
+        if settings.compact_mode {
+            session.enable_compact_mode();
+        }
         if previous_session_crashed(&user_data_dir) {
             if let Some(snapshot) = load_session(&user_data_dir) {
                 snapshot.apply_to(&mut session);
@@ -374,6 +388,11 @@ impl App {
             omnibar_modal: None,
             settings_ui: None,
             overlay: HWND::default(),
+            compact_ui: None,
+            toast: None,
+            find_bar: None,
+            find_active: 0,
+            webkit_resize_calls: 0,
             loading: false,
             shutdown_done: false,
             callback_ctxs: HashMap::new(),
@@ -420,6 +439,7 @@ impl App {
         self.layout_children();
         unsafe {
             let _ = SetTimer(self.hwnd, IDLE_TIMER, 1000, None);
+            let _ = SetTimer(self.hwnd, COMPACT_TIMER, 40, None);
         }
         write_crash_marker(&self.user_data_dir);
         let _ = save_session(&self.user_data_dir, &self.session);
@@ -740,6 +760,7 @@ impl App {
         self.sync_view_visibility();
         self.layout_settings_modal();
         self.log_split_diagnostics();
+        self.sync_compact_overlay();
     }
 
     fn layout_settings_modal(&mut self) {
@@ -762,31 +783,65 @@ impl App {
             return;
         };
         for (label, id) in [("left", split.left_tab_id), ("right", split.right_tab_id)] {
-            let url = self.session.tab(id).map(|t| t.url.as_str()).unwrap_or("");
+            let tab = self.session.tab(id);
+            let url = tab.map(|t| t.url.as_str()).unwrap_or("");
+            let title = tab.map(|t| t.title.as_str()).unwrap_or("");
             let hwnd = self
                 .views
                 .get(&id)
                 .map(|v| HWND(v.0.as_raw()))
                 .unwrap_or_default();
             let mut rect = RECT::default();
+            let mut client = RECT::default();
+            let mut parent = HWND::default();
+            let mut z = 0i32;
             let visible = unsafe {
                 if hwnd.0.is_null() {
                     false
                 } else {
                     let _ = GetWindowRect(hwnd, &mut rect);
+                    let _ =
+                        windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+                    parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd)
+                        .unwrap_or_default();
+                    let mut walk = hwnd;
+                    while let Ok(prev) = windows::Win32::UI::WindowsAndMessaging::GetWindow(
+                        walk,
+                        windows::Win32::UI::WindowsAndMessaging::GW_HWNDPREV,
+                    ) {
+                        if prev.0.is_null() {
+                            break;
+                        }
+                        z += 1;
+                        walk = prev;
+                        if z > 64 {
+                            break;
+                        }
+                    }
                     IsWindowVisible(hwnd).as_bool()
                 }
             };
+            let loading = self
+                .views
+                .get(&id)
+                .and_then(|view| self.backend.as_ref().map(|b| b.view_is_loading(view.0)))
+                .unwrap_or(false);
             eprintln!(
-                "qa-split {label}_tab_id={} hwnd={:?} visible={} rect=({},{} {}x{}) url={}",
+                "qa-split {label} tab_id={} url={} title={} load_finished={} hwnd={:?} parent_hwnd={:?} visible={} window_rect=({},{} {}x{}) client_rect={}x{} z={}",
                 id.0,
+                url,
+                title,
+                !loading,
                 hwnd.0,
+                parent.0,
                 visible,
                 rect.left,
                 rect.top,
                 rect.right - rect.left,
                 rect.bottom - rect.top,
-                url
+                client.right,
+                client.bottom,
+                z
             );
         }
         eprintln!(
@@ -865,8 +920,10 @@ impl App {
         };
         self.views.insert(id, ViewHandleWrap(live));
         if let Some(backend) = &self.backend {
+            self.webkit_resize_calls = self.webkit_resize_calls.saturating_add(1);
             backend.resize_view(live, content_rect_to_view(rect, dpi));
         }
+        self.reapply_tab_zoom(id);
         let hwnd = HWND(live.as_raw());
         unsafe {
             if !hwnd.0.is_null() {
@@ -1259,6 +1316,7 @@ impl App {
                     backend.live_view(view.0)
                 };
                 self.views.insert(id, ViewHandleWrap(live));
+                self.reapply_tab_zoom(id);
                 let _ = backend.load_url(live, url);
                 self.loading = backend.view_is_loading(live);
             }
@@ -1597,6 +1655,14 @@ impl App {
             settings.appearance,
         );
         apply_backdrop(self.hwnd, self.theme.dark, settings.glass_backdrop);
+        self.session
+            .compact
+            .set_edge_zone_dip(settings.compact_edge_zone_dip);
+        if settings.compact_mode && !self.session.compact.enabled {
+            self.session.enable_compact_mode();
+        } else if !settings.compact_mode && self.session.compact.enabled {
+            self.session.disable_compact_mode();
+        }
         self.settings = settings;
         self.painter.discard();
         self.sync_adblock();
@@ -1628,35 +1694,19 @@ impl App {
     }
 
     fn show_overlay(&mut self) {
-        if self.session.chrome.sidebar != SidebarMode::Hidden {
+        if !self.session.compact.enabled {
             return;
         }
-        if !self.overlay.0.is_null() {
-            return;
+        if self.compact_ui.is_none() {
+            self.compact_ui = crate::compact_overlay::CompactOverlay::create(self.hwnd).ok();
         }
-        let (dpi, _, client) = self.metrics();
-        let width = scale(self.session.chrome.sidebar_width_dip, dpi);
-        unsafe {
-            self.overlay = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                OVERLAY_CLASS,
-                w!("Gork Sidebar"),
-                WS_POPUP | WS_VISIBLE,
-                0,
-                0,
-                width,
-                client.bottom,
-                self.hwnd,
-                HMENU::default(),
-                None,
-                None,
-            )
-            .unwrap_or_default();
-        }
-        self.session.chrome.compact_overlay = true;
+        self.sync_compact_overlay();
     }
 
     fn hide_overlay(&mut self) {
+        if let Some(ui) = self.compact_ui.as_mut() {
+            ui.hide_all();
+        }
         if !self.overlay.0.is_null() {
             unsafe {
                 let _ = DestroyWindow(self.overlay);
@@ -1664,6 +1714,61 @@ impl App {
             self.overlay = HWND::default();
         }
         self.session.chrome.compact_overlay = false;
+    }
+
+    fn destroy_compact_overlay(&mut self) {
+        if let Some(mut ui) = self.compact_ui.take() {
+            ui.destroy();
+        }
+        self.hide_overlay();
+    }
+
+    fn sync_compact_overlay(&mut self) {
+        if !self.session.compact.enabled {
+            if let Some(ui) = self.compact_ui.as_ref() {
+                ui.hide_all();
+            }
+            return;
+        }
+        if self.compact_ui.is_none() {
+            self.compact_ui = crate::compact_overlay::CompactOverlay::create(self.hwnd).ok();
+        }
+        let show = self.session.compact.sidebar_visible();
+        if let Some(ui) = self.compact_ui.as_ref() {
+            ui.layout(
+                self.hwnd,
+                self.session.compact.edge_zone_dip,
+                self.session.chrome.sidebar_width_dip,
+                show,
+            );
+        }
+        if show {
+            let text = read_hwnd_text(self.omnibar);
+            if let Some(ui) = self.compact_ui.as_mut() {
+                ui.paint_sidebar(
+                    &self.session,
+                    &self.theme,
+                    &text,
+                    self.hover,
+                    self.tab_scroll,
+                );
+            }
+        }
+        self.session.chrome.compact_overlay = show;
+    }
+
+    fn tick_compact(&mut self) {
+        if !self.session.compact.enabled {
+            return;
+        }
+        let now = now_ms();
+        crate::compact_overlay::apply_pointer(&mut self.session, self.hwnd, now);
+        if self.session.compact.sidebar_visible() {
+            self.show_overlay();
+        } else {
+            self.sync_compact_overlay();
+        }
+        let _ = crate::compact_overlay::animations_enabled();
     }
 
     fn toggle_split_view(&mut self) {
@@ -1677,23 +1782,21 @@ impl App {
                     .unwrap_or_else(|| "about:blank".into());
                 let _ = self.ensure_tab_view(id, &url);
             }
-            // Place both WKViews at the split rects before reloading. Reloading
-            // Tab 2 at full width and then shrinking it drops the left-pane
-            // backing store, so main_hwnd Acrylic shows through.
+            // Place both WKViews at the split rects first. The left pane is the
+            // previously full-width visible tab; shrinking it drops presentation
+            // unless the view stays in-window and is reloaded at the final size.
             self.activate_current_tab();
+            self.layout_children();
             for id in [split.left_tab_id, split.right_tab_id] {
-                let url = self
-                    .session
-                    .tab(id)
-                    .map(|t| t.url.clone())
-                    .unwrap_or_else(|| "about:blank".into());
                 if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
                     let live = backend.live_view(view.0);
                     self.views.insert(id, ViewHandleWrap(live));
-                    let _ = backend.load_url(live, &url);
+                    backend.present_view(live);
+                    backend.reload(live, false);
                 }
             }
             self.reveal_split_panes(split.left_tab_id, split.right_tab_id);
+            self.log_split_diagnostics();
             return;
         }
         self.activate_current_tab();
@@ -2202,6 +2305,261 @@ impl App {
         }
     }
 
+    fn text_input_focused(&self) -> bool {
+        if self.omnibar_is_being_edited() || self.omnibar_modal.is_some() || self.find_bar.is_some()
+        {
+            return true;
+        }
+        if self.settings_ui.is_some() || self.feedback.is_some() {
+            return true;
+        }
+        false
+    }
+
+    fn persist_compact_settings(&mut self) {
+        self.settings.compact_mode = self.session.compact.enabled;
+        self.settings.compact_hide_sidebar = self.session.compact.hide_sidebar;
+        self.settings.compact_hide_top_toolbar = self.session.compact.hide_top_toolbar;
+        self.settings.compact_edge_zone_dip = self.session.compact.edge_zone_dip;
+        if self.session.compact.enabled {
+            self.settings.sidebar_mode = self.session.compact.previous_sidebar.into();
+        } else {
+            self.settings.sidebar_mode = self.session.chrome.sidebar.into();
+        }
+        let _ = self
+            .settings
+            .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+    }
+
+    fn toggle_compact_mode(&mut self) {
+        self.session.toggle_compact_mode();
+        self.persist_compact_settings();
+        self.layout_children();
+        self.sync_compact_overlay();
+    }
+
+    fn show_toast(&mut self, text: &str) {
+        if let Some(mut toast) = self.toast.take() {
+            toast.close();
+        }
+        self.toast = crate::toast::ToastOverlay::show(self.hwnd, text);
+    }
+
+    fn copy_current_url(&mut self) {
+        let url = self
+            .session
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        if url.is_empty() {
+            return;
+        }
+        let _ = crate::http::copy_to_clipboard(self.hwnd, &url);
+        self.show_toast("Copied URL");
+    }
+
+    fn active_zoom_view(&self) -> Option<gork_backend::ViewHandle> {
+        let id = self.session.active?;
+        self.views.get(&id).map(|v| v.0)
+    }
+
+    fn reapply_tab_zoom(&self, id: TabId) {
+        let zoom = self.session.tab(id).map(|tab| tab.zoom).unwrap_or(1.0);
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let _ = backend.set_page_zoom(view.0, zoom);
+        }
+    }
+
+    fn apply_zoom(&mut self, zoom: f64) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        let zoom = self.session.set_tab_zoom(id, zoom);
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            let _ = backend.set_page_zoom(view, zoom);
+        }
+        self.show_toast(&format!("{}%", (zoom * 100.0).round() as i32));
+    }
+
+    fn nudge_zoom(&mut self, delta: f64) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        let zoom = self.session.nudge_tab_zoom(id, delta);
+        self.apply_zoom(zoom);
+    }
+
+    fn open_find_bar(&mut self) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.session
+            .compact
+            .handle(gork_core_types::CompactEvent::HoldPopup("find".into()));
+        self.session.sync_compact_chrome();
+        self.find_bar = crate::find_bar::FindBar::open(self.hwnd);
+        self.sync_compact_overlay();
+    }
+
+    fn close_find_bar(&mut self) {
+        if let Some(find) = self.find_bar.take() {
+            find.close();
+        }
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            backend.hide_find_ui(view);
+        }
+        self.session
+            .compact
+            .handle(gork_core_types::CompactEvent::ReleasePopup("find".into()));
+        self.session.sync_compact_chrome();
+        self.sync_compact_overlay();
+    }
+
+    fn run_find(&mut self, forward: bool) {
+        let Some(find) = self.find_bar.as_ref() else {
+            return;
+        };
+        let query = find.query();
+        if query.is_empty() {
+            find.set_count(0, 0);
+            self.find_active = 0;
+            if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+                backend.hide_find_ui(view);
+            }
+            return;
+        }
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            let _ = backend.find_in_page(view, &query, forward, false);
+            let total = backend.find_match_count(view);
+            if total > 0 {
+                if forward {
+                    self.find_active = (self.find_active % total) + 1;
+                } else if self.find_active <= 1 {
+                    self.find_active = total;
+                } else {
+                    self.find_active -= 1;
+                }
+            } else {
+                self.find_active = 0;
+            }
+            if let Some(find) = self.find_bar.as_ref() {
+                find.set_count(self.find_active, total);
+            }
+        }
+    }
+
+    fn show_context_menu(&mut self, tab: Option<gork_core_types::TabId>) {
+        self.session
+            .compact
+            .handle(gork_core_types::CompactEvent::HoldPopup(
+                "context_menu".into(),
+            ));
+        self.session.sync_compact_chrome();
+        self.sync_compact_overlay();
+        unsafe {
+            let menu =
+                windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu().unwrap_or_default();
+            if menu.0.is_null() {
+                return;
+            }
+            let append = |id: u32, label: windows::core::PCWSTR| {
+                let wide = label;
+                let _ = windows::Win32::UI::WindowsAndMessaging::AppendMenuW(
+                    menu,
+                    windows::Win32::UI::WindowsAndMessaging::MF_STRING,
+                    id as usize,
+                    wide,
+                );
+            };
+            if let Some(id) = tab {
+                append(5101, w!("New Tab"));
+                append(5102, w!("Duplicate Tab"));
+                let pinned = self.session.tab(id).map(|t| t.pinned).unwrap_or(false);
+                append(
+                    5103,
+                    if pinned {
+                        w!("Unpin Tab")
+                    } else {
+                        w!("Pin Tab")
+                    },
+                );
+                append(5104, w!("Move to Split View"));
+                append(5105, w!("Copy URL"));
+                append(5106, w!("Close Tab"));
+                append(5107, w!("Toggle Compact Mode"));
+            } else {
+                append(5101, w!("New Tab"));
+                append(5108, w!("Copy Current URL"));
+                append(5107, w!("Toggle Compact Mode"));
+                append(5109, w!("Settings"));
+            }
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+            let cmd = windows::Win32::UI::WindowsAndMessaging::TrackPopupMenuEx(
+                menu,
+                (windows::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD
+                    | windows::Win32::UI::WindowsAndMessaging::TPM_RIGHTBUTTON)
+                    .0,
+                pt.x,
+                pt.y,
+                self.hwnd,
+                None,
+            );
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyMenu(menu);
+            match cmd.0 as u32 {
+                5101 => {
+                    self.session.open_tab("about:blank");
+                    self.activate_current_tab();
+                }
+                5102 => {
+                    if let Some(id) = tab.or(self.session.active) {
+                        if let Some(created) = self.session.duplicate_tab(id) {
+                            self.activate_current_tab();
+                            self.reapply_tab_zoom(created);
+                        }
+                    }
+                }
+                5103 => {
+                    if let Some(id) = tab {
+                        self.session.toggle_tab_pin(id);
+                    }
+                }
+                5104 => {
+                    if let Some(id) = tab {
+                        self.session.activate(id);
+                    }
+                    self.toggle_split_view();
+                }
+                5105 => {
+                    if let Some(id) = tab {
+                        if let Some(url) = self.session.tab(id).map(|t| t.url.clone()) {
+                            let _ = crate::http::copy_to_clipboard(self.hwnd, &url);
+                            self.show_toast("Copied URL");
+                        }
+                    }
+                }
+                5106 => {
+                    if let Some(id) = tab {
+                        self.destroy_tab_view(id);
+                        self.session.close_tab(id);
+                        self.activate_current_tab();
+                    }
+                }
+                5107 => self.toggle_compact_mode(),
+                5108 => self.copy_current_url(),
+                5109 => self.open_settings(),
+                _ => {}
+            }
+        }
+        self.session
+            .compact
+            .handle(gork_core_types::CompactEvent::ReleasePopup(
+                "context_menu".into(),
+            ));
+        self.session.sync_compact_chrome();
+        self.layout_children();
+    }
+
     fn handle_shortcut(&mut self, vk: VIRTUAL_KEY) -> bool {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
@@ -2224,6 +2582,19 @@ impl App {
             }
         }
         if vk == VK_ESCAPE {
+            if self.find_bar.is_some() {
+                self.close_find_bar();
+                return true;
+            }
+            let escaped = self
+                .session
+                .compact
+                .handle(gork_core_types::CompactEvent::Escape);
+            if escaped.closed_popup.is_some() || escaped.dismissed_keyboard_pin {
+                self.session.sync_compact_chrome();
+                self.sync_compact_overlay();
+                return true;
+            }
             if self.passwords.open {
                 self.dismiss_passwords();
                 return true;
@@ -2248,9 +2619,12 @@ impl App {
         if alt {
             match vk {
                 VK_C => {
-                    self.session.toggle_sidebar();
-                    self.hide_overlay();
-                    self.layout_children();
+                    self.toggle_compact_mode();
+                    return true;
+                }
+                VK_B => {
+                    self.session.toggle_compact_pin();
+                    self.sync_compact_overlay();
                     return true;
                 }
                 VK_S => {
@@ -2317,10 +2691,32 @@ impl App {
                 self.open_passwords();
                 true
             }
-            VK_B if !shift => {
-                self.session.toggle_sidebar();
-                self.hide_overlay();
-                self.layout_children();
+            VK_B if !shift && !self.text_input_focused() => {
+                self.toggle_compact_mode();
+                true
+            }
+            VK_S if !shift && !alt && !self.text_input_focused() => {
+                self.toggle_compact_mode();
+                true
+            }
+            VK_C if shift => {
+                self.copy_current_url();
+                true
+            }
+            VK_F if !shift && !alt => {
+                self.open_find_bar();
+                true
+            }
+            _ if ctrl && matches!(vk.0, 0xBB | 0x6B) => {
+                self.nudge_zoom(gork_core_types::ZOOM_STEP);
+                true
+            }
+            _ if ctrl && matches!(vk.0, 0xBD | 0x6D) => {
+                self.nudge_zoom(-gork_core_types::ZOOM_STEP);
+                true
+            }
+            _ if ctrl && vk.0 == 0x30 => {
+                self.apply_zoom(1.0);
                 true
             }
             VK_V if shift => {
@@ -2379,12 +2775,150 @@ impl App {
         }
     }
 
+    fn compact_hit_session(&self) -> BrowserSession {
+        let mut session = self.session.clone();
+        if session.compact.enabled {
+            session.chrome.sidebar = match session.compact.previous_sidebar {
+                SidebarMode::Hidden => SidebarMode::Expanded,
+                other => other,
+            };
+            session.chrome.compact_overlay = true;
+        }
+        session
+    }
+
+    fn compact_overlay_metrics(&self) -> (u32, WindowMetrics) {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
+        let mut client = RECT::default();
+        if let Some(ui) = self.compact_ui.as_ref() {
+            unsafe {
+                let _ = GetClientRect(ui.sidebar, &mut client);
+            }
+        }
+        let metrics = WindowMetrics {
+            width_dip: ((client.right as i64 * 96) / dpi as i64) as i32,
+            height_dip: ((client.bottom as i64 * 96) / dpi as i64) as i32,
+        };
+        (dpi, metrics)
+    }
+
+    fn handle_compact_caption(&mut self, hit: u32) {
+        unsafe {
+            match hit {
+                x if x == HTCLOSE => {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        self.hwnd,
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                x if x == HTMINBUTTON => {
+                    let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                x if x == HTMAXBUTTON => {
+                    if IsZoomed(self.hwnd).as_bool() {
+                        let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_compact_nchittest(&self, lparam: LPARAM) -> LRESULT {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        let (dpi, metrics) = self.compact_overlay_metrics();
+        let session = self.compact_hit_session();
+        let xd = ((x as i64 * 96) / dpi as i64) as i32;
+        let yd = ((y as i64 * 96) / dpi as i64) as i32;
+        let buttons = session.chrome.caption_button_rects(metrics);
+        if gork_core_types::layout::rect_contains(buttons[0], xd, yd) {
+            return LRESULT(HTCLOSE as isize);
+        }
+        if gork_core_types::layout::rect_contains(buttons[1], xd, yd) {
+            return LRESULT(HTMINBUTTON as isize);
+        }
+        if gork_core_types::layout::rect_contains(buttons[2], xd, yd) {
+            return LRESULT(HTMAXBUTTON as isize);
+        }
+        LRESULT(HTCLIENT as isize)
+    }
+
+    fn handle_compact_input(&mut self, msg: u32, lparam: LPARAM) {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        let (dpi, metrics) = self.compact_overlay_metrics();
+        match msg {
+            WM_LBUTTONDOWN => {
+                let hit = self.handle_compact_nchittest(lparam).0 as u32;
+                if hit == HTCLOSE || hit == HTMINBUTTON || hit == HTMAXBUTTON {
+                    self.handle_compact_caption(hit);
+                } else {
+                    self.handle_sidebar_click_in(x, y, dpi, metrics, true);
+                }
+            }
+            WM_RBUTTONUP => {
+                let session = self.compact_hit_session();
+                let hit = crate::sidebar::hit_test_sidebar_px(
+                    &session,
+                    x,
+                    y,
+                    dpi,
+                    metrics,
+                    self.tab_scroll,
+                );
+                let tab = match hit {
+                    Some(
+                        crate::sidebar::SidebarClick::Tab(id)
+                        | crate::sidebar::SidebarClick::TabClose(id),
+                    ) => Some(id),
+                    _ => None,
+                };
+                self.show_context_menu(tab);
+            }
+            WM_MOUSEMOVE => {
+                let session = self.compact_hit_session();
+                let hover = hover_target_px(&session, x, y, dpi, metrics, self.tab_scroll);
+                if hover != self.hover {
+                    self.hover = hover;
+                }
+                self.tick_compact();
+            }
+            WM_MOUSELEAVE => {
+                self.hover = HoverTarget::None;
+                self.tick_compact();
+            }
+            _ => {}
+        }
+        self.sync_compact_overlay();
+    }
+
     fn handle_sidebar_click(&mut self, x: i32, y: i32, dpi: u32) {
+        let (_, metrics, _) = self.metrics();
+        self.handle_sidebar_click_in(x, y, dpi, metrics, false);
+    }
+
+    fn handle_sidebar_click_in(
+        &mut self,
+        x: i32,
+        y: i32,
+        dpi: u32,
+        metrics: WindowMetrics,
+        overlay: bool,
+    ) {
         if self.session.chrome.tab_layout != TabLayout::Vertical {
             return;
         }
-        let (_, metrics, _) = self.metrics();
-        match hit_test_sidebar_px(&self.session, x, y, dpi, metrics, self.tab_scroll) {
+        let session = if overlay {
+            self.compact_hit_session()
+        } else {
+            self.session.clone()
+        };
+        match hit_test_sidebar_px(&session, x, y, dpi, metrics, self.tab_scroll) {
             Some(SidebarClick::Essential(i)) => {
                 self.blur_active_view();
                 if self.session.essentials.get(i).is_some() {
@@ -2427,8 +2961,7 @@ impl App {
             Some(SidebarClick::Forward) => self.go_forward(),
             Some(SidebarClick::Reload) => self.reload_or_stop(),
             Some(SidebarClick::SidebarToggle) => {
-                self.session.toggle_sidebar_rail();
-                self.layout_children();
+                self.toggle_compact_mode();
             }
             Some(SidebarClick::Split) => self.toggle_split_view(),
             Some(SidebarClick::Menu) => self.open_settings(),
@@ -2490,8 +3023,15 @@ impl App {
         self.optical.begin_shutdown();
         unsafe {
             let _ = KillTimer(self.hwnd, IDLE_TIMER);
+            let _ = KillTimer(self.hwnd, COMPACT_TIMER);
         }
-        self.hide_overlay();
+        self.destroy_compact_overlay();
+        if let Some(mut toast) = self.toast.take() {
+            toast.close();
+        }
+        if let Some(find) = self.find_bar.take() {
+            find.close();
+        }
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
@@ -2565,6 +3105,11 @@ const ACCEL_GLANCE: u16 = 2021;
 const ACCEL_GLANCE_EXPAND: u16 = 2022;
 const ACCEL_NEW_FOLDER: u16 = 2023;
 const ACCEL_ASK_GORK: u16 = 2024;
+const ACCEL_FIND: u16 = 2025;
+const ACCEL_ZOOM_IN: u16 = 2026;
+const ACCEL_ZOOM_OUT: u16 = 2027;
+const ACCEL_ZOOM_RESET: u16 = 2028;
+const ACCEL_COPY_URL: u16 = 2029;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -2587,11 +3132,6 @@ unsafe fn create_accelerators() -> HACCEL {
             fVirt: FVIRTKEY | FCONTROL,
             key: VK_W.0,
             cmd: ACCEL_CLOSE_TAB,
-        },
-        ACCEL {
-            fVirt: FVIRTKEY | FCONTROL,
-            key: VK_B.0,
-            cmd: ACCEL_SIDEBAR,
         },
         ACCEL {
             fVirt: FVIRTKEY | FCONTROL | FSHIFT,
@@ -2693,6 +3233,46 @@ unsafe fn create_accelerators() -> HACCEL {
             key: VK_TAB.0,
             cmd: ACCEL_PREV_TAB,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_F.0,
+            cmd: ACCEL_FIND,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0xBB,
+            cmd: ACCEL_ZOOM_IN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x6B,
+            cmd: ACCEL_ZOOM_IN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0xBD,
+            cmd: ACCEL_ZOOM_OUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x6D,
+            cmd: ACCEL_ZOOM_OUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x30,
+            cmd: ACCEL_ZOOM_RESET,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x60,
+            cmd: ACCEL_ZOOM_RESET,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_C.0,
+            cmd: ACCEL_COPY_URL,
+        },
     ];
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -2714,9 +3294,7 @@ impl App {
                 }
             }
             ACCEL_SIDEBAR | ACCEL_COMPACT => {
-                self.session.toggle_sidebar();
-                self.hide_overlay();
-                self.layout_children();
+                self.toggle_compact_mode();
             }
             ACCEL_LAYOUT => {
                 self.session.toggle_tab_layout();
@@ -2759,6 +3337,11 @@ impl App {
                 self.session.cycle(-1);
                 self.activate_current_tab();
             }
+            ACCEL_FIND => self.open_find_bar(),
+            ACCEL_ZOOM_IN => self.nudge_zoom(gork_core_types::ZOOM_STEP),
+            ACCEL_ZOOM_OUT => self.nudge_zoom(-gork_core_types::ZOOM_STEP),
+            ACCEL_ZOOM_RESET => self.apply_zoom(1.0),
+            ACCEL_COPY_URL => self.copy_current_url(),
             _ => return false,
         }
         true
@@ -2989,6 +3572,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if wparam.0 == IDLE_TIMER {
                 app.tick_idle();
             }
+            if wparam.0 == COMPACT_TIMER {
+                app.tick_compact();
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -3031,6 +3617,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_MOVE => {
+            app.sync_compact_overlay();
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (dpi, metrics, _) = app.metrics();
+            let hit = crate::sidebar::hit_test_sidebar_px(
+                &app.session,
+                x,
+                y,
+                dpi,
+                metrics,
+                app.tab_scroll,
+            );
+            let tab = match hit {
+                Some(
+                    crate::sidebar::SidebarClick::Tab(id)
+                    | crate::sidebar::SidebarClick::TabClose(id),
+                ) => Some(id),
+                _ => None,
+            };
+            if x <= scale(
+                app.session
+                    .chrome
+                    .sidebar_width()
+                    .max(app.session.chrome.sidebar_width_dip),
+                dpi,
+            ) || app.session.compact.enabled
+            {
+                app.show_context_menu(tab);
+            }
+            LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -3103,11 +3724,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let ratio = split_ratio_from_pointer(content, px_to_dip(x, dpi));
                 app.session.set_split_ratio(ratio);
                 app.layout_children();
-            } else if app.session.chrome.sidebar == SidebarMode::Hidden
-                && app.session.chrome.tab_layout == TabLayout::Vertical
-                && x <= scale(COMPACT_HOVER_EDGE_DIP, dpi)
-            {
-                app.show_overlay();
+            } else if app.session.compact.enabled {
+                app.tick_compact();
             }
             LRESULT(0)
         }
@@ -3147,6 +3765,57 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+        }
+        crate::find_bar::WM_FIND_NEXT => {
+            app.run_find(true);
+            LRESULT(0)
+        }
+        crate::find_bar::WM_FIND_PREV => {
+            app.run_find(false);
+            LRESULT(0)
+        }
+        crate::find_bar::WM_FIND_QUERY => {
+            app.find_active = 0;
+            app.run_find(true);
+            LRESULT(0)
+        }
+        crate::find_bar::WM_FIND_CLOSE => {
+            app.close_find_bar();
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_PAINT => {
+            app.sync_compact_overlay();
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_INPUT => {
+            app.handle_compact_input(wparam.0 as u32, lparam);
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_WHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let (_, metrics) = app.compact_overlay_metrics();
+            let session = app.compact_hit_session();
+            app.tab_scroll = clamp_tab_scroll(app.tab_scroll - delta / 4, &session, metrics);
+            app.sync_compact_overlay();
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_NCHITTEST => app.handle_compact_nchittest(lparam),
+        crate::compact_overlay::WM_COMPACT_CAPTION => {
+            app.handle_compact_caption(wparam.0 as u32);
+            LRESULT(0)
+        }
+        crate::toast::WM_TOAST_GONE => {
+            if app
+                .toast
+                .as_ref()
+                .is_some_and(|toast| toast.hwnd.0 as usize == wparam.0)
+            {
+                if let Some(toast) = app.toast.as_mut() {
+                    toast.forget();
+                }
+                app.toast = None;
+            }
+            LRESULT(0)
         }
         WM_OMNIBAR_NAVIGATE => {
             if lparam.0 != 0 {
@@ -3337,6 +4006,13 @@ fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 

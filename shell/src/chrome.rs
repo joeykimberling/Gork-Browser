@@ -87,6 +87,56 @@ impl ChromePainter {
         self.hwnd_target = None;
     }
 
+    /// Paint the Zen sidebar onto the Compact Mode floating overlay HWND.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_floating_sidebar(
+        &mut self,
+        hwnd: HWND,
+        session: &BrowserSession,
+        theme: &Theme,
+        omnibar_text: &str,
+        omnibar_focused: bool,
+        hover: HoverTarget,
+        tab_scroll: i32,
+    ) -> windows::core::Result<()> {
+        if self.shutdown {
+            return Ok(());
+        }
+        unsafe {
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            let target = self.ensure_target(hwnd, client)?;
+            target.BeginDraw();
+            target.Clear(Some(&rgb_u8(0, 0, 0, 0.0)));
+            let dpi = GetDpiForWindow(hwnd);
+            let metrics = WindowMetrics {
+                width_dip: unscale(client.right, dpi).max(session.chrome.sidebar_width_dip),
+                height_dip: unscale(client.bottom, dpi),
+            };
+            let mut chrome = session.chrome;
+            chrome.sidebar = session.compact.previous_sidebar;
+            if chrome.sidebar == gork_core_types::layout::SidebarMode::Hidden {
+                chrome.sidebar = gork_core_types::layout::SidebarMode::Expanded;
+            }
+            chrome.compact_overlay = true;
+            self.paint_sidebar(
+                &target,
+                session,
+                chrome,
+                theme,
+                metrics,
+                dpi,
+                omnibar_text,
+                omnibar_focused,
+                hover,
+                tab_scroll,
+            )?;
+            self.paint_caption(&target, chrome, theme, metrics, dpi, hover)?;
+            target.EndDraw(None, None)?;
+            Ok(())
+        }
+    }
+
     /// Drop the HWND render target and refuse to recreate it. Call while the
     /// HWND is still valid (`WM_CLOSE` / `WM_DESTROY` / `WM_NCDESTROY`).
     pub fn begin_shutdown(&mut self) {

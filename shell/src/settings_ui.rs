@@ -107,9 +107,10 @@ pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool)
         AppearanceMode::Light => "light",
     };
     format!(
-        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},status:{status}}};",
+        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},status:{status}}};",
         dark = if dark { "true" } else { "false" },
         adblock = if settings.adblock_enabled { "true" } else { "false" },
+        compact = if settings.compact_mode { "true" } else { "false" },
         clarity = settings.glass_clarity,
         theme = js_string(theme),
         webhook = js_string(&settings.feedback_webhook_url),
@@ -140,6 +141,7 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
             }
             "save" => {
                 state.settings.adblock_enabled = query_get(pairs, "adblock") != "0";
+                state.settings.compact_mode = query_get(pairs, "compact") == "1";
                 state.settings.glass_clarity = query_get(pairs, "clarity").parse().unwrap_or(70);
                 state.settings.appearance = match query_get(pairs, "theme") {
                     "dark" => AppearanceMode::Dark,

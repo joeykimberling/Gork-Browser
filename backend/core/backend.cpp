@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "tab_sleep.h"
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -425,6 +426,81 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
     if (backend->idle_since_activity_ms >= kIdleTrimIntervalMs
         && backend->ms_since_trim >= kIdleTrimIntervalMs)
         fire_trim_memory(backend);
+}
+
+void gork_backend_present_view(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEnginePresentView"));
+    if (fn)
+        fn(backend->engine, backend->resolve(view));
+}
+
+int gork_backend_set_page_zoom(GorkBackend* backend, GorkHwnd view, double zoom)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    if (!std::isfinite(zoom))
+        zoom = 1.0;
+    if (zoom < 0.5)
+        zoom = 0.5;
+    if (zoom > 3.0)
+        zoom = 3.0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, double);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetPageZoom"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, backend->resolve(view), zoom);
+}
+
+double gork_backend_get_page_zoom(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 1.0;
+    using Fn = double (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineGetPageZoom"));
+    if (!fn)
+        return 1.0;
+    return fn(backend->engine, backend->resolve(view));
+}
+
+int gork_backend_find_in_page(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* query_utf8,
+    int forward,
+    int match_case)
+{
+    if (!backend || !backend->engine || !query_utf8)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, const char*, int, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineFindInPage"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, backend->resolve(view), query_utf8, forward, match_case);
+}
+
+unsigned gork_backend_find_match_count(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = unsigned (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineFindMatchCount"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, backend->resolve(view));
+}
+
+void gork_backend_hide_find_ui(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineHideFindUi"));
+    if (fn)
+        fn(backend->engine, backend->resolve(view));
 }
 
 }  // extern "C"

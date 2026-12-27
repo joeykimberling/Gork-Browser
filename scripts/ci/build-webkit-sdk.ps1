@@ -342,7 +342,14 @@ if ($useOverlay) {
     $shareRes = Join-GorkRequiredPath -Base $installed -Child 'share\webkit\WebKit.resources' -Name 'vcpkg installed tree'
     if (Test-GorkFsPath $shareRes) {
         $dstRes = Join-GorkRequiredPath -Base $OutDir -Child 'bin\WebKit.resources' -Name 'OutDir'
-        Copy-Item -Recurse -Force $shareRes $dstRes
+        # Copy-Item nests the source folder when the destination already exists
+        # (bin/ from the loop above may already contain WebKit.resources).
+        # Always copy contents into bin\WebKit.resources so future SDK zips stay flat.
+        New-Item -ItemType Directory -Force -Path $dstRes | Out-Null
+        $shareChildren = @(Get-ChildItem -LiteralPath $shareRes -Force -ErrorAction SilentlyContinue)
+        if ($shareChildren.Count -gt 0) {
+            Copy-Item -Recurse -Force -Path (Join-Path $shareRes '*') -Destination $dstRes
+        }
     }
 }
 else {
@@ -464,7 +471,15 @@ else {
 
     Copy-Item -Force (Join-Path $binDir '*') (Join-GorkRequiredPath -Base $OutDir -Child 'bin' -Name 'OutDir') -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $binDir -Directory | ForEach-Object {
-        Copy-Item -Recurse -Force $_.FullName (Join-GorkRequiredPath -Base $OutDir -Child "bin\$($_.Name)" -Name 'OutDir')
+        $dstDir = Join-GorkRequiredPath -Base $OutDir -Child "bin\$($_.Name)" -Name 'OutDir'
+        # Copy-Item of bin\* already created these directories. Copying the
+        # source folder onto an existing destination nests it
+        # (bin\WebKit.resources\WebKit.resources). Copy contents instead.
+        New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+        $dirChildren = @(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue)
+        if ($dirChildren.Count -gt 0) {
+            Copy-Item -Recurse -Force -Path (Join-Path $_.FullName '*') -Destination $dstDir
+        }
     }
     if ($libDir) {
         Copy-Item -Force (Join-Path $libDir '*.lib') (Join-GorkRequiredPath -Base $OutDir -Child 'lib' -Name 'OutDir') -ErrorAction SilentlyContinue

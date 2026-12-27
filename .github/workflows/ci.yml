@@ -126,6 +126,7 @@ jobs:
           if ('${{ steps.webkit.outputs.mode }}' -eq 'sdk') {
             $sdk = (Resolve-Path 'webkit-sdk').Path
             $cmakeArgs += "-DGORK_WEBKIT_SDK_DIR=$sdk"
+            $cmakeArgs += '-DGORK_USE_STUB_WEBKIT=OFF'
           } else {
             $cmakeArgs += '-DGORK_USE_STUB_WEBKIT=ON'
           }

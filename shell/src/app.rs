@@ -8,6 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gork_adblock::load_rules;
 use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
 use gork_backend_sys::GorkViewCallbacks;
+use gork_core_types::ask_gork::{
+    grok_handoff_status, plan_grok_handoff, AskGorkMode, AskGorkState, GrokAuthState,
+    GrokHandoffPlan, ASK_GORK_CALLBACK_TAB_ID, GROK_SIGN_IN_URL,
+};
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
     SidebarMode, TabLayout, WindowMetrics, COMPACT_HOVER_EDGE_DIP, DEFAULT_WINDOW_HEIGHT_DIP,
@@ -30,8 +34,8 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D,
-    VK_E, VK_ESCAPE, VK_F, VK_G, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_A, VK_B, VK_C, VK_CONTROL,
+    VK_D, VK_E, VK_ESCAPE, VK_F, VK_G, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S,
     VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -47,6 +51,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
+use crate::ask_gork::{
+    load_auth, save_auth, AskGorkDropdown, WM_ASK_GORK_CLOSED, WM_ASK_GORK_CONFIRM_SIGN_IN,
+    WM_ASK_GORK_MODE_GENERAL, WM_ASK_GORK_MODE_THIS_PAGE, WM_ASK_GORK_SIGN_IN, WM_ASK_GORK_SUBMIT,
+    WM_ASK_GORK_SUMMARIZE,
+};
+use crate::backend_ffi::extract_page_context;
 use crate::chrome::ChromePainter;
 use crate::crash_handler;
 use crate::crash_ui::{
@@ -99,6 +109,11 @@ struct App {
     glance_ctx: *mut ViewCallbackCtx,
     glance_chrome: Option<GlanceChrome>,
     split_dragging: bool,
+    ask_gork: AskGorkState,
+    ask_gork_ui: Option<AskGorkDropdown>,
+    grok_view: Option<ViewHandleWrap>,
+    grok_ctx: *mut ViewCallbackCtx,
+    grok_session_open: bool,
 }
 
 struct ViewCallbackCtx {
@@ -171,6 +186,10 @@ pub fn run() -> windows::core::Result<()> {
                 || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
             if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
                 if let Some(app) = app_mut(hwnd) {
+                    if app.ask_gork.open && ask_gork_escape_scope(hwnd, &msg, app) {
+                        app.dismiss_ask_gork();
+                        continue;
+                    }
                     if app.session.glance.is_some() && glance_escape_scope(hwnd, &msg, app) {
                         app.dismiss_glance();
                         continue;
@@ -215,6 +234,7 @@ impl App {
                 tab.title = url.clone();
             }
         }
+        let grok_auth = load_auth(&user_data_dir);
         Ok(Self {
             hwnd,
             args,
@@ -240,6 +260,15 @@ impl App {
             glance_ctx: ptr::null_mut(),
             glance_chrome: None,
             split_dragging: false,
+            ask_gork: {
+                let mut state = AskGorkState::default();
+                state.set_auth(grok_auth);
+                state
+            },
+            ask_gork_ui: None,
+            grok_view: None,
+            grok_ctx: ptr::null_mut(),
+            grok_session_open: false,
         })
     }
 
@@ -327,6 +356,7 @@ impl App {
             create_button(self.hwnd, control_id::FEEDBACK_BUTTON, "🐞")?;
             create_button(self.hwnd, control_id::SETTINGS_BUTTON, "⚙")?;
             create_button(self.hwnd, control_id::PIN_ESSENTIAL, "📌")?;
+            create_button(self.hwnd, control_id::ASK_GORK_BUTTON, "✦")?;
             let grid = self.session.chrome.essentials_grid_rect();
             let _ = CreateWindowExW(
                 WS_EX_TRANSPARENT,
@@ -531,6 +561,15 @@ impl App {
             );
             place_button(
                 self.hwnd,
+                control_id::ASK_GORK_BUTTON,
+                scale(136, dpi),
+                footer_y,
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
                 control_id::PIN_ESSENTIAL,
                 scale(104, dpi),
                 footer_y,
@@ -600,6 +639,7 @@ impl App {
         if let Some(chrome) = &self.glance_chrome {
             crate::glance::raise(chrome.header);
         }
+        self.layout_grok_view();
     }
 
     fn sync_omnibar(&self) {
@@ -676,6 +716,9 @@ impl App {
         if let Some(view) = self.glance_view {
             Self::hide_view_hwnd(view);
         }
+        if let Some(view) = self.grok_view {
+            Self::hide_view_hwnd(view);
+        }
     }
 
     fn blur_active_view(&mut self) {
@@ -745,6 +788,7 @@ impl App {
 
     fn destroy_all_views(&mut self) {
         self.destroy_glance_view();
+        self.destroy_grok_view();
         if let Some(backend) = &self.backend {
             for view in self.views.values() {
                 backend.destroy_view(view.0);
@@ -1126,6 +1170,208 @@ impl App {
         self.painter.discard();
     }
 
+    fn open_ask_gork(&mut self) {
+        if self.ask_gork.open {
+            self.refresh_ask_gork_ui();
+            return;
+        }
+        self.ask_gork.open_dropdown();
+        if self.ask_gork.should_extract_page_context() {
+            self.extract_this_page_context();
+        }
+        self.ask_gork_ui = AskGorkDropdown::open(self.hwnd, &self.ask_gork, self.grok_session_open);
+        self.refresh_ask_gork_ui();
+    }
+
+    fn dismiss_ask_gork(&mut self) {
+        if !self.ask_gork.open && self.ask_gork_ui.is_none() {
+            return;
+        }
+        self.destroy_grok_view();
+        if let Some(ui) = self.ask_gork_ui.take() {
+            ui.close();
+        }
+        self.ask_gork.dismiss();
+        self.grok_session_open = false;
+    }
+
+    fn set_ask_gork_mode(&mut self, mode: AskGorkMode) {
+        self.sync_ask_gork_question();
+        self.ask_gork.set_mode(mode);
+        if self.ask_gork.should_extract_page_context() {
+            self.extract_this_page_context();
+        }
+        self.refresh_ask_gork_ui();
+    }
+
+    fn sync_ask_gork_question(&mut self) {
+        if let Some(ui) = &self.ask_gork_ui {
+            self.ask_gork.set_question(ui.question());
+        }
+    }
+
+    fn extract_this_page_context(&mut self) {
+        if self.ask_gork.mode != AskGorkMode::ThisPage {
+            return;
+        }
+        let (title, url) = self
+            .session
+            .active_tab()
+            .map(|tab| (tab.title.clone(), tab.url.clone()))
+            .unwrap_or_else(|| ("New Tab".into(), "about:blank".into()));
+        let excerpt = match (&self.backend, self.active_view()) {
+            (Some(backend), Some(view)) => extract_page_context(backend, view.0),
+            _ => String::new(),
+        };
+        self.ask_gork.attach_page_context(&title, &url, &excerpt);
+    }
+
+    fn submit_ask_gork(&mut self, summarize: bool) {
+        self.sync_ask_gork_question();
+        if self.ask_gork.mode == AskGorkMode::ThisPage {
+            self.extract_this_page_context();
+        }
+        let result = if summarize {
+            self.ask_gork.try_summarize_page()
+        } else {
+            self.ask_gork.try_submit_question()
+        };
+        match result {
+            Ok(prompt) => {
+                self.dispatch_ask_gork_prompt(&prompt);
+            }
+            Err(err) => {
+                self.ask_gork.status = err.message().to_string();
+            }
+        }
+        self.refresh_ask_gork_ui();
+    }
+
+    fn dispatch_ask_gork_prompt(&mut self, prompt: &str) {
+        if !self.ask_gork.auth.is_signed_in() {
+            return;
+        }
+        let _ = crate::http::copy_to_clipboard(self.hwnd, prompt);
+        let plan = plan_grok_handoff(&self.session, prompt);
+        match plan {
+            GrokHandoffPlan::Reuse { tab_id } => {
+                if self.session.active != Some(tab_id) {
+                    self.blur_active_view();
+                    self.session.activate(tab_id);
+                    self.activate_current_tab();
+                }
+            }
+            GrokHandoffPlan::Open { ref url } => {
+                self.blur_active_view();
+                self.session.open_tab(url);
+                self.activate_current_tab();
+            }
+        }
+        self.ask_gork.last_prompt = Some(prompt.to_string());
+        self.ask_gork.status = grok_handoff_status(&plan).to_string();
+    }
+
+    fn open_grok_sign_in(&mut self) {
+        self.ensure_grok_session_view(GROK_SIGN_IN_URL);
+        self.grok_session_open = true;
+        self.ask_gork.status =
+            "Sign in at grok.com, then click I've signed in. Passwords are never stored.".into();
+        self.refresh_ask_gork_ui();
+        self.layout_grok_view();
+    }
+
+    fn confirm_grok_sign_in(&mut self) {
+        self.ask_gork.mark_signed_in();
+        save_auth(&self.user_data_dir, GrokAuthState::SignedIn);
+        self.refresh_ask_gork_ui();
+    }
+
+    fn refresh_ask_gork_ui(&mut self) {
+        if let Some(ui) = &self.ask_gork_ui {
+            ui.refresh(&self.ask_gork, self.grok_session_open);
+        }
+        self.layout_grok_view();
+    }
+
+    fn ensure_grok_session_view(&mut self, url: &str) {
+        if self.grok_view.is_some() {
+            if let (Some(backend), Some(view)) = (&self.backend, self.grok_view) {
+                let _ = backend.load_url(view.0, url);
+            }
+            return;
+        }
+        if self.backend.is_none() {
+            return;
+        }
+        let parent = self
+            .ask_gork_ui
+            .as_ref()
+            .map(|ui| ui.hwnd())
+            .unwrap_or(self.hwnd);
+        let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
+            hwnd: self.hwnd,
+            tab_id: AtomicU64::new(ASK_GORK_CALLBACK_TAB_ID),
+        }));
+        self.grok_ctx = ctx;
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: None,
+            on_url_changed: None,
+            on_loading_changed: Some(on_loading_changed),
+            user: ctx as *mut _,
+        };
+        let created = {
+            let backend = self.backend.as_ref().expect("backend");
+            unsafe { backend.create_view(parent.0 as *mut _, url, Some(&callbacks)) }
+        };
+        match created {
+            Ok(view) => {
+                self.grok_view = Some(ViewHandleWrap(view));
+            }
+            Err(_) => self.drop_grok_ctx(),
+        }
+    }
+
+    fn layout_grok_view(&mut self) {
+        let Some(view) = self.grok_view else {
+            return;
+        };
+        let Some(ui) = &self.ask_gork_ui else {
+            return;
+        };
+        let Some((x, y, w, h)) = ui.session_rect_px() else {
+            return;
+        };
+        if let Some(backend) = &self.backend {
+            backend.resize_view(
+                view.0,
+                gork_backend_sys::GorkViewRect {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                },
+            );
+            Self::show_view_hwnd(view);
+        }
+    }
+
+    fn drop_grok_ctx(&mut self) {
+        if !self.grok_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.grok_ctx));
+            }
+            self.grok_ctx = ptr::null_mut();
+        }
+    }
+
+    fn destroy_grok_view(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.grok_view.take()) {
+            backend.destroy_view(view.0);
+        }
+        self.drop_grok_ctx();
+        self.grok_session_open = false;
+    }
+
     fn expand_glance_to_tab(&mut self) {
         let Some(glance) = self.session.glance.clone() else {
             return;
@@ -1197,6 +1443,7 @@ impl App {
             }
             control_id::FEEDBACK_BUTTON => self.open_feedback(),
             control_id::SETTINGS_BUTTON => self.open_settings(),
+            control_id::ASK_GORK_BUTTON => self.open_ask_gork(),
             _ => {}
         }
     }
@@ -1223,6 +1470,10 @@ impl App {
             }
         }
         if vk == VK_ESCAPE {
+            if self.ask_gork.open {
+                self.dismiss_ask_gork();
+                return true;
+            }
             if self.session.glance.is_some() {
                 self.dismiss_glance();
                 return true;
@@ -1320,6 +1571,10 @@ impl App {
                 self.open_feedback();
                 true
             }
+            VK_A if shift => {
+                self.open_ask_gork();
+                true
+            }
             VK_G if shift => {
                 self.open_glance_preview();
                 true
@@ -1329,7 +1584,10 @@ impl App {
                 true
             }
             VK_ESCAPE => {
-                if self.session.glance.is_some() {
+                if self.ask_gork.open {
+                    self.dismiss_ask_gork();
+                    true
+                } else if self.session.glance.is_some() {
                     self.dismiss_glance();
                     true
                 } else {
@@ -1380,6 +1638,7 @@ impl App {
                 self.session.cycle_workspace(1);
                 self.activate_current_tab();
             }
+            Some(SidebarClick::AskGork) => self.open_ask_gork(),
             None => {}
         }
     }
@@ -1403,6 +1662,7 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
+        self.dismiss_ask_gork();
         self.destroy_glance_view();
         self.destroy_all_views();
         self.backend.take();
@@ -1438,6 +1698,7 @@ const ACCEL_SPLIT_RIGHT: u16 = 2020;
 const ACCEL_GLANCE: u16 = 2021;
 const ACCEL_GLANCE_EXPAND: u16 = 2022;
 const ACCEL_NEW_FOLDER: u16 = 2023;
+const ACCEL_ASK_GORK: u16 = 2024;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -1547,6 +1808,11 @@ unsafe fn create_accelerators() -> HACCEL {
             cmd: ACCEL_GLANCE_EXPAND,
         },
         ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_A.0,
+            cmd: ACCEL_ASK_GORK,
+        },
+        ACCEL {
             fVirt: FVIRTKEY | FCONTROL,
             key: VK_TAB.0,
             cmd: ACCEL_NEXT_TAB,
@@ -1614,6 +1880,7 @@ impl App {
             ACCEL_NEW_FOLDER => self.create_folder_from_active(),
             ACCEL_GLANCE => self.open_glance_preview(),
             ACCEL_GLANCE_EXPAND => self.expand_glance_to_tab(),
+            ACCEL_ASK_GORK => self.open_ask_gork(),
             ACCEL_NEXT_TAB => {
                 self.blur_active_view();
                 self.session.cycle(1);
@@ -1890,7 +2157,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LOADING_CHANGED => {
             let loading = wparam.0 != 0;
             let tab_id = TabId(lparam.0 as u64);
-            if tab_id.0 == GLANCE_CALLBACK_TAB_ID {
+            if tab_id.0 == GLANCE_CALLBACK_TAB_ID || tab_id.0 == ASK_GORK_CALLBACK_TAB_ID {
                 LRESULT(0)
             } else {
                 if app.session.set_tab_loading(tab_id, loading)
@@ -1907,6 +2174,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GLANCE_CLOSE => {
             app.dismiss_glance();
+            LRESULT(0)
+        }
+        WM_ASK_GORK_CLOSED => {
+            app.dismiss_ask_gork();
+            LRESULT(0)
+        }
+        WM_ASK_GORK_SUBMIT => {
+            app.submit_ask_gork(false);
+            LRESULT(0)
+        }
+        WM_ASK_GORK_SUMMARIZE => {
+            app.submit_ask_gork(true);
+            LRESULT(0)
+        }
+        WM_ASK_GORK_SIGN_IN => {
+            app.open_grok_sign_in();
+            LRESULT(0)
+        }
+        WM_ASK_GORK_CONFIRM_SIGN_IN => {
+            app.confirm_grok_sign_in();
+            LRESULT(0)
+        }
+        WM_ASK_GORK_MODE_THIS_PAGE => {
+            app.set_ask_gork_mode(AskGorkMode::ThisPage);
+            LRESULT(0)
+        }
+        WM_ASK_GORK_MODE_GENERAL => {
+            app.set_ask_gork_mode(AskGorkMode::General);
             LRESULT(0)
         }
         WM_ADBLOCK_UPDATED | WM_SETTINGS_SAVED => {
@@ -1971,6 +2266,45 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+unsafe fn ask_gork_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {
+    let in_tree = |root: HWND, hwnd: HWND| {
+        !root.0.is_null() && (hwnd == root || IsChild(root, hwnd).as_bool())
+    };
+    if in_tree(main, msg.hwnd) {
+        return true;
+    }
+    if let Some(ui) = &app.ask_gork_ui {
+        if in_tree(ui.hwnd(), msg.hwnd) {
+            return true;
+        }
+    }
+    if let Some(view) = app.grok_view {
+        let grok_hwnd = HWND(view.0.as_raw());
+        if in_tree(grok_hwnd, msg.hwnd) {
+            return true;
+        }
+    }
+    let focus = GetFocus();
+    if focus.0.is_null() {
+        return false;
+    }
+    if in_tree(main, focus) {
+        return true;
+    }
+    if let Some(ui) = &app.ask_gork_ui {
+        if in_tree(ui.hwnd(), focus) {
+            return true;
+        }
+    }
+    if let Some(view) = app.grok_view {
+        let grok_hwnd = HWND(view.0.as_raw());
+        if in_tree(grok_hwnd, focus) {
+            return true;
+        }
+    }
+    false
 }
 
 unsafe fn glance_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {

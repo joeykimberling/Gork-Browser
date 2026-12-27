@@ -15,6 +15,9 @@ pub enum AutomationId {
     FloatingOmnibarModal,
     EssentialsGrid,
     GlassClaritySlider,
+    AskGorkDropdown,
+    AskGorkInput,
+    AskGorkSignInButton,
 }
 
 impl AutomationId {
@@ -32,6 +35,9 @@ impl AutomationId {
         Self::FloatingOmnibarModal,
         Self::EssentialsGrid,
         Self::GlassClaritySlider,
+        Self::AskGorkDropdown,
+        Self::AskGorkInput,
+        Self::AskGorkSignInButton,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -49,6 +55,9 @@ impl AutomationId {
             Self::FloatingOmnibarModal => "FloatingOmnibarModal",
             Self::EssentialsGrid => "EssentialsGrid",
             Self::GlassClaritySlider => "GlassClaritySlider",
+            Self::AskGorkDropdown => "AskGorkDropdown",
+            Self::AskGorkInput => "AskGorkInput",
+            Self::AskGorkSignInButton => "AskGorkSignInButton",
         }
     }
 }
@@ -86,4 +95,13 @@ pub mod control_id {
     pub const ADBLOCK_REFRESH: i32 = 1029;
     pub const ADBLOCK_LIST_URL: i32 = 1030;
     pub const ADBLOCK_STATUS: i32 = 1031;
+    pub const ASK_GORK_BUTTON: i32 = 1032;
+    pub const ASK_GORK_DROPDOWN: i32 = 1033;
+    pub const ASK_GORK_INPUT: i32 = 1034;
+    pub const ASK_GORK_SIGN_IN: i32 = 1035;
+    pub const ASK_GORK_SUBMIT: i32 = 1036;
+    pub const ASK_GORK_SUMMARIZE: i32 = 1037;
+    pub const ASK_GORK_MODE_THIS_PAGE: i32 = 1038;
+    pub const ASK_GORK_MODE_GENERAL: i32 = 1039;
+    pub const ASK_GORK_CONFIRM_SIGN_IN: i32 = 1040;
 }

@@ -29,6 +29,7 @@ typedef struct GorkEngineVTable {
     void (*set_adblock_domains)(GorkEngine* engine, const char* newline_separated);
     int (*url_is_blocked)(GorkEngine* engine, const char* url);
     int (*last_reload_bypass_cache)(GorkEngine* engine, GorkHwnd view);
+    int (*extract_page_context)(GorkEngine* engine, GorkHwnd view, uint32_t max_chars, char* out_buf, uint32_t out_buf_len);
 } GorkEngineVTable;
 
 #if defined(_WIN32) && defined(GORK_ENGINE_EXPORTS)

@@ -36,9 +36,6 @@ if (-not ('GorkUiShotNative' -as [type])) {
     [void][System.Drawing.Graphics]
     [void][System.Drawing.Rectangle]
     [void][System.Drawing.Imaging.BitmapData]
-    [void][System.Threading.Thread]
-    [void][System.Threading.ManualResetEvent]
-    [void][System.Windows.Forms.Form]
     $refAsms = @(
         [AppDomain]::CurrentDomain.GetAssemblies() |
             ForEach-Object {
@@ -46,50 +43,12 @@ if (-not ('GorkUiShotNative' -as [type])) {
             } |
             Where-Object { $_ }
     ) | Select-Object -Unique
-    foreach ($asm in @(
-            [object].Assembly,
-            [System.Threading.Thread].Assembly,
-            [System.Threading.ManualResetEvent].Assembly,
-            [System.Windows.Forms.Form].Assembly,
-            [System.Drawing.Bitmap].Assembly
-        )) {
-        try {
-            if ($asm.Location) { $refAsms = @($refAsms + $asm.Location) }
-        }
-        catch { }
-    }
-    $runtimeDir = $null
-    try { $runtimeDir = [System.IO.Path]::GetDirectoryName([object].Assembly.Location) } catch { }
-    if (-not $runtimeDir) {
-        try { $runtimeDir = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory() } catch { }
-    }
-    if ($runtimeDir) {
-        foreach ($name in @(
-                'System.Private.CoreLib.dll',
-                'System.Runtime.dll',
-                'System.Threading.dll',
-                'System.Threading.Thread.dll',
-                'System.Collections.dll',
-                'System.Windows.Forms.dll',
-                'System.Windows.Forms.Primitives.dll',
-                'System.Drawing.dll',
-                'System.Drawing.Common.dll',
-                'System.Drawing.Primitives.dll',
-                'System.Private.Windows.Core.dll'
-            )) {
-            $candidate = Join-Path $runtimeDir $name
-            if (Test-Path -LiteralPath $candidate) { $refAsms = @($refAsms + $candidate) }
-        }
-    }
-    $refAsms = @($refAsms | Select-Object -Unique)
     Add-Type -ReferencedAssemblies $refAsms -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
-using System.Windows.Forms;
 
 public static class GorkUiShotNative {
     public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
@@ -175,87 +134,6 @@ public static class GorkUiShotNative {
     public static bool SendWindowToBottom(IntPtr hwnd) {
         if (hwnd == IntPtr.Zero) return false;
         return SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    }
-}
-
-public sealed class GorkUiShotBackdrop {
-    private Image _image;
-    private readonly ManualResetEvent _ready = new ManualResetEvent(false);
-    private Exception _startError;
-    public Form Form { get; private set; }
-    public Thread StaThread { get; private set; }
-    public IntPtr Handle { get; private set; }
-    public bool Visible { get; private set; }
-
-    public void Start(string wallpaperPath, int x, int y, int width, int height) {
-        if (string.IsNullOrEmpty(wallpaperPath)) throw new ArgumentNullException("wallpaperPath");
-        StaThread = new Thread(() => {
-            try {
-                using (Image loaded = Image.FromFile(wallpaperPath)) {
-                    _image = new Bitmap(loaded);
-                }
-                Form = new Form();
-                Form.FormBorderStyle = FormBorderStyle.None;
-                Form.StartPosition = FormStartPosition.Manual;
-                Form.Bounds = new Rectangle(x, y, Math.Max(1, width), Math.Max(1, height));
-                Form.TopMost = false;
-                Form.ShowInTaskbar = false;
-                Form.ControlBox = false;
-                Form.MaximizeBox = false;
-                Form.MinimizeBox = false;
-                Form.ShowIcon = false;
-                Form.Text = "Gork CI Wallpaper Backdrop";
-                Form.BackgroundImage = _image;
-                Form.BackgroundImageLayout = ImageLayout.Stretch;
-                Form.Shown += (s, e) => {
-                    Handle = Form.Handle;
-                    Visible = Form.Visible && Form.IsHandleCreated;
-                    _ready.Set();
-                };
-                Application.Run(Form);
-            }
-            catch (Exception ex) {
-                _startError = ex;
-                _ready.Set();
-            }
-        });
-        StaThread.IsBackground = true;
-        StaThread.SetApartmentState(ApartmentState.STA);
-        StaThread.Start();
-        if (!_ready.WaitOne(10000)) {
-            throw new TimeoutException("Wallpaper backdrop form did not become visible");
-        }
-        if (_startError != null) throw _startError;
-        if (Handle == IntPtr.Zero || !Visible) {
-            throw new InvalidOperationException("Wallpaper backdrop handle was not created");
-        }
-        GorkUiShotNative.SendWindowToBottom(Handle);
-    }
-
-    public void SendToBottom() {
-        GorkUiShotNative.SendWindowToBottom(Handle);
-    }
-
-    public void Close() {
-        try {
-            if (Form != null && Form.IsHandleCreated && !Form.IsDisposed) {
-                Form.BeginInvoke(new Action(() => {
-                    try { Form.Close(); } catch { }
-                }));
-            }
-        }
-        catch { }
-        if (StaThread != null && StaThread.IsAlive) {
-            StaThread.Join(3000);
-        }
-        try {
-            if (_image != null) {
-                _image.Dispose();
-                _image = null;
-            }
-        }
-        catch { }
-        try { _ready.Dispose(); } catch { }
     }
 }
 
@@ -372,7 +250,13 @@ $script:HttpHandle = $null
 $script:HttpStopFlag = $null
 $script:BrowserProc = $null
 $script:MainHwnd = [int64]0
-$script:BackdropHost = $null
+$script:BackdropForm = $null
+$script:BackdropHwnd = [IntPtr]::Zero
+$script:BackdropThread = $null
+$script:BackdropRunspace = $null
+$script:BackdropPowerShell = $null
+$script:BackdropHandle = $null
+$script:BackdropSync = $null
 $script:WallpaperBitmap = $null
 $script:WallpaperPath = $null
 $script:WallpaperSpiOk = $false
@@ -550,50 +434,133 @@ function Start-CiBackdrop {
 
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     Write-CaptureLog ("starting fullscreen wallpaper backdrop {0}x{1} at {2},{3} on STA thread" -f $bounds.Width, $bounds.Height, $bounds.X, $bounds.Y)
-    $hostObj = New-Object GorkUiShotBackdrop
-    $hostObj.Start($script:WallpaperPath, $bounds.X, $bounds.Y, $bounds.Width, $bounds.Height)
-    $script:BackdropHost = $hostObj
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline) {
+
+    $sync = [hashtable]::Synchronized(@{
+            Path   = [string]$script:WallpaperPath
+            X      = [int]$bounds.X
+            Y      = [int]$bounds.Y
+            Width  = [int]$bounds.Width
+            Height = [int]$bounds.Height
+            Form   = $null
+            Image  = $null
+            Handle = [int64]0
+            Ready  = $false
+            Error  = $null
+        })
+    $script:BackdropSync = $sync
+
+    $runspace = [runspacefactory]::CreateRunspace()
+    $runspace.ApartmentState = [System.Threading.ApartmentState]::STA
+    $runspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+    $runspace.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript({
+            param($Sync)
+            try {
+                Add-Type -AssemblyName System.Windows.Forms
+                Add-Type -AssemblyName System.Drawing
+                $loaded = [System.Drawing.Image]::FromFile($Sync.Path)
+                try {
+                    $Sync.Image = New-Object System.Drawing.Bitmap $loaded
+                }
+                finally {
+                    $loaded.Dispose()
+                }
+                $form = New-Object System.Windows.Forms.Form
+                $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+                $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+                $form.TopMost = $false
+                $form.ShowInTaskbar = $false
+                $form.ControlBox = $false
+                $form.MaximizeBox = $false
+                $form.MinimizeBox = $false
+                $form.ShowIcon = $false
+                $form.Text = 'Gork CI Wallpaper Backdrop'
+                $form.BackgroundImage = $Sync.Image
+                $form.BackgroundImageLayout = [System.Windows.Forms.ImageLayout]::Stretch
+                $form.Bounds = New-Object System.Drawing.Rectangle $Sync.X, $Sync.Y, ([Math]::Max(1, $Sync.Width)), ([Math]::Max(1, $Sync.Height))
+                $form.Add_Shown({
+                        $Sync.Form = $form
+                        $Sync.Handle = [int64]$form.Handle
+                        $Sync.Ready = $true
+                    }.GetNewClosure())
+                $Sync.Form = $form
+                [System.Windows.Forms.Application]::Run($form)
+            }
+            catch {
+                $Sync.Error = $_.Exception.Message
+                $Sync.Ready = $true
+            }
+        }).AddArgument($sync)
+
+    $script:BackdropRunspace = $runspace
+    $script:BackdropPowerShell = $ps
+    $script:BackdropHandle = $ps.BeginInvoke()
+
+    $deadline = (Get-Date).AddSeconds(10)
+    while (-not $sync.Ready -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 50
+    }
+    if ($sync.Error) { throw "Wallpaper backdrop failed: $($sync.Error)" }
+    if (-not $sync.Ready -or -not $sync.Handle) {
+        throw "Wallpaper backdrop form did not become visible"
+    }
+
+    $script:BackdropForm = $sync.Form
+    $script:BackdropHwnd = [IntPtr]$sync.Handle
+    $waitHandle = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $waitHandle) {
         try {
-            $form = $script:BackdropHost.Form
-            if ($form -and $form.IsHandleCreated -and $form.Visible) { break }
+            if ($script:BackdropForm -and $script:BackdropForm.IsHandleCreated -and $script:BackdropForm.Visible) { break }
         }
         catch { }
         Start-Sleep -Milliseconds 50
     }
     Send-CiBackdropToBottom
-    Write-CaptureLog ("wallpaper backdrop hwnd={0}" -f [int64]$script:BackdropHost.Handle)
+    Write-CaptureLog ("wallpaper backdrop hwnd={0}" -f [int64]$script:BackdropHwnd)
 }
 
 function Send-CiBackdropToBottom {
-    if (-not $script:BackdropHost) { return }
-    $hwnd = $script:BackdropHost.Handle
-    if ($hwnd -eq [IntPtr]::Zero) { return }
+    if ($script:BackdropHwnd -eq [IntPtr]::Zero) { return }
     try {
         # HWND_BOTTOM = 1; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
-        [void][GorkUiShotNative]::SetWindowPos($hwnd, [IntPtr]1, 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0010))
+        [void][GorkUiShotNative]::SetWindowPos($script:BackdropHwnd, [IntPtr]1, 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0010))
     }
     catch { }
 }
 
 function Stop-CiBackdrop {
     Write-CaptureLog "stopping wallpaper backdrop"
-    if ($script:BackdropHost) {
-        $form = $script:BackdropHost.Form
-        $thread = $script:BackdropHost.StaThread
-        if ($form) {
-            try {
-                [void]$form.BeginInvoke([Action] { $form.Close() })
-            }
-            catch { }
+    $form = $script:BackdropForm
+    if (-not $form -and $script:BackdropSync) { $form = $script:BackdropSync.Form }
+    if ($form) {
+        try {
+            [void]$form.BeginInvoke([Action] { $form.Close() })
         }
-        if ($thread) {
-            try { [void]$thread.Join(3000) } catch { }
-        }
-        try { $script:BackdropHost.Close() } catch { }
-        $script:BackdropHost = $null
+        catch { }
     }
+    if ($script:BackdropHandle) {
+        try { [void]$script:BackdropHandle.AsyncWaitHandle.WaitOne(3000) } catch { }
+    }
+    if ($script:BackdropPowerShell) {
+        try { $script:BackdropPowerShell.Dispose() } catch { }
+        $script:BackdropPowerShell = $null
+    }
+    if ($script:BackdropRunspace) {
+        try { $script:BackdropRunspace.Close() } catch { }
+        try { $script:BackdropRunspace.Dispose() } catch { }
+        $script:BackdropRunspace = $null
+    }
+    if ($script:BackdropSync -and $script:BackdropSync.Image) {
+        try { $script:BackdropSync.Image.Dispose() } catch { }
+        $script:BackdropSync.Image = $null
+    }
+    $script:BackdropForm = $null
+    $script:BackdropHwnd = [IntPtr]::Zero
+    $script:BackdropHandle = $null
+    $script:BackdropSync = $null
+    $script:BackdropThread = $null
     if ($script:WallpaperBitmap) {
         try { $script:WallpaperBitmap.Dispose() } catch { }
         $script:WallpaperBitmap = $null

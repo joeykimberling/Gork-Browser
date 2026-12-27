@@ -1,5 +1,5 @@
 use gork_core_types::layout::{
-    ContentRect, SidebarMode, TabLayout, WindowMetrics, SIDEBAR_EXPANDED_DIP, TITLEBAR_HEIGHT_DIP,
+    ContentRect, SidebarMode, TabLayout, WindowMetrics, GLASS_RIM_DIP, SIDEBAR_EXPANDED_DIP,
 };
 use gork_core_types::{BrowserSession, TabId};
 
@@ -10,6 +10,8 @@ fn default_session_uses_vertical_sidebar_tabs() {
     assert_eq!(session.chrome.sidebar, SidebarMode::Expanded);
     assert_eq!(session.tabs.len(), 1);
     assert_eq!(session.active_tab().unwrap().url, "about:blank");
+    assert_eq!(session.workspace_name(), "Personal");
+    assert_eq!(session.workspace_color(), (0x10, 0xCE, 0x6A));
 }
 
 #[test]
@@ -56,31 +58,89 @@ fn jump_to_last_tab_with_ctrl_9() {
 }
 
 #[test]
+fn vertical_tab_strip_starts_below_essentials_grid() {
+    let session = BrowserSession::default();
+    let empty_y = session.chrome.vertical_tab_strip_y(false);
+    let with_essentials = session.chrome.vertical_tab_strip_y(true);
+    let second_row = session.chrome.essential_tile_rect(3);
+    assert!(with_essentials > second_row.y + second_row.height);
+    assert!(with_essentials > empty_y);
+}
+
+#[test]
 fn vertical_layout_places_webkit_view_beside_sidebar() {
     let session = BrowserSession::default();
     let rect = session.chrome.web_content_rect(WindowMetrics {
-        width_dip: 1080,
+        width_dip: 1120,
         height_dip: 720,
     });
     assert_eq!(
         rect,
         ContentRect {
             x: SIDEBAR_EXPANDED_DIP,
-            y: TITLEBAR_HEIGHT_DIP,
-            width: 1080 - SIDEBAR_EXPANDED_DIP,
-            height: 720 - TITLEBAR_HEIGHT_DIP,
+            y: GLASS_RIM_DIP,
+            width: 1120 - SIDEBAR_EXPANDED_DIP - GLASS_RIM_DIP,
+            height: 720 - GLASS_RIM_DIP - GLASS_RIM_DIP,
         }
     );
 }
 
 #[test]
-fn horizontal_layout_uses_two_row_header_and_no_sidebar() {
+fn compact_hidden_sidebar_does_not_keep_sidebar_inset() {
+    let mut session = BrowserSession::default();
+    session.toggle_sidebar();
+    session.chrome.compact_overlay = true;
+    let rect = session.chrome.web_content_rect(WindowMetrics {
+        width_dip: 1120,
+        height_dip: 720,
+    });
+    assert_eq!(rect.x, GLASS_RIM_DIP);
+    assert_eq!(rect.width, 1120 - GLASS_RIM_DIP - GLASS_RIM_DIP);
+}
+
+#[test]
+fn horizontal_layout_uses_slim_header_and_no_sidebar() {
     let mut session = BrowserSession::default();
     session.toggle_tab_layout();
     let rect = session.chrome.web_content_rect(WindowMetrics {
-        width_dip: 1080,
+        width_dip: 1120,
         height_dip: 720,
     });
-    assert_eq!(rect.x, 0);
-    assert_eq!(rect.y, 36 + 42);
+    assert_eq!(rect.x, GLASS_RIM_DIP);
+    assert_eq!(rect.y, 38 + GLASS_RIM_DIP);
+}
+
+#[test]
+fn essentials_stay_unloaded_until_first_click() {
+    let mut session = BrowserSession::default();
+    session
+        .essentials
+        .push(gork_core_types::Essential::unloaded(
+            "https://kagi.com",
+            "Kagi",
+        ));
+    assert!(!session.essentials[0].loaded);
+    let id = session.activate_essential(0).unwrap();
+    assert!(session.essentials[0].loaded);
+    assert_eq!(session.active, Some(id));
+    assert_eq!(session.active_tab().unwrap().url, "https://kagi.com");
+}
+
+#[test]
+fn workspace_switch_scopes_tabs() {
+    let mut session = BrowserSession::default();
+    session.open_tab("https://personal.example");
+    session.add_workspace("Work");
+    assert_eq!(session.workspace_name(), "Work");
+    assert_eq!(session.tabs.len(), 1);
+    session.open_tab("https://work.example");
+    session.switch_workspace(0);
+    assert_eq!(session.workspace_name(), "Personal");
+    assert!(session
+        .tabs
+        .iter()
+        .any(|t| t.url == "https://personal.example"));
+    session.cycle_workspace(1);
+    assert_eq!(session.workspace_name(), "Work");
+    assert!(session.tabs.iter().any(|t| t.url == "https://work.example"));
 }

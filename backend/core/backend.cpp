@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 struct GorkBackend {
     gork::ProfileStore profiles;
@@ -20,7 +21,16 @@ struct GorkBackend {
     bool qa_mode = false;
     std::string crash_dump_dir;
     std::unordered_map<void*, uint64_t> view_tabs;
+    std::unordered_map<void*, void*> live_views;
     uint64_t next_tab = 1;
+
+    GorkHwnd resolve(GorkHwnd view) const
+    {
+        auto it = live_views.find(view);
+        if (it != live_views.end())
+            return static_cast<GorkHwnd>(it->second);
+        return view;
+    }
 
     explicit GorkBackend(std::string user_data_dir)
         : profiles(std::move(user_data_dir))
@@ -32,6 +42,7 @@ struct GorkBackend {
 namespace {
 
 const char kVersion[] = "0.1.0";
+std::string g_webkit_version = "WebKit PORT=Win";
 
 }  // namespace
 
@@ -49,7 +60,7 @@ const char* gork_backend_version(void)
 
 const char* gork_backend_webkit_version(void)
 {
-    return "PORT=Win";
+    return g_webkit_version.c_str();
 }
 
 GorkBackend* gork_backend_create(const GorkBackendConfig* config)
@@ -69,6 +80,10 @@ GorkBackend* gork_backend_create(const GorkBackendConfig* config)
     backend->engine = backend->loader.vtable()->create(data_dir.c_str());
     if (!backend->engine)
         return nullptr;
+    if (backend->loader.vtable()->webkit_version) {
+        if (const char* version = backend->loader.vtable()->webkit_version())
+            g_webkit_version = version;
+    }
     return backend.release();
 }
 
@@ -95,6 +110,7 @@ GorkHwnd gork_backend_create_view(
     if (view) {
         const uint64_t tab_id = backend->next_tab++;
         backend->view_tabs[view] = tab_id;
+        backend->live_views[view] = view;
         backend->sleep.on_focus(tab_id);
         backend->profiles.record_visit(url ? url : "about:blank", url ? url : "New Tab");
     }
@@ -105,11 +121,13 @@ void gork_backend_destroy_view(GorkBackend* backend, GorkHwnd view)
 {
     if (!backend || !backend->engine)
         return;
+    view = backend->resolve(view);
     auto it = backend->view_tabs.find(view);
     if (it != backend->view_tabs.end()) {
         backend->sleep.on_close(it->second);
         backend->view_tabs.erase(it);
     }
+    backend->live_views.erase(view);
     backend->loader.vtable()->destroy_view(backend->engine, view);
 }
 
@@ -117,7 +135,7 @@ void gork_backend_resize_view(GorkBackend* backend, GorkHwnd view, GorkViewRect 
 {
     if (!backend || !backend->engine)
         return;
-    backend->loader.vtable()->resize_view(backend->engine, view, rect);
+    backend->loader.vtable()->resize_view(backend->engine, backend->resolve(view), rect);
 }
 
 int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
@@ -125,58 +143,115 @@ int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
     if (!backend || !backend->engine)
         return 0;
     backend->profiles.record_visit(url ? url : "", url ? url : "");
-    return backend->loader.vtable()->load_url(backend->engine, view, url);
+    return backend->loader.vtable()->load_url(backend->engine, backend->resolve(view), url);
 }
 
 void gork_backend_go_back(GorkBackend* backend, GorkHwnd view)
 {
     if (backend && backend->engine)
-        backend->loader.vtable()->go_back(backend->engine, view);
+        backend->loader.vtable()->go_back(backend->engine, backend->resolve(view));
 }
 
 void gork_backend_go_forward(GorkBackend* backend, GorkHwnd view)
 {
     if (backend && backend->engine)
-        backend->loader.vtable()->go_forward(backend->engine, view);
+        backend->loader.vtable()->go_forward(backend->engine, backend->resolve(view));
 }
 
 void gork_backend_reload(GorkBackend* backend, GorkHwnd view, int bypass_cache)
 {
     if (backend && backend->engine)
-        backend->loader.vtable()->reload(backend->engine, view, bypass_cache);
+        backend->loader.vtable()->reload(backend->engine, backend->resolve(view), bypass_cache);
 }
 
 void gork_backend_stop(GorkBackend* backend, GorkHwnd view)
 {
     if (backend && backend->engine)
-        backend->loader.vtable()->stop(backend->engine, view);
+        backend->loader.vtable()->stop(backend->engine, backend->resolve(view));
 }
 
 void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view)
 {
     if (!backend || !backend->engine)
         return;
+    view = backend->resolve(view);
     auto it = backend->view_tabs.find(view);
     if (it != backend->view_tabs.end())
         backend->sleep.on_blur(it->second);
     backend->loader.vtable()->sleep_view(backend->engine, view);
 }
 
-void gork_backend_wake_view(GorkBackend* backend, GorkHwnd view)
+GorkHwnd gork_backend_wake_view_hwnd(GorkBackend* backend, GorkHwnd view)
 {
     if (!backend || !backend->engine)
-        return;
-    auto it = backend->view_tabs.find(view);
-    if (it != backend->view_tabs.end())
-        backend->sleep.on_focus(it->second);
-    backend->loader.vtable()->wake_view(backend->engine, view);
+        return view;
+    GorkHwnd live = backend->resolve(view);
+    auto it = backend->view_tabs.find(live);
+    uint64_t tab_id = it != backend->view_tabs.end() ? it->second : 0;
+    if (tab_id)
+        backend->sleep.on_focus(tab_id);
+    GorkHwnd woken = backend->loader.vtable()->wake_view(backend->engine, live);
+    if (!woken)
+        woken = live;
+    if (woken != live) {
+        if (tab_id) {
+            backend->view_tabs.erase(live);
+            backend->view_tabs[woken] = tab_id;
+        }
+        backend->live_views[view] = woken;
+        backend->live_views[live] = woken;
+        backend->live_views[woken] = woken;
+    }
+    return woken;
+}
+
+void gork_backend_wake_view(GorkBackend* backend, GorkHwnd view)
+{
+    (void)gork_backend_wake_view_hwnd(backend, view);
+}
+
+GorkHwnd gork_backend_live_view(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend)
+        return view;
+    return backend->resolve(view);
 }
 
 int gork_backend_view_is_sleeping(GorkBackend* backend, GorkHwnd view)
 {
     if (!backend || !backend->engine)
         return 0;
-    return backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+    return backend->loader.vtable()->view_is_sleeping(backend->engine, backend->resolve(view));
+}
+
+int gork_backend_view_is_loading(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine || !backend->loader.vtable()->view_is_loading)
+        return 0;
+    return backend->loader.vtable()->view_is_loading(backend->engine, backend->resolve(view));
+}
+
+void gork_backend_set_view_focused(GorkBackend* backend, GorkHwnd view, int focused)
+{
+    if (!backend || !backend->engine)
+        return;
+    view = backend->resolve(view);
+    auto it = backend->view_tabs.find(view);
+    if (it == backend->view_tabs.end())
+        return;
+    if (focused) {
+        backend->sleep.on_focus(it->second);
+        if (backend->loader.vtable()->view_is_sleeping(backend->engine, view))
+            (void)gork_backend_wake_view_hwnd(backend, view);
+    } else {
+        backend->sleep.on_blur(it->second);
+    }
+}
+
+void gork_backend_set_idle_threshold_ms(GorkBackend* backend, uint32_t idle_threshold_ms)
+{
+    if (backend)
+        backend->sleep.set_idle_threshold_ms(idle_threshold_ms);
 }
 
 int gork_backend_write_minidump(const char* dump_dir, int qa_mode)
@@ -192,10 +267,15 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
     backend->sleep.tick(elapsed_ms);
     if (!backend->engine)
         return;
+    std::vector<GorkHwnd> to_sleep;
     for (auto& [view, tab_id] : backend->view_tabs) {
-        if (backend->sleep.should_unload(tab_id))
-            backend->loader.vtable()->sleep_view(backend->engine, static_cast<GorkHwnd>(view));
+        if (backend->sleep.should_unload(tab_id)
+            && !backend->loader.vtable()->view_is_sleeping(
+                backend->engine, static_cast<GorkHwnd>(view)))
+            to_sleep.push_back(static_cast<GorkHwnd>(view));
     }
+    for (GorkHwnd view : to_sleep)
+        backend->loader.vtable()->sleep_view(backend->engine, view);
 }
 
 }  // extern "C"

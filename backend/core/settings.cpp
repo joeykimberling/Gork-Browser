@@ -8,7 +8,9 @@ bool BrowserSettings::privacy_defaults_hold() const
         && !auto_update_content_blockers
         && share_crash_reports == ShareCrashReports::Never
         && !kagi_suggestions_enabled
-        && !telemetry_enabled;
+        && !telemetry_enabled
+        && feedback_webhook_url.empty()
+        && feedback_webhook_token.empty();
 }
 
 }  // namespace gork

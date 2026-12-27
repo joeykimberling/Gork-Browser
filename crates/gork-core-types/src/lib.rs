@@ -4,9 +4,11 @@
 //! telemetry SDKs so it can be tested on Linux and Windows.
 
 pub mod cli;
+pub mod crash_meta;
 pub mod feedback;
 pub mod layout;
 pub mod omnibar;
+pub mod session_store;
 pub mod settings;
 pub mod tab_sleep;
 pub mod tabs;
@@ -14,13 +16,18 @@ pub mod telemetry;
 pub mod uia;
 
 pub use cli::{parse_cli, CliArgs, CliError};
+pub use crash_meta::{
+    read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,
+    write_crash_metadata, CrashMetadata,
+};
 pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
 };
 pub use layout::{ChromeLayout, ContentRect, SidebarMode, TabLayout, WindowMetrics};
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
-pub use settings::BrowserSettings;
+pub use session_store::{clear_session, load_session, save_session, SessionSnapshot};
+pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
-pub use tabs::{BrowserSession, Tab, TabId};
+pub use tabs::{BrowserSession, Essential, Tab, TabId, Workspace};
 pub use uia::{control_id, AutomationId};

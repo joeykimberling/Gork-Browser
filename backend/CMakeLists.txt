@@ -84,8 +84,20 @@ if(WIN32)
     target_link_libraries(gork_core_tests PRIVATE dbghelp)
 endif()
 
+add_executable(gork_backend_lifecycle_tests tests/backend_lifecycle_tests.cpp)
+target_include_directories(gork_backend_lifecycle_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_backend_lifecycle_tests PRIVATE gork_backend)
+if(UNIX)
+    target_link_libraries(gork_engine_wk PRIVATE pthread)
+    target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
+endif()
+
 enable_testing()
 add_test(NAME gork_core_tests COMMAND gork_core_tests)
+add_test(NAME gork_backend_lifecycle_tests COMMAND gork_backend_lifecycle_tests)
+set_tests_properties(gork_backend_lifecycle_tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
 
 set_target_properties(gork_backend gork_engine_wk PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

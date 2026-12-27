@@ -1,16 +1,22 @@
+use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::ptr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use gork_backend::{
-    default_backend_candidates, Backend, BackendConfig, BackendLibrary, ViewHandle,
-};
-use gork_backend_sys::GorkViewRect;
+use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
+use gork_backend_sys::{GorkViewCallbacks, GorkViewRect};
 use gork_core_types::layout::{
-    TabLayout, WindowMetrics, DEFAULT_WINDOW_HEIGHT_DIP, DEFAULT_WINDOW_WIDTH_DIP,
+    SidebarMode, TabLayout, WindowMetrics, COMPACT_HOVER_EDGE_DIP, DEFAULT_WINDOW_HEIGHT_DIP,
+    DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP,
+    SIDEBAR_NAV_ROW_DIP,
 };
+use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
-use gork_core_types::{parse_cli, resolve_omnibar, BrowserSession, CliArgs};
+use gork_core_types::{
+    clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
+    EnvironmentInfo, TabId,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
@@ -20,32 +26,48 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_B, VK_CONTROL, VK_F, VK_L, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
+    GetFocus, GetKeyState, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D, VK_E, VK_F, VK_L, VK_LEFT,
+    VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowTextLengthW, GetWindowTextW, LoadCursorW, PostQuitMessage, RegisterClassW,
-    SetWindowTextW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDC_ARROW, MSG, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_GETOBJECT, WM_KEYDOWN, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
-    WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
+    KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
+    TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
+    MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::chrome::ChromePainter;
+use crate::crash_handler;
 use crate::crash_ui::{
-    clear_crash_marker, previous_session_crashed, show_banner, write_crash_marker,
+    clear_crash_marker, previous_session_crashed, show_dialog, write_crash_marker, CrashOpen,
+    WM_CRASH_FRESH, WM_CRASH_NEVER, WM_CRASH_RESTORE,
 };
-use crate::feedback_ui::FeedbackModal;
+use crate::credentials::load_token;
+use crate::feedback_ui::{FeedbackModal, FeedbackOpen};
+use crate::icon::apply_window_icons;
+use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE};
+use crate::settings_ui::SettingsWindow;
 use crate::theme::Theme;
 use crate::titlebar::{apply_backdrop, handle_nccalcsize, hit_test, scale};
 use crate::uia::handle_getobject;
+use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
 const CLASS: PCWSTR = w!("GorkBrowserWindow");
+const OVERLAY_CLASS: PCWSTR = w!("GorkSidebarOverlay");
+const IDLE_TIMER: usize = 1;
+const WM_LOADING_CHANGED: u32 = 0x8006;
 
 struct App {
     hwnd: HWND,
     args: CliArgs,
     session: BrowserSession,
+    settings: BrowserSettings,
     theme: Theme,
     painter: ChromePainter,
     omnibar: HWND,
@@ -53,10 +75,18 @@ struct App {
     horizontal_strip: HWND,
     backend_lib: Option<BackendLibrary>,
     backend: Option<Backend>,
-    view: Option<ViewHandle>,
+    views: HashMap<TabId, ViewHandleWrap>,
     user_data_dir: PathBuf,
     feedback: Option<FeedbackModal>,
+    omnibar_modal: Option<OmnibarModal>,
+    settings_ui: Option<SettingsWindow>,
+    overlay: HWND,
+    loading: bool,
+    shutdown_done: bool,
 }
+
+#[derive(Clone, Copy)]
+struct ViewHandleWrap(gork_backend::ViewHandle);
 
 pub fn run() -> windows::core::Result<()> {
     unsafe {
@@ -69,18 +99,24 @@ pub fn run() -> windows::core::Result<()> {
         std::process::exit(2);
     });
 
-    if args.qa_crash_ui {
-        std::process::abort();
-    }
-
     let user_data_dir = args
         .user_data_dir
         .clone()
         .unwrap_or_else(default_user_data_dir);
     let _ = std::fs::create_dir_all(&user_data_dir);
+    let dump_dir = args
+        .crash_dump_dir
+        .clone()
+        .unwrap_or_else(|| user_data_dir.join("crashes"));
+    crash_handler::install(dump_dir, user_data_dir.clone(), args.qa_mode);
+
+    if args.qa_crash_ui {
+        crash_handler::trigger_qa_crash("qa-crash-ui");
+    }
 
     unsafe {
         register_class()?;
+        register_overlay()?;
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASS,
@@ -104,10 +140,25 @@ pub fn run() -> windows::core::Result<()> {
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let accel = create_accelerators();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).into() {
+            let focus = GetFocus();
+            let for_main = msg.hwnd == hwnd
+                || IsChild(hwnd, msg.hwnd).as_bool()
+                || focus == hwnd
+                || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
+            if for_main
+                && !accel.0.is_null()
+                && TranslateAcceleratorW(hwnd, accel, &msg as *const MSG) != 0
+            {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if !accel.0.is_null() {
+            let _ = DestroyAcceleratorTable(accel);
         }
         set_app(hwnd, std::ptr::null_mut());
         drop(Box::from_raw(raw));
@@ -117,7 +168,18 @@ pub fn run() -> windows::core::Result<()> {
 
 impl App {
     fn new(hwnd: HWND, args: CliArgs, user_data_dir: PathBuf) -> windows::core::Result<Self> {
+        let mut settings =
+            BrowserSettings::load_from_path(&BrowserSettings::settings_path(&user_data_dir));
+        settings.feedback_webhook_token = load_token(&user_data_dir);
         let mut session = BrowserSession::default();
+        session.chrome.tab_layout = settings.tab_layout.into();
+        session.chrome.sidebar = settings.sidebar_mode.into();
+        session.chrome.sidebar_width_dip = settings.sidebar_width_dip;
+        if previous_session_crashed(&user_data_dir) {
+            if let Some(snapshot) = load_session(&user_data_dir) {
+                snapshot.apply_to(&mut session);
+            }
+        }
         if let Some(url) = &args.url {
             if let Some(tab) = session.active_tab_mut() {
                 tab.url = url.clone();
@@ -128,29 +190,51 @@ impl App {
             hwnd,
             args,
             session,
-            theme: Theme::system(),
+            theme: Theme::system(settings.glass_clarity, settings.glass_backdrop),
+            settings,
             painter: ChromePainter::new()?,
             omnibar: HWND::default(),
             vertical_strip: HWND::default(),
             horizontal_strip: HWND::default(),
             backend_lib: None,
             backend: None,
-            view: None,
+            views: HashMap::new(),
             user_data_dir,
             feedback: None,
+            omnibar_modal: None,
+            settings_ui: None,
+            overlay: HWND::default(),
+            loading: false,
+            shutdown_done: false,
         })
     }
 
     fn bootstrap(&mut self) -> windows::core::Result<()> {
-        apply_backdrop(self.hwnd, self.theme.dark);
+        apply_window_icons(self.hwnd);
+        apply_backdrop(self.hwnd, self.theme.dark, self.settings.glass_backdrop);
         self.create_chrome_children()?;
         self.load_backend();
         self.sync_omnibar();
         self.layout_children();
-        if previous_session_crashed(&self.user_data_dir) && !self.args.qa_mode {
-            let _ = show_banner(self.hwnd);
+        unsafe {
+            let _ = SetTimer(self.hwnd, IDLE_TIMER, 1000, None);
+        }
+        if previous_session_crashed(&self.user_data_dir) {
+            let _ = show_dialog(self.hwnd, self.crash_open());
         }
         write_crash_marker(&self.user_data_dir);
+        let _ = save_session(&self.user_data_dir, &self.session);
+        if self.args.qa_crash_web {
+            if let Some(lib) = &self.backend_lib {
+                let dump = self
+                    .args
+                    .crash_dump_dir
+                    .clone()
+                    .unwrap_or_else(|| self.user_data_dir.join("crashes"));
+                let _ = lib.write_minidump(&dump, true);
+            }
+            crash_handler::trigger_qa_crash("qa-crash-web");
+        }
         Ok(())
     }
 
@@ -176,10 +260,10 @@ impl App {
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
                 w!("VerticalTabStrip"),
-                windows::Win32::UI::WindowsAndMessaging::WS_CHILD | WS_VISIBLE,
+                WS_CHILD | WS_VISIBLE,
                 0,
-                44,
-                220,
+                80,
+                216,
                 400,
                 self.hwnd,
                 crate::winutil::ctrl_id(control_id::VERTICAL_TAB_STRIP),
@@ -190,13 +274,36 @@ impl App {
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
                 w!("HorizontalTabStrip"),
-                windows::Win32::UI::WindowsAndMessaging::WS_CHILD,
+                WS_CHILD,
                 0,
                 0,
                 400,
                 36,
                 self.hwnd,
                 crate::winutil::ctrl_id(control_id::HORIZONTAL_TAB_STRIP),
+                None,
+                None,
+            )?;
+            create_button(self.hwnd, control_id::SIDEBAR_TOGGLE, "◧")?;
+            create_button(self.hwnd, control_id::BACK_BUTTON, "←")?;
+            create_button(self.hwnd, control_id::FORWARD_BUTTON, "→")?;
+            create_button(self.hwnd, control_id::RELOAD_BUTTON, "↻")?;
+            create_button(self.hwnd, control_id::NEW_TAB_BUTTON, "+")?;
+            create_button(self.hwnd, control_id::TAB_LAYOUT_TOGGLE, "▭")?;
+            create_button(self.hwnd, control_id::FEEDBACK_BUTTON, "🐞")?;
+            create_button(self.hwnd, control_id::SETTINGS_BUTTON, "⚙")?;
+            create_button(self.hwnd, control_id::PIN_ESSENTIAL, "📌")?;
+            let _ = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("EssentialsGrid"),
+                WS_CHILD | WS_VISIBLE,
+                8,
+                80,
+                200,
+                8,
+                self.hwnd,
+                crate::winutil::ctrl_id(control_id::ESSENTIALS_GRID),
                 None,
                 None,
             )?;
@@ -224,12 +331,11 @@ impl App {
                             .active_tab()
                             .map(|t| t.url.clone())
                             .unwrap_or_else(|| "about:blank".into());
-                        match unsafe { backend.create_view(self.hwnd.0 as *mut _, &url, None) } {
-                            Ok(view) => {
-                                self.view = Some(view);
-                                self.backend = Some(backend);
+                        self.backend = Some(backend);
+                        if let Some(id) = self.session.active {
+                            if let Err(err) = self.ensure_tab_view(id, &url) {
+                                self.report_backend_error(&err);
                             }
-                            Err(err) => self.report_backend_error(&err.to_string()),
                         }
                     }
                     Err(err) => self.report_backend_error(&err.to_string()),
@@ -256,7 +362,7 @@ impl App {
         }
     }
 
-    fn layout_children(&mut self) {
+    fn metrics(&self) -> (u32, WindowMetrics, RECT) {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let mut client = RECT::default();
         unsafe {
@@ -266,9 +372,15 @@ impl App {
             width_dip: ((client.right as i64 * 96) / dpi.max(1) as i64) as i32,
             height_dip: ((client.bottom as i64 * 96) / dpi.max(1) as i64) as i32,
         };
+        (dpi, metrics, client)
+    }
+
+    fn layout_children(&mut self) {
+        self.session.chrome.maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
+        let (dpi, metrics, client) = self.metrics();
         let omni = self.session.chrome.omnibar_rect(metrics);
         unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+            let _ = MoveWindow(
                 self.omnibar,
                 scale(omni.x, dpi),
                 scale(omni.y, dpi),
@@ -277,109 +389,597 @@ impl App {
                 true,
             );
             let vertical = self.session.chrome.tab_layout == TabLayout::Vertical;
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                self.vertical_strip,
-                if vertical {
-                    windows::Win32::UI::WindowsAndMessaging::SW_SHOW
-                } else {
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE
-                },
-            );
-            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                self.horizontal_strip,
-                if vertical {
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE
-                } else {
-                    windows::Win32::UI::WindowsAndMessaging::SW_SHOW
-                },
-            );
             let sidebar = scale(self.session.chrome.sidebar_width(), dpi);
-            let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+            let show_sidebar = vertical && sidebar > 0;
+            show(self.vertical_strip, show_sidebar);
+            show(self.horizontal_strip, !vertical);
+            let strip_y = self
+                .session
+                .chrome
+                .vertical_tab_strip_y(!self.session.essentials.is_empty());
+            let _ = MoveWindow(
                 self.vertical_strip,
                 0,
-                scale(44, dpi),
-                sidebar,
-                client.bottom - scale(44, dpi),
+                scale(strip_y, dpi),
+                sidebar.max(1),
+                (client.bottom - scale(strip_y + SIDEBAR_FOOTER_DIP, dpi)).max(1),
                 true,
             );
-            let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+            let _ = MoveWindow(
                 self.horizontal_strip,
                 0,
                 0,
                 client.right,
-                scale(36, dpi),
+                scale(self.session.chrome.header_height_dip().max(1), dpi),
+                true,
+            );
+            place_button(
+                self.hwnd,
+                control_id::SIDEBAR_TOGGLE,
+                scale(8, dpi),
+                scale(4, dpi),
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
+                control_id::BACK_BUTTON,
+                sidebar - scale(90, dpi),
+                scale(4, dpi),
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
+                control_id::FORWARD_BUTTON,
+                sidebar - scale(62, dpi),
+                scale(4, dpi),
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
+                control_id::RELOAD_BUTTON,
+                sidebar - scale(34, dpi),
+                scale(4, dpi),
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            let footer_y = client.bottom - scale(SIDEBAR_FOOTER_DIP, dpi);
+            place_button(
+                self.hwnd,
+                control_id::SETTINGS_BUTTON,
+                scale(8, dpi),
+                footer_y,
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
+                control_id::NEW_TAB_BUTTON,
+                scale(40, dpi),
+                footer_y,
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar || !vertical,
+            );
+            place_button(
+                self.hwnd,
+                control_id::TAB_LAYOUT_TOGGLE,
+                scale(72, dpi),
+                footer_y,
+                scale(26, dpi),
+                scale(26, dpi),
+                true,
+            );
+            place_button(
+                self.hwnd,
+                control_id::PIN_ESSENTIAL,
+                scale(104, dpi),
+                footer_y,
+                scale(26, dpi),
+                scale(26, dpi),
+                show_sidebar,
+            );
+            place_button(
+                self.hwnd,
+                control_id::FEEDBACK_BUTTON,
+                if show_sidebar {
+                    sidebar - scale(34, dpi)
+                } else {
+                    client.right - scale(160, dpi)
+                },
+                if show_sidebar {
+                    footer_y
+                } else {
+                    scale(6, dpi)
+                },
+                scale(26, dpi),
+                scale(26, dpi),
                 true,
             );
         }
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let Some(backend) = &self.backend {
             let content = self.session.chrome.web_content_rect(metrics);
-            backend.resize_view(
-                view,
-                GorkViewRect {
-                    x: scale(content.x, dpi),
-                    y: scale(content.y, dpi),
-                    width: scale(content.width, dpi),
-                    height: scale(content.height, dpi),
-                },
-            );
+            let rect = GorkViewRect {
+                x: scale(content.x, dpi),
+                y: scale(content.y, dpi),
+                width: scale(content.width, dpi),
+                height: scale(content.height, dpi),
+            };
+            for view in self.views.values() {
+                backend.resize_view(view.0, rect);
+            }
         }
+        self.sync_view_visibility();
+        let _ = SIDEBAR_NAV_ROW_DIP;
     }
 
     fn sync_omnibar(&self) {
         if let Some(tab) = self.session.active_tab() {
-            let wide: Vec<u16> = tab.url.encode_utf16().chain(std::iter::once(0)).collect();
-            unsafe {
-                let _ = SetWindowTextW(self.omnibar, PCWSTR(wide.as_ptr()));
+            set_hwnd_text(self.omnibar, &tab.url);
+        }
+    }
+
+    fn persist_session(&self) {
+        let _ = save_session(&self.user_data_dir, &self.session);
+    }
+
+    fn active_view(&self) -> Option<ViewHandleWrap> {
+        let id = self.session.active?;
+        self.views.get(&id).copied()
+    }
+
+    fn refresh_live_view(&mut self) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            self.views
+                .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+        }
+    }
+
+    fn hide_view_hwnd(view: ViewHandleWrap) {
+        unsafe {
+            let hwnd = HWND(view.0.as_raw());
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
             }
         }
+    }
+
+    fn show_view_hwnd(view: ViewHandleWrap) {
+        unsafe {
+            let hwnd = HWND(view.0.as_raw());
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        }
+    }
+
+    fn sync_view_visibility(&self) {
+        let active = self.session.active;
+        for (id, view) in &self.views {
+            if Some(*id) == active {
+                Self::show_view_hwnd(*view);
+            } else {
+                Self::hide_view_hwnd(*view);
+            }
+        }
+    }
+
+    fn blur_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let _ = backend.set_view_focused(view.0, false);
+            Self::hide_view_hwnd(view);
+        }
+    }
+
+    fn blur_active_view(&mut self) {
+        if let Some(id) = self.session.active {
+            self.blur_view(id);
+        }
+    }
+
+    fn ensure_tab_view(&mut self, id: TabId, url: &str) -> Result<(), String> {
+        if self.views.contains_key(&id) {
+            return Ok(());
+        }
+        let Some(backend) = &self.backend else {
+            return Ok(());
+        };
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: None,
+            on_url_changed: None,
+            on_loading_changed: Some(on_loading_changed),
+            user: self.hwnd.0 as *mut _,
+        };
+        match unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) } {
+            Ok(view) => {
+                self.views.insert(id, ViewHandleWrap(view));
+                Ok(())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn destroy_tab_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.remove(&id)) {
+            backend.destroy_view(view.0);
+        }
+    }
+
+    fn destroy_all_views(&mut self) {
+        if let Some(backend) = &self.backend {
+            for view in self.views.values() {
+                backend.destroy_view(view.0);
+            }
+        }
+        self.views.clear();
+    }
+
+    fn focus_active_view(&mut self) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        let url = self
+            .session
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        let _ = self.ensure_tab_view(id, &url);
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let live = backend.set_view_focused(view.0, true);
+            self.views.insert(id, ViewHandleWrap(live));
+            Self::show_view_hwnd(ViewHandleWrap(live));
+        }
+        self.sync_view_visibility();
+        self.layout_children();
+    }
+
+    fn activate_current_tab(&mut self) {
+        self.focus_active_view();
+        self.sync_omnibar();
+        self.persist_session();
+    }
+
+    fn navigate_to(&mut self, url: &str) {
+        if let Some(tab) = self.session.active_tab_mut() {
+            tab.url = url.to_string();
+            tab.title = url.to_string();
+            tab.loading = true;
+        }
+        self.loading = true;
+        if let Some(id) = self.session.active {
+            let _ = self.ensure_tab_view(id, url);
+            if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                let live = if backend.view_is_sleeping(view.0) {
+                    backend.wake_view(view.0)
+                } else {
+                    backend.live_view(view.0)
+                };
+                self.views.insert(id, ViewHandleWrap(live));
+                let _ = backend.load_url(live, url);
+                self.loading = backend.view_is_loading(live);
+            }
+        }
+        if let Some(tab) = self.session.active_tab_mut() {
+            tab.loading = self.loading;
+        }
+        self.sync_omnibar();
+        self.persist_session();
     }
 
     fn navigate_from_omnibar(&mut self) {
         let text = read_hwnd_text(self.omnibar);
         if let Some(url) = resolve_omnibar(&text).target_url() {
-            if let Some(tab) = self.session.active_tab_mut() {
-                tab.url = url.to_string();
-                tab.title = url.to_string();
+            self.navigate_to(url);
+        }
+    }
+
+    fn open_floating_omnibar(&mut self) {
+        let current = self
+            .session
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        self.omnibar_modal = OmnibarModal::open(self.hwnd, &current, &self.session);
+    }
+
+    fn go_back(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            backend.go_back(view.0);
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            backend.go_forward(view.0);
+        }
+    }
+
+    fn reload_or_stop(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            let live = backend.live_view(view.0);
+            if let Some(id) = self.session.active {
+                self.views.insert(id, ViewHandleWrap(live));
             }
-            if let (Some(backend), Some(view)) = (&self.backend, self.view) {
-                let _ = backend.load_url(view, url);
+            if self.loading || backend.view_is_loading(live) {
+                backend.stop(live);
+                self.loading = false;
+                if let Some(tab) = self.session.active_tab_mut() {
+                    tab.loading = false;
+                }
+            } else {
+                self.loading = true;
+                backend.reload(live, false);
             }
-            self.sync_omnibar();
+        }
+    }
+
+    fn environment(&self) -> EnvironmentInfo {
+        let webkit = self
+            .backend_lib
+            .as_ref()
+            .map(|lib| lib.webkit_version())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "WebKit PORT=Win".into());
+        EnvironmentInfo {
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            build_sha: option_env!("GORK_BUILD_SHA").unwrap_or("dev").into(),
+            windows_version: "Windows".into(),
+            webkit_version: webkit,
+        }
+    }
+
+    fn resolved_endpoint(&self) -> Option<String> {
+        if let Some(qa) = &self.args.feedback_endpoint {
+            return Some(qa.clone());
+        }
+        if self.settings.feedback_webhook_url.trim().is_empty() {
+            None
+        } else {
+            Some(self.settings.feedback_webhook_url.clone())
+        }
+    }
+
+    fn crash_open(&self) -> CrashOpen {
+        CrashOpen {
+            endpoint: self.resolved_endpoint(),
+            token: self.settings.feedback_webhook_token.clone(),
+            qa_mode: self.args.qa_mode,
+            environment: self.environment(),
+            last_url: self
+                .session
+                .active_tab()
+                .map(|t| t.url.clone())
+                .unwrap_or_default(),
+            dump_dir: self
+                .args
+                .crash_dump_dir
+                .clone()
+                .unwrap_or_else(|| self.user_data_dir.join("crashes")),
+            user_data_dir: self.user_data_dir.clone(),
+            hide_report: self.settings.never_send_crash_reports,
+        }
+    }
+
+    fn open_feedback(&mut self) {
+        self.reload_settings();
+        let url = self
+            .session
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+        self.feedback = FeedbackModal::open(
+            self.hwnd,
+            FeedbackOpen {
+                current_url: url,
+                endpoint: self.resolved_endpoint(),
+                token: self.settings.feedback_webhook_token.clone(),
+                qa_mode: self.args.qa_mode,
+                environment: self.environment(),
+                log_tail: format!("session tabs={} ts={}", self.session.tabs.len(), now_secs()),
+            },
+        );
+    }
+
+    fn open_settings(&mut self) {
+        self.reload_settings();
+        self.settings_ui =
+            SettingsWindow::open(self.hwnd, self.user_data_dir.clone(), self.settings.clone());
+    }
+
+    fn reload_settings(&mut self) {
+        let mut settings =
+            BrowserSettings::load_from_path(&BrowserSettings::settings_path(&self.user_data_dir));
+        settings.feedback_webhook_token = load_token(&self.user_data_dir);
+        self.theme = Theme::system(settings.glass_clarity, settings.glass_backdrop);
+        apply_backdrop(self.hwnd, self.theme.dark, settings.glass_backdrop);
+        self.settings = settings;
+        self.painter.discard();
+    }
+
+    fn tick_idle(&mut self) {
+        if let Some(backend) = &self.backend {
+            backend.tick_idle(1000);
+        }
+        self.refresh_live_view();
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            if backend.view_is_loading(view.0) {
+                self.loading = true;
+            } else if self.loading {
+                self.loading = false;
+                if let Some(tab) = self.session.active_tab_mut() {
+                    tab.loading = false;
+                }
+            }
+        }
+    }
+
+    fn show_overlay(&mut self) {
+        if self.session.chrome.sidebar != SidebarMode::Hidden {
+            return;
+        }
+        if !self.overlay.0.is_null() {
+            return;
+        }
+        let (dpi, _, client) = self.metrics();
+        let width = scale(self.session.chrome.sidebar_width_dip, dpi);
+        unsafe {
+            self.overlay = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                OVERLAY_CLASS,
+                w!("Gork Sidebar"),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                width,
+                client.bottom,
+                self.hwnd,
+                HMENU::default(),
+                None,
+                None,
+            )
+            .unwrap_or_default();
+        }
+        self.session.chrome.compact_overlay = true;
+    }
+
+    fn hide_overlay(&mut self) {
+        if !self.overlay.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.overlay);
+            }
+            self.overlay = HWND::default();
+        }
+        self.session.chrome.compact_overlay = false;
+    }
+
+    fn handle_command(&mut self, id: i32) {
+        match id {
+            control_id::BACK_BUTTON => self.go_back(),
+            control_id::FORWARD_BUTTON => self.go_forward(),
+            control_id::RELOAD_BUTTON => self.reload_or_stop(),
+            control_id::SIDEBAR_TOGGLE => {
+                self.session.toggle_sidebar_rail();
+                self.layout_children();
+            }
+            control_id::NEW_TAB_BUTTON => {
+                self.blur_active_view();
+                self.session.open_tab("about:blank");
+                self.activate_current_tab();
+            }
+            control_id::PIN_ESSENTIAL => {
+                self.session.pin_active_to_essentials();
+                self.layout_children();
+            }
+            control_id::TAB_LAYOUT_TOGGLE => {
+                self.session.toggle_tab_layout();
+                self.layout_children();
+            }
+            control_id::FEEDBACK_BUTTON => self.open_feedback(),
+            control_id::SETTINGS_BUTTON => self.open_settings(),
+            _ => {}
         }
     }
 
     fn handle_shortcut(&mut self, vk: VIRTUAL_KEY) -> bool {
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
+        if alt && !ctrl {
+            match vk {
+                VK_LEFT => {
+                    self.go_back();
+                    return true;
+                }
+                VK_RIGHT => {
+                    self.go_forward();
+                    return true;
+                }
+                VK_D => {
+                    self.open_floating_omnibar();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if !ctrl {
             return false;
         }
+        if alt {
+            match vk {
+                VK_C => {
+                    self.session.toggle_sidebar();
+                    self.hide_overlay();
+                    self.layout_children();
+                    return true;
+                }
+                VK_S => {
+                    if self.session.chrome.sidebar == SidebarMode::Hidden {
+                        self.show_overlay();
+                    }
+                    return true;
+                }
+                VK_Q => {
+                    self.blur_active_view();
+                    self.session.cycle_workspace(-1);
+                    self.activate_current_tab();
+                    return true;
+                }
+                VK_E => {
+                    self.blur_active_view();
+                    self.session.cycle_workspace(1);
+                    self.activate_current_tab();
+                    return true;
+                }
+                VK_D => {
+                    self.open_floating_omnibar();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match vk {
             VK_L => {
-                unsafe {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.omnibar);
-                }
+                self.open_floating_omnibar();
                 true
             }
-            VK_T => {
+            VK_T if !shift => {
+                self.blur_active_view();
                 self.session.open_tab("about:blank");
-                self.sync_omnibar();
+                self.activate_current_tab();
                 true
             }
             VK_W => {
                 if let Some(id) = self.session.active {
+                    self.destroy_tab_view(id);
                     self.session.close_tab(id);
-                    self.sync_omnibar();
+                    self.activate_current_tab();
                 }
                 true
             }
             VK_TAB => {
+                self.blur_active_view();
                 self.session.cycle(if shift { -1 } else { 1 });
-                self.sync_omnibar();
+                self.activate_current_tab();
+                true
+            }
+            VK_P if shift => {
+                self.session.pin_active_to_essentials();
+                self.layout_children();
                 true
             }
             VK_B if !shift => {
                 self.session.toggle_sidebar();
+                self.hide_overlay();
                 self.layout_children();
                 true
             }
@@ -389,20 +989,54 @@ impl App {
                 true
             }
             VK_F if shift => {
-                let url = self
-                    .session
-                    .active_tab()
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default();
-                self.feedback = FeedbackModal::open(
-                    self.hwnd,
-                    &url,
-                    self.args.feedback_endpoint.clone(),
-                    self.args.qa_mode,
-                );
+                self.open_feedback();
+                true
+            }
+            VK_R => {
+                if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+                    backend.reload(view.0, shift);
+                }
                 true
             }
             _ => false,
+        }
+    }
+
+    fn handle_sidebar_click(&mut self, x: i32, y: i32, dpi: u32) {
+        if self.session.chrome.tab_layout != TabLayout::Vertical {
+            return;
+        }
+        let sidebar = scale(self.session.chrome.sidebar_width(), dpi);
+        if x > sidebar {
+            return;
+        }
+        if !self.session.essentials.is_empty() {
+            for i in 0..self.session.essentials.len().min(6) {
+                let tile = self.session.chrome.essential_tile_rect(i);
+                let left = scale(tile.x, dpi);
+                let top = scale(tile.y, dpi);
+                if x >= left
+                    && x <= left + scale(tile.width, dpi)
+                    && y >= top
+                    && y <= top + scale(tile.height, dpi)
+                {
+                    self.blur_active_view();
+                    if self.session.activate_essential(i).is_some() {
+                        self.activate_current_tab();
+                    }
+                    return;
+                }
+            }
+        }
+        let (_, _, client) = self.metrics();
+        let footer_y = client.bottom - scale(SIDEBAR_FOOTER_DIP, dpi);
+        if y >= footer_y {
+            let dots_left = sidebar / 2 - scale(16, dpi);
+            if x >= dots_left && x <= dots_left + scale(32, dpi) {
+                self.blur_active_view();
+                self.session.cycle_workspace(1);
+                self.activate_current_tab();
+            }
         }
     }
 
@@ -412,6 +1046,239 @@ impl App {
             .painter
             .paint(self.hwnd, &self.session, &self.theme, &text, false);
     }
+
+    fn shutdown(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+        unsafe {
+            let _ = KillTimer(self.hwnd, IDLE_TIMER);
+        }
+        self.hide_overlay();
+        if let Some(modal) = self.omnibar_modal.take() {
+            modal.close();
+        }
+        if let Some(backend) = self.backend.as_ref() {
+            for view in self.views.values() {
+                backend.destroy_view(view.0);
+            }
+        }
+        self.views.clear();
+        self.backend.take();
+        self.backend_lib.take();
+        self.painter.discard();
+        clear_crash_marker(&self.user_data_dir);
+        self.persist_session();
+        let _ = self
+            .settings
+            .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+    }
+}
+
+const ACCEL_OMNIBAR: u16 = 2001;
+const ACCEL_NEW_TAB: u16 = 2002;
+const ACCEL_CLOSE_TAB: u16 = 2003;
+const ACCEL_SIDEBAR: u16 = 2004;
+const ACCEL_LAYOUT: u16 = 2005;
+const ACCEL_FEEDBACK: u16 = 2006;
+const ACCEL_RELOAD: u16 = 2007;
+const ACCEL_BACK: u16 = 2008;
+const ACCEL_FORWARD: u16 = 2009;
+const ACCEL_PIN: u16 = 2010;
+const ACCEL_WS_PREV: u16 = 2011;
+const ACCEL_WS_NEXT: u16 = 2012;
+const ACCEL_COMPACT: u16 = 2013;
+const ACCEL_REVEAL: u16 = 2014;
+const ACCEL_NEXT_TAB: u16 = 2015;
+const ACCEL_PREV_TAB: u16 = 2016;
+
+unsafe fn create_accelerators() -> HACCEL {
+    let entries = [
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_L.0,
+            cmd: ACCEL_OMNIBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_D.0,
+            cmd: ACCEL_OMNIBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_T.0,
+            cmd: ACCEL_NEW_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_W.0,
+            cmd: ACCEL_CLOSE_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_B.0,
+            cmd: ACCEL_SIDEBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_V.0,
+            cmd: ACCEL_LAYOUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_F.0,
+            cmd: ACCEL_FEEDBACK,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_R.0,
+            cmd: ACCEL_RELOAD,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_LEFT.0,
+            cmd: ACCEL_BACK,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_RIGHT.0,
+            cmd: ACCEL_FORWARD,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_P.0,
+            cmd: ACCEL_PIN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_Q.0,
+            cmd: ACCEL_WS_PREV,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_E.0,
+            cmd: ACCEL_WS_NEXT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_C.0,
+            cmd: ACCEL_COMPACT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_S.0,
+            cmd: ACCEL_REVEAL,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_TAB.0,
+            cmd: ACCEL_NEXT_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_TAB.0,
+            cmd: ACCEL_PREV_TAB,
+        },
+    ];
+    CreateAcceleratorTableW(&entries).unwrap_or_default()
+}
+
+impl App {
+    fn handle_accel(&mut self, id: u16) -> bool {
+        match id {
+            ACCEL_OMNIBAR => self.open_floating_omnibar(),
+            ACCEL_NEW_TAB => {
+                self.blur_active_view();
+                self.session.open_tab("about:blank");
+                self.activate_current_tab();
+            }
+            ACCEL_CLOSE_TAB => {
+                if let Some(tab) = self.session.active {
+                    self.destroy_tab_view(tab);
+                    self.session.close_tab(tab);
+                    self.activate_current_tab();
+                }
+            }
+            ACCEL_SIDEBAR | ACCEL_COMPACT => {
+                self.session.toggle_sidebar();
+                self.hide_overlay();
+                self.layout_children();
+            }
+            ACCEL_LAYOUT => {
+                self.session.toggle_tab_layout();
+                self.layout_children();
+            }
+            ACCEL_FEEDBACK => self.open_feedback(),
+            ACCEL_RELOAD => {
+                if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+                    backend.reload(view.0, false);
+                }
+            }
+            ACCEL_BACK => self.go_back(),
+            ACCEL_FORWARD => self.go_forward(),
+            ACCEL_PIN => {
+                self.session.pin_active_to_essentials();
+                self.layout_children();
+            }
+            ACCEL_WS_PREV => {
+                self.blur_active_view();
+                self.session.cycle_workspace(-1);
+                self.activate_current_tab();
+            }
+            ACCEL_WS_NEXT => {
+                self.blur_active_view();
+                self.session.cycle_workspace(1);
+                self.activate_current_tab();
+            }
+            ACCEL_REVEAL => {
+                if self.session.chrome.sidebar == SidebarMode::Hidden {
+                    self.show_overlay();
+                }
+            }
+            ACCEL_NEXT_TAB => {
+                self.blur_active_view();
+                self.session.cycle(1);
+                self.activate_current_tab();
+            }
+            ACCEL_PREV_TAB => {
+                self.blur_active_view();
+                self.session.cycle(-1);
+                self.activate_current_tab();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+unsafe fn create_button(parent: HWND, id: i32, label: &str) -> windows::core::Result<HWND> {
+    let wide = crate::winutil::wide(label);
+    CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        PCWSTR(wide.as_ptr()),
+        WS_CHILD | WS_VISIBLE,
+        0,
+        0,
+        26,
+        26,
+        parent,
+        crate::winutil::ctrl_id(id),
+        None,
+        None,
+    )
+}
+
+unsafe fn place_button(parent: HWND, id: i32, x: i32, y: i32, w: i32, h: i32, visible: bool) {
+    if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(parent, id) {
+        let _ = MoveWindow(child, x, y, w, h, true);
+        show(child, visible);
+    }
+}
+
+unsafe fn show(hwnd: HWND, visible: bool) {
+    let _ = ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
 }
 
 unsafe fn register_class() -> windows::core::Result<()> {
@@ -429,6 +1296,28 @@ unsafe fn register_class() -> windows::core::Result<()> {
     Ok(())
 }
 
+unsafe fn register_overlay() -> windows::core::Result<()> {
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(overlay_proc),
+        hInstance: GetModuleHandleW(None)?.into(),
+        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        lpszClassName: OVERLAY_CLASS,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&class);
+    Ok(())
+}
+
+unsafe extern "system" fn overlay_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let create = &*(lparam.0 as *const CREATESTRUCTW);
@@ -440,33 +1329,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return handle_nccalcsize(hwnd, wparam, lparam);
     }
     if msg == WM_NCHITTEST {
-        return hit_test(hwnd, lparam, 44);
+        let sidebar = app_mut(hwnd)
+            .map(|app| {
+                let dpi = GetDpiForWindow(hwnd);
+                scale(app.session.chrome.sidebar_width(), dpi)
+            })
+            .unwrap_or(0);
+        return hit_test(hwnd, lparam, sidebar);
     }
 
-    // DestroyWindow re-enters this proc with WM_DESTROY. Handle close/destroy
-    // before borrowing App so the close path cannot use a dropped pointer.
     if msg == WM_CLOSE {
         if let Some(app) = app_mut(hwnd) {
-            clear_crash_marker(&app.user_data_dir);
-            app.painter.discard();
-            // Backend DLL unload during window teardown has been faulting the
-            // process. Leak the loaded modules until process exit reclaims them.
-            if let Some(backend) = app.backend.take() {
-                std::mem::forget(backend);
-            }
-            if let Some(lib) = app.backend_lib.take() {
-                std::mem::forget(lib);
-            }
+            app.shutdown();
         }
-        std::process::exit(0);
+        let _ = DestroyWindow(hwnd);
+        return LRESULT(0);
     }
     if msg == WM_DESTROY {
         if let Some(app) = app_mut(hwnd) {
-            app.painter.discard();
-            app.view = None;
+            app.shutdown();
         }
-        // Drop App after the message loop. Destroying D2D/COM/DLL state inside
-        // this callback can raise STATUS_FATAL_USER_CALLBACK_EXCEPTION.
         PostQuitMessage(0);
         return LRESULT(0);
     }
@@ -494,15 +1376,70 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_ACTIVATE => {
+            let state = (wparam.0 & 0xFFFF) as u32;
+            if state == WA_INACTIVE || unsafe { IsIconic(hwnd).as_bool() } {
+                app.blur_active_view();
+            } else {
+                app.focus_active_view();
+            }
+            LRESULT(0)
+        }
         WM_SIZE | WM_DPICHANGED => {
             app.painter.discard();
             app.layout_children();
+            if unsafe { IsIconic(hwnd).as_bool() } {
+                app.blur_active_view();
+            }
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            app.theme = Theme::system();
-            apply_backdrop(hwnd, app.theme.dark);
+            app.theme = Theme::system(app.settings.glass_clarity, app.settings.glass_backdrop);
+            apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
             app.painter.discard();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == IDLE_TIMER {
+                app.tick_idle();
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as u16;
+            if app.handle_accel(id) {
+                return LRESULT(0);
+            }
+            app.handle_command(id as i32);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (dpi, metrics, _) = app.metrics();
+            let omni = app.session.chrome.omnibar_rect(metrics);
+            let ox = scale(omni.x, dpi);
+            let oy = scale(omni.y, dpi);
+            if x >= ox
+                && x <= ox + scale(omni.width, dpi)
+                && y >= oy
+                && y <= oy + scale(omni.height, dpi)
+            {
+                app.open_floating_omnibar();
+            } else {
+                app.handle_sidebar_click(x, y, dpi);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let dpi = GetDpiForWindow(hwnd);
+            if app.session.chrome.sidebar == SidebarMode::Hidden
+                && app.session.chrome.tab_layout == TabLayout::Vertical
+                && x <= scale(COMPACT_HOVER_EDGE_DIP, dpi)
+            {
+                app.show_overlay();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -515,8 +1452,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
+        WM_OMNIBAR_NAVIGATE => {
+            if lparam.0 != 0 {
+                let url = Box::from_raw(lparam.0 as *mut String);
+                app.navigate_to(&url);
+            }
+            LRESULT(0)
+        }
+        WM_OMNIBAR_CLOSED => {
+            app.omnibar_modal = None;
+            LRESULT(0)
+        }
+        WM_LOADING_CHANGED => {
+            app.loading = wparam.0 != 0;
+            if let Some(tab) = app.session.active_tab_mut() {
+                tab.loading = app.loading;
+            }
+            LRESULT(0)
+        }
+        WM_CRASH_RESTORE => {
+            if let Some(snapshot) = load_session(&app.user_data_dir) {
+                app.destroy_all_views();
+                snapshot.apply_to(&mut app.session);
+                app.activate_current_tab();
+            }
+            LRESULT(0)
+        }
+        WM_CRASH_FRESH => {
+            clear_session(&app.user_data_dir);
+            app.destroy_all_views();
+            app.session = BrowserSession::default();
+            app.activate_current_tab();
+            LRESULT(0)
+        }
+        WM_CRASH_NEVER => {
+            app.settings.never_send_crash_reports = true;
+            let _ = app
+                .settings
+                .save_to_path(&BrowserSettings::settings_path(&app.user_data_dir));
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let info = &mut *(lparam.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd);
+            info.ptMinTrackSize.x = scale(MIN_WINDOW_WIDTH_DIP, dpi);
+            info.ptMinTrackSize.y = scale(MIN_WINDOW_HEIGHT_DIP, dpi);
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe extern "C" fn on_loading_changed(user: *mut std::ffi::c_void, loading: i32, _progress: f64) {
+    let hwnd = HWND(user);
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        hwnd,
+        WM_LOADING_CHANGED,
+        WPARAM(loading as usize),
+        LPARAM(0),
+    );
 }
 
 fn default_user_data_dir() -> PathBuf {
@@ -526,13 +1520,11 @@ fn default_user_data_dir() -> PathBuf {
         .join("GorkBrowser")
 }
 
-fn read_hwnd_text(hwnd: HWND) -> String {
-    unsafe {
-        let len = GetWindowTextLengthW(hwnd);
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let read = GetWindowTextW(hwnd, &mut buf);
-        String::from_utf16_lossy(&buf[..read as usize])
-    }
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 unsafe fn set_app(hwnd: HWND, app: *mut App) {

@@ -56,6 +56,8 @@ GorkHwnd engine_create_native_view(
     view.parent = parent;
     view.url = url ? url : "about:blank";
     view.title = view.url;
+    view.history.push_back(view.url);
+    view.history_index = 0;
     if (callbacks)
         view.callbacks = *callbacks;
 
@@ -81,6 +83,38 @@ GorkHwnd engine_create_native_view(
     view.wk_view = const_cast<void*>(static_cast<const void*>(wk_view));
     view.wk_page = const_cast<void*>(static_cast<const void*>(page));
     view.hwnd = WKViewGetWindow(wk_view);
+    view.loading = true;
+    WKPageLoaderClientV0 loader {};
+    loader.base.version = 0;
+    loader.base.clientInfo = engine;
+    loader.didFinishLoadForFrame = [](WKPageRef page_ref, WKFrameRef, WKTypeRef, const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        if (!eng)
+            return;
+        for (auto& [hwnd, item] : eng->views) {
+            (void)hwnd;
+            if (item.wk_page == page_ref) {
+                item.loading = false;
+                if (item.callbacks.on_loading_changed)
+                    item.callbacks.on_loading_changed(item.callbacks.user, 0, 1.0);
+            }
+        }
+    };
+    loader.didFailLoadWithErrorForFrame =
+        [](WKPageRef page_ref, WKFrameRef, WKErrorRef, WKTypeRef, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            if (!eng)
+                return;
+            for (auto& [hwnd, item] : eng->views) {
+                (void)hwnd;
+                if (item.wk_page == page_ref) {
+                    item.loading = false;
+                    if (item.callbacks.on_loading_changed)
+                        item.callbacks.on_loading_changed(item.callbacks.user, 0, 1.0);
+                }
+            }
+        };
+    WKPageSetPageLoaderClient(page, &loader.base);
 
     WKStringRef wk_url = wk_string(view.url);
     WKURLRef parsed = WKURLCreateWithUTF8CString(view.url.c_str());
@@ -137,16 +171,77 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     if (it == engine->views.end())
         return 0;
     it->second.url = url ? url : "about:blank";
+    it->second.loading = true;
+    ++it->second.load_generation;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.05);
 #if defined(_WIN32)
     if (it->second.wk_page) {
         WKURLRef parsed = WKURLCreateWithUTF8CString(it->second.url.c_str());
         WKPageLoadURL(static_cast<WKPageRef>(it->second.wk_page), parsed);
         WKRelease(parsed);
+    } else {
+        it->second.loading = false;
+        if (it->second.callbacks.on_loading_changed)
+            it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
     }
+#else
+    it->second.loading = false;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
 #endif
     if (it->second.callbacks.on_url_changed)
         it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
     return 1;
+}
+
+void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageGoBack(static_cast<WKPageRef>(it->second.wk_page));
+#else
+    if (it->second.history_index == 0)
+        return;
+    it->second.history_index -= 1;
+    it->second.url = it->second.history[it->second.history_index];
+    it->second.title = it->second.url;
+#endif
+}
+
+void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageGoForward(static_cast<WKPageRef>(it->second.wk_page));
+#else
+    if (it->second.history.empty() || it->second.history_index + 1 >= it->second.history.size())
+        return;
+    it->second.history_index += 1;
+    it->second.url = it->second.history[it->second.history_index];
+    it->second.title = it->second.url;
+#endif
+}
+
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+    it->second.loading = false;
+    ++it->second.load_generation;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageStopLoading(static_cast<WKPageRef>(it->second.wk_page));
+#endif
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
 }
 
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
@@ -164,18 +259,27 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
 #endif
 }
 
-void engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
+GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
 {
     auto it = engine->views.find(view);
-    if (it == engine->views.end() || !it->second.sleeping)
-        return;
+    if (it == engine->views.end())
+        return view;
+    if (!it->second.sleeping)
+        return view;
     const std::string url = it->second.url;
     const GorkHwnd parent = it->second.parent;
     GorkViewCallbacks callbacks = it->second.callbacks;
     engine_destroy_native_view(engine, view);
-    GorkHwnd woken = engine_create_native_view(engine, parent, url.c_str(), &callbacks);
-    (void)woken;
+    return engine_create_native_view(engine, parent, url.c_str(), &callbacks);
 }
+
+int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.loading ? 1 : 0;
+}
+
+void engine_prepare_destroy(GorkEngine*) {}
 
 const char* engine_webkit_version_string(void)
 {

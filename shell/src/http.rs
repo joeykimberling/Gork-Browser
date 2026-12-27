@@ -6,7 +6,7 @@ use windows::Win32::Networking::WinHttp::{
 };
 
 /// HTTPS/HTTP POST used only after an explicit Send click.
-pub fn post_json(endpoint: &str, body: &str) -> Result<u16, String> {
+pub fn post_json(endpoint: &str, body: &str, bearer_token: Option<&str>) -> Result<u16, String> {
     let url = parse_url(endpoint)?;
     unsafe {
         let session = WinHttpOpen(
@@ -48,7 +48,15 @@ pub fn post_json(endpoint: &str, body: &str) -> Result<u16, String> {
             let _ = WinHttpCloseHandle(session);
             return Err("WinHttpOpenRequest failed".into());
         }
-        let headers = wide("Content-Type: application/json\r\n");
+        let mut header = String::from("Content-Type: application/json\r\n");
+        if let Some(token) = bearer_token {
+            if !token.is_empty() {
+                header.push_str("Authorization: Bearer ");
+                header.push_str(token);
+                header.push_str("\r\n");
+            }
+        }
+        let headers = wide(&header);
         let bytes = body.as_bytes();
         let sent = WinHttpSendRequest(
             request,
@@ -124,4 +132,37 @@ fn parse_url(endpoint: &str) -> Result<ParsedUrl, String> {
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn copy_to_clipboard(hwnd: windows::Win32::Foundation::HWND, text: &str) -> bool {
+    use windows::Win32::Foundation::{HANDLE, HWND};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(mem);
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast(), wide.len());
+        let _ = GlobalUnlock(mem);
+        let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(mem.0));
+        let _ = CloseClipboard();
+        let _ = HWND::default();
+        true
+    }
 }

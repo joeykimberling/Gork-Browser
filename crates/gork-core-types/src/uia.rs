@@ -1,4 +1,4 @@
-/// Stable Win32 UI Automation identifiers required by DESIGN_SPEC v2.1
+/// Stable Win32 UI Automation identifiers required by DESIGN_SPEC v2.4
 /// and the Windows CI QA plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutomationId {
@@ -12,6 +12,9 @@ pub enum AutomationId {
     FeedbackSendButton,
     CrashRecoveryBanner,
     CrashReportReviewButton,
+    FloatingOmnibarModal,
+    EssentialsGrid,
+    GlassClaritySlider,
 }
 
 impl AutomationId {
@@ -26,6 +29,9 @@ impl AutomationId {
         Self::FeedbackSendButton,
         Self::CrashRecoveryBanner,
         Self::CrashReportReviewButton,
+        Self::FloatingOmnibarModal,
+        Self::EssentialsGrid,
+        Self::GlassClaritySlider,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -40,6 +46,9 @@ impl AutomationId {
             Self::FeedbackSendButton => "FeedbackSendButton",
             Self::CrashRecoveryBanner => "CrashRecoveryBanner",
             Self::CrashReportReviewButton => "CrashReportReviewButton",
+            Self::FloatingOmnibarModal => "FloatingOmnibarModal",
+            Self::EssentialsGrid => "EssentialsGrid",
+            Self::GlassClaritySlider => "GlassClaritySlider",
         }
     }
 }
@@ -60,4 +69,17 @@ pub mod control_id {
     pub const FORWARD_BUTTON: i32 = 1012;
     pub const RELOAD_BUTTON: i32 = 1013;
     pub const SIDEBAR_TOGGLE: i32 = 1014;
+    pub const FLOATING_OMNIBAR: i32 = 1015;
+    pub const ESSENTIALS_GRID: i32 = 1016;
+    pub const GLASS_CLARITY: i32 = 1017;
+    pub const SETTINGS_BUTTON: i32 = 1018;
+    pub const FEEDBACK_CANCEL: i32 = 1019;
+    pub const FEEDBACK_COPY: i32 = 1020;
+    pub const FEEDBACK_SUMMARY: i32 = 1021;
+    pub const FEEDBACK_DETAILS: i32 = 1022;
+    pub const CRASH_SEND: i32 = 1023;
+    pub const CRASH_COPY: i32 = 1024;
+    pub const CRASH_DISMISS: i32 = 1025;
+    pub const CRASH_NEVER: i32 = 1026;
+    pub const PIN_ESSENTIAL: i32 = 1027;
 }

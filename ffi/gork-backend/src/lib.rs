@@ -56,8 +56,14 @@ struct Api {
     reload: FnReload,
     stop: FnViewCmd,
     sleep_view: FnViewCmd,
+    #[allow(dead_code)]
     wake_view: FnViewCmd,
     view_is_sleeping: FnViewFlag,
+    view_is_loading: FnViewFlag,
+    wake_view_hwnd: FnWakeHwnd,
+    live_view: FnLiveView,
+    set_view_focused: FnSetFocused,
+    set_idle_threshold_ms: FnSetIdle,
     write_minidump: FnWriteMinidump,
     tick_idle: FnTickIdle,
 }
@@ -171,6 +177,11 @@ impl Api {
             sleep_view: *load(lib, b"gork_backend_sleep_view\0")?,
             wake_view: *load(lib, b"gork_backend_wake_view\0")?,
             view_is_sleeping: *load(lib, b"gork_backend_view_is_sleeping\0")?,
+            view_is_loading: *load(lib, b"gork_backend_view_is_loading\0")?,
+            wake_view_hwnd: *load(lib, b"gork_backend_wake_view_hwnd\0")?,
+            live_view: *load(lib, b"gork_backend_live_view\0")?,
+            set_view_focused: *load(lib, b"gork_backend_set_view_focused\0")?,
+            set_idle_threshold_ms: *load(lib, b"gork_backend_set_idle_threshold_ms\0")?,
             write_minidump: *load(lib, b"gork_backend_write_minidump\0")?,
             tick_idle: *load(lib, b"gork_backend_tick_idle\0")?,
         })
@@ -249,12 +260,31 @@ impl Backend {
         unsafe { (self.api().sleep_view)(self.raw, view.0) }
     }
 
-    pub fn wake_view(&self, view: ViewHandle) {
-        unsafe { (self.api().wake_view)(self.raw, view.0) }
+    pub fn wake_view(&self, view: ViewHandle) -> ViewHandle {
+        let hwnd = unsafe { (self.api().wake_view_hwnd)(self.raw, view.0) };
+        ViewHandle(if hwnd.is_null() { view.0 } else { hwnd })
+    }
+
+    pub fn live_view(&self, view: ViewHandle) -> ViewHandle {
+        let hwnd = unsafe { (self.api().live_view)(self.raw, view.0) };
+        ViewHandle(if hwnd.is_null() { view.0 } else { hwnd })
     }
 
     pub fn view_is_sleeping(&self, view: ViewHandle) -> bool {
         unsafe { (self.api().view_is_sleeping)(self.raw, view.0) != 0 }
+    }
+
+    pub fn view_is_loading(&self, view: ViewHandle) -> bool {
+        unsafe { (self.api().view_is_loading)(self.raw, view.0) != 0 }
+    }
+
+    pub fn set_view_focused(&self, view: ViewHandle, focused: bool) -> ViewHandle {
+        unsafe { (self.api().set_view_focused)(self.raw, view.0, i32::from(focused)) }
+        self.live_view(view)
+    }
+
+    pub fn set_idle_threshold_ms(&self, idle_threshold_ms: u32) {
+        unsafe { (self.api().set_idle_threshold_ms)(self.raw, idle_threshold_ms) }
     }
 
     pub fn tick_idle(&self, elapsed_ms: u32) {

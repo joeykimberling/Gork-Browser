@@ -16,6 +16,7 @@ void destroy_engine(GorkEngine* engine)
 {
     if (!engine)
         return;
+    engine_prepare_destroy(engine);
     while (!engine->views.empty()) {
         auto it = engine->views.begin();
         engine_destroy_native_view(engine, it->second.hwnd);
@@ -23,20 +24,42 @@ void destroy_engine(GorkEngine* engine)
     delete engine;
 }
 
-void go_back(GorkEngine*, GorkHwnd) {}
-void go_forward(GorkEngine*, GorkHwnd) {}
+void go_back(GorkEngine* engine, GorkHwnd view)
+{
+    engine_go_back_native_view(engine, view);
+}
+
+void go_forward(GorkEngine* engine, GorkHwnd view)
+{
+    engine_go_forward_native_view(engine, view);
+}
+
 void reload(GorkEngine* engine, GorkHwnd view, int)
 {
     auto it = engine->views.find(view);
     if (it != engine->views.end())
         engine_load_native_url(engine, view, it->second.url.c_str());
 }
-void stop(GorkEngine*, GorkHwnd) {}
+
+void stop(GorkEngine* engine, GorkHwnd view)
+{
+    engine_stop_native_view(engine, view);
+}
+
+GorkHwnd wake_view(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_wake_native_view(engine, view);
+}
 
 int view_is_sleeping(GorkEngine* engine, GorkHwnd view)
 {
     auto it = engine->views.find(view);
     return it != engine->views.end() && it->second.sleeping ? 1 : 0;
+}
+
+int view_is_loading(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_view_is_loading(engine, view);
 }
 
 const GorkEngineVTable kVTable = {
@@ -52,8 +75,9 @@ const GorkEngineVTable kVTable = {
     &reload,
     &stop,
     &engine_sleep_native_view,
-    &engine_wake_native_view,
+    &wake_view,
     &view_is_sleeping,
+    &view_is_loading,
     &engine_webkit_version_string,
 };
 

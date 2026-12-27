@@ -72,7 +72,12 @@ GORK_API void gork_backend_stop(GorkBackend* backend, GorkHwnd view);
 
 GORK_API void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view);
 GORK_API void gork_backend_wake_view(GorkBackend* backend, GorkHwnd view);
+GORK_API GorkHwnd gork_backend_wake_view_hwnd(GorkBackend* backend, GorkHwnd view);
+GORK_API GorkHwnd gork_backend_live_view(GorkBackend* backend, GorkHwnd view);
 GORK_API int gork_backend_view_is_sleeping(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_view_is_loading(GorkBackend* backend, GorkHwnd view);
+GORK_API void gork_backend_set_view_focused(GorkBackend* backend, GorkHwnd view, int focused);
+GORK_API void gork_backend_set_idle_threshold_ms(GorkBackend* backend, uint32_t idle_threshold_ms);
 
 GORK_API int gork_backend_write_minidump(const char* dump_dir, int qa_mode);
 GORK_API void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms);

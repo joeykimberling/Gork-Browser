@@ -1,10 +1,13 @@
 use gork_core_types::layout::{
-    CAPTION_BUTTON_HEIGHT_DIP, CAPTION_BUTTON_WIDTH_DIP, TITLEBAR_HEIGHT_DIP,
+    CAPTION_BUTTON_HEIGHT_DIP, CAPTION_BUTTON_WIDTH_DIP, CAPTION_STRIP_HEIGHT_DIP,
+    SIDEBAR_NAV_ROW_DIP,
 };
+use gork_core_types::settings::GlassBackdrop;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_SYSTEMBACKDROP_TYPE,
+    DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -14,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     NCCALCSIZE_PARAMS, WM_NCCALCSIZE,
 };
 
-pub fn apply_backdrop(hwnd: HWND, dark: bool) {
+pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
     unsafe {
         let dark_flag: i32 = i32::from(dark);
         let _ = DwmSetWindowAttribute(
@@ -23,12 +26,28 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool) {
             (&dark_flag as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
         );
-        let backdrop = DWMSBT_TABBEDWINDOW;
+        let backdrop = match backdrop {
+            GlassBackdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
+            GlassBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
+        };
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
             (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+        apply_round_corners(hwnd);
+    }
+}
+
+pub fn apply_round_corners(hwnd: HWND) {
+    unsafe {
+        let pref = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&pref as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
     }
 }
@@ -50,7 +69,7 @@ pub fn handle_nccalcsize(
     unsafe { DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam) }
 }
 
-pub fn hit_test(hwnd: HWND, lparam: LPARAM, caption_height: i32) -> LRESULT {
+pub fn hit_test(hwnd: HWND, lparam: LPARAM, sidebar_width_px: i32) -> LRESULT {
     let mut pt = POINT {
         x: (lparam.0 as i16) as i32,
         y: ((lparam.0 >> 16) as i16) as i32,
@@ -65,8 +84,7 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, caption_height: i32) -> LRESULT {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let border = scale(8, dpi);
     let caption_w = scale(CAPTION_BUTTON_WIDTH_DIP, dpi);
-    let caption_h = scale(CAPTION_BUTTON_HEIGHT_DIP, dpi);
-    let title_h = scale(caption_height.max(TITLEBAR_HEIGHT_DIP), dpi);
+    let caption_h = scale(CAPTION_BUTTON_HEIGHT_DIP.max(CAPTION_STRIP_HEIGHT_DIP), dpi);
 
     if pt.y < border {
         if pt.x < border {
@@ -93,7 +111,7 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, caption_height: i32) -> LRESULT {
         return LRESULT(HTRIGHT as isize);
     }
 
-    if pt.y < title_h && pt.y < caption_h + scale(6, dpi) {
+    if pt.y < caption_h {
         let close_left = client.right - caption_w;
         let max_left = close_left - caption_w;
         let min_left = max_left - caption_w;
@@ -105,6 +123,11 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, caption_height: i32) -> LRESULT {
         }
         if pt.x >= min_left {
             return LRESULT(HTMINBUTTON as isize);
+        }
+        // Interactive sidebar controls occupy the left nav row; keep them client hits.
+        if sidebar_width_px > 0 && pt.x < sidebar_width_px && pt.y < scale(SIDEBAR_NAV_ROW_DIP, dpi)
+        {
+            return LRESULT(HTCLIENT as isize);
         }
         return LRESULT(HTCAPTION as isize);
     }

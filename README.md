@@ -3,8 +3,8 @@
 Windows-only WebKit browser with a native Rust Win32 shell, a thin C ABI,
 and a C++20 WebKit2 backend.
 
-Phase 1 bootstrap. The shell is Windows-only. Platform-independent crates
-and the C++ core tests also run on Linux.
+Phase 2 Zen-Slim Liquid Glass shell. The shell is Windows-only. Platform-independent
+crates and the C++ core tests also run on Linux.
 
 ## Architecture
 
@@ -20,9 +20,10 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 
 - Default search: Kagi (`https://kagi.com/search?q=%s`)
 - Zero telemetry; crash/feedback payloads send only after an explicit Send click
-- Default chrome: 44 DIP MicaAlt titlebar, vertical sidebar tabs
-- `Ctrl+Shift+V` toggles horizontal top tabs; `Ctrl+B` hides the sidebar
-- `Ctrl+L` focuses the omnibar; `Ctrl+Shift+F` opens Quick Feedback
+- Default chrome: Zen-slim 216 DIP sidebar, 6 DIP Liquid Glass rim, no bulky top toolbar
+- `Ctrl+Shift+V` toggles horizontal top tabs; `Ctrl+B` / `Ctrl+Alt+C` hides the sidebar
+- `Ctrl+L` opens the floating Kagi omnibar; `Ctrl+Shift+F` opens Quick Feedback
+- Official `gork-browser.ico` is embedded in `gork-browser.exe`
 
 ## Layout
 

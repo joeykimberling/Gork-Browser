@@ -21,8 +21,9 @@ typedef struct GorkEngineVTable {
     void (*reload)(GorkEngine* engine, GorkHwnd view, int bypass_cache);
     void (*stop)(GorkEngine* engine, GorkHwnd view);
     void (*sleep_view)(GorkEngine* engine, GorkHwnd view);
-    void (*wake_view)(GorkEngine* engine, GorkHwnd view);
+    GorkHwnd (*wake_view)(GorkEngine* engine, GorkHwnd view);
     int (*view_is_sleeping)(GorkEngine* engine, GorkHwnd view);
+    int (*view_is_loading)(GorkEngine* engine, GorkHwnd view);
     const char* (*webkit_version)(void);
 } GorkEngineVTable;
 

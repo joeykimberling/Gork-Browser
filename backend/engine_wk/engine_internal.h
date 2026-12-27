@@ -2,7 +2,11 @@
 
 #include "gork_engine.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -16,6 +20,9 @@ struct EngineView {
     double scroll_y = 0;
     bool sleeping = false;
     bool loading = false;
+    uint64_t load_generation = 0;
+    std::vector<std::string> history;
+    size_t history_index = 0;
     GorkViewCallbacks callbacks {};
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
@@ -23,15 +30,31 @@ struct EngineView {
 #endif
 };
 
+struct StubPendingLoad {
+    GorkHwnd view = nullptr;
+    uint64_t generation = 0;
+    std::chrono::steady_clock::time_point due {};
+};
+
 struct GorkEngine {
     std::string user_data_dir;
     std::unordered_map<void*, EngineView> views;
+    std::mutex stub_mu;
+    std::condition_variable stub_cv;
+    std::thread stub_worker;
+    bool stub_worker_stop = false;
+    std::vector<StubPendingLoad> stub_pending;
 };
 
 GorkHwnd engine_create_native_view(GorkEngine* engine, GorkHwnd parent, const char* url, const GorkViewCallbacks* callbacks);
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect);
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url);
+void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
+void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view);
-void engine_wake_native_view(GorkEngine* engine, GorkHwnd view);
+GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view);
+int engine_view_is_loading(GorkEngine* engine, GorkHwnd view);
+void engine_prepare_destroy(GorkEngine* engine);
 const char* engine_webkit_version_string(void);

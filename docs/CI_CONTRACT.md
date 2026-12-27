@@ -8,9 +8,10 @@ those workflows should call. Do not assume extra flags.
 | Artifact | Produced by |
 | --- | --- |
 | `gork-browser.exe` | `cargo build -p gork-browser --release` |
-| `gork_backend.dll` | CMake target `gork_backend` |
+| `gork_backend.dll` | CMake target `gork_backend` (production; ignores `GORK_ENGINE_DLL`) |
 | `gork_engine_wk.dll` | CMake target `gork_engine_wk` |
 | `gork_engine_stub.dll` | Test-only CMake target `gork_engine_stub` (not packaged) |
+| `gork_backend_test.dll` | Test-only CMake target `gork_backend_test` under `tests/` (defines `GORK_ALLOW_ENGINE_OVERRIDE`; not packaged) |
 
 Place both DLLs next to `gork-browser.exe`. The shell loads them with
 `LoadLibrary`; it does not link them at compile time.
@@ -97,7 +98,8 @@ Stable Win32 control ids live in `gork_core_types::uia::control_id`.
 ## RAM audit checkpoints
 
 The shell and backend expose idle tab sleep (`TabSleepController`) and
-WebKit memory caps (`WebKitMemoryConfig`) so QA can sample:
+WebKit memory caps (`WebKitMemoryConfig`: DocumentViewer cache model,
+disabled page cache, no process prewarm, idle JS/resource trim) so QA can sample:
 
 1. R1a / R1b cold idle
 2. R2 active single tab

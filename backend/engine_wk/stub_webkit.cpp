@@ -243,6 +243,10 @@ void apply_stub_redirect(GorkEngine* engine, GorkHwnd view)
 
 }  // namespace
 
+void engine_trim_memory(GorkEngine*) {}
+
+void engine_release_shared(GorkEngine*) {}
+
 void engine_prepare_destroy(GorkEngine* engine)
 {
     if (!engine)

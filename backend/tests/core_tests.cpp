@@ -56,6 +56,12 @@ int main()
 
     auto memory = gork::WebKitMemoryConfig::defaults();
     expect(memory.memory_cache_capacity_bytes > 0, "memory cache cap");
+    expect(memory.memory_cache_capacity_bytes <= 32u * 1024u * 1024u, "memory cache stays bounded");
+    expect(!memory.page_cache_enabled, "back-forward page cache disabled by default");
+    expect(memory.page_cache_capacity == 0, "page cache capacity is zero");
+    expect(memory.use_document_viewer_cache_model, "document viewer cache model");
+    expect(!memory.prewarm_processes, "process prewarm disabled");
+    expect(memory.idle_trim_enabled, "idle memory trim enabled");
     expect(memory.release_process_on_tab_close, "release process on tab close");
 
     gork::ProfileStore store("gork-test-profile");

@@ -548,12 +548,15 @@ function Set-QaFeedbackToken {
     # The shell has no CLI/env flag for the webhook bearer token. It loads
     # Windows Credential Manager target GorkBrowser/feedback_webhook_token
     # first, then falls back to <user-data-dir>/feedback_webhook_token.local.
+    # cmdkey /pass stores a UTF-16LE blob; credentials.rs decodes that blob as
+    # UTF-8, which embeds NULs and makes WinHttpSendRequest fail. Delete any
+    # stale CredMan entry so load_token() reads the UTF-8 file instead.
     New-Item -ItemType Directory -Force -Path $UserDataDir | Out-Null
     $secretPath = Join-Path $UserDataDir 'feedback_webhook_token.local'
-    [IO.File]::WriteAllText($secretPath, $Token)
+    [IO.File]::WriteAllText($secretPath, $Token, [Text.UTF8Encoding]::new($false))
     $cmdkey = Get-Command cmdkey.exe -ErrorAction SilentlyContinue
     if ($cmdkey) {
-        & cmdkey.exe /generic:GorkBrowser/feedback_webhook_token /user:gork-qa /pass:$Token | Out-Null
+        & cmdkey.exe /delete:GorkBrowser/feedback_webhook_token 2>$null | Out-Null
     }
 }
 

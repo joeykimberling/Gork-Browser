@@ -551,12 +551,13 @@ struct MemoryCacheRemovalCookie {
     std::shared_ptr<MemoryCacheGate> gate;
 };
 
-void pump_pending_messages()
+void pump_pending_messages(bool& saw_quit, WPARAM& quit_wparam)
 {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
-            PostQuitMessage(static_cast<int>(msg.wParam));
+            saw_quit = true;
+            quit_wparam = msg.wParam;
             break;
         }
         TranslateMessage(&msg);
@@ -568,15 +569,19 @@ void drain_memory_cache_removals(GorkEngine* engine)
 {
     if (!engine || !engine->webkit.cache_gate)
         return;
+    bool saw_quit = false;
+    WPARAM quit_wparam = 0;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(kMemoryCacheDrainTimeoutMs);
     while (engine->webkit.cache_gate->pending.load(std::memory_order_acquire) > 0
            && std::chrono::steady_clock::now() < deadline) {
-        pump_pending_messages();
+        pump_pending_messages(saw_quit, quit_wparam);
         if (engine->webkit.cache_gate->pending.load(std::memory_order_acquire) <= 0)
             break;
         Sleep(1);
     }
+    if (saw_quit)
+        PostQuitMessage(static_cast<int>(quit_wparam));
 }
 
 void mark_webkit_destroying(GorkEngine* engine)

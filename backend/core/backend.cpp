@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <vector>
 
+constexpr uint32_t kIdleTrimIntervalMs = 30'000;
+
 struct GorkBackend {
     gork::ProfileStore profiles;
     gork::TabSleepController sleep;
@@ -27,7 +29,7 @@ struct GorkBackend {
     std::unordered_map<void*, void*> live_views;
     uint64_t next_tab = 1;
     uint32_t idle_since_activity_ms = 0;
-    uint32_t ms_since_trim = 0;
+    uint32_t ms_since_trim = kIdleTrimIntervalMs;
 
     GorkHwnd resolve(GorkHwnd view) const
     {
@@ -48,7 +50,6 @@ namespace {
 
 const char kVersion[] = "0.1.0";
 std::string g_webkit_version = "WebKit PORT=Win";
-constexpr uint32_t kIdleTrimIntervalMs = 30'000;
 
 void add_elapsed_ms(uint32_t& value, uint32_t elapsed_ms)
 {
@@ -69,6 +70,8 @@ void fire_trim_memory(GorkBackend* backend)
     if (!backend || !backend->engine || !backend->memory.idle_trim_enabled)
         return;
     if (!backend->loader.vtable() || !backend->loader.vtable()->trim_memory)
+        return;
+    if (backend->ms_since_trim < kIdleTrimIntervalMs)
         return;
     backend->loader.vtable()->trim_memory(backend->engine);
     backend->idle_since_activity_ms = 0;
@@ -217,15 +220,21 @@ void gork_backend_stop(GorkBackend* backend, GorkHwnd view)
 
 void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view)
 {
-    if (!backend || !backend->engine)
+    if (!backend || !backend->engine || !view)
         return;
     view = backend->resolve(view);
+    if (!view)
+        return;
     auto it = backend->view_tabs.find(view);
-    if (it != backend->view_tabs.end())
-        backend->sleep.on_blur(it->second);
-    const int already_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+    if (it == backend->view_tabs.end())
+        return;
+    backend->sleep.on_blur(it->second);
+    const int was_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+    if (was_sleeping)
+        return;
     backend->loader.vtable()->sleep_view(backend->engine, view);
-    if (!already_sleeping)
+    const int now_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+    if (!was_sleeping && now_sleeping)
         fire_trim_memory(backend);
 }
 
@@ -399,9 +408,17 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
                 backend->engine, static_cast<GorkHwnd>(view)))
             to_sleep.push_back(static_cast<GorkHwnd>(view));
     }
-    for (GorkHwnd view : to_sleep)
+    bool slept = false;
+    for (GorkHwnd view : to_sleep) {
+        const int was_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+        if (was_sleeping)
+            continue;
         backend->loader.vtable()->sleep_view(backend->engine, view);
-    if (!to_sleep.empty()) {
+        const int now_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
+        if (!was_sleeping && now_sleeping)
+            slept = true;
+    }
+    if (slept) {
         fire_trim_memory(backend);
         return;
     }

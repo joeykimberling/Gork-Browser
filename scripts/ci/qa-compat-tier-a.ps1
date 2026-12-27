@@ -186,13 +186,90 @@ try {
         Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass' -Reason "cycles=$cycles"
     }
 
+    $ramStatus = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
+    $summary.ram.status = $ramStatus
+
     $pids = Get-QaDescendantPids -RootPid $proc.Id
     $sample = @(Get-QaProcessSample -Pids $pids)
-    $summary.ram.single_tab_tree_pws_mib = Get-QaMetricSum -Rows $sample -Property private_working_set_mib
-    $summary.ram.status = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
-    Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @(
-        @{ id = 'R2'; name = 'active_single_tab'; sampled_at = Get-QaNow; processes = $sample; status = $summary.ram.status }
+    $singleTotals = Get-QaRamRoleTotals -Rows $sample
+    $summary.ram.single_tab_tree_pws_mib = $singleTotals.tree_total.private_working_set_mib
+    $summary.ram.single_tab_shell_pws_mib = $singleTotals.shell.private_working_set_mib
+    $summary.ram.single_tab_tree_ws_mib = $singleTotals.tree_total.working_set_mib
+    $summary.ram.single_tab_tree_private_bytes_mib = $singleTotals.tree_total.private_bytes_mib
+    $singleCkpt = @{
+        id         = 'R2'
+        name       = 'active_single_tab'
+        sampled_at = Get-QaNow
+        processes  = $sample
+        totals     = $singleTotals
+        tab_count  = 1
+        mode       = $mode
+        status     = $ramStatus
+    }
+
+    # Record-only 5-tab RAM checkpoint (R3). Opening extra tabs or sampling RAM
+    # must never fail the job; stub and real WebKit2 both record whatever is live.
+    $tabsOpened = 1
+    $openNotes = New-Object System.Collections.Generic.List[string]
+    if ($hwnd) {
+        for ($tabIndex = 2; $tabIndex -le 5; $tabIndex++) {
+            $opened = $false
+            try {
+                $opened = [bool](Open-QaNewTab -Hwnd $hwnd)
+            }
+            catch {
+                $openNotes.Add("tab ${tabIndex}: $($_.Exception.Message)") | Out-Null
+            }
+            if ($opened) { $tabsOpened++ }
+            else { $openNotes.Add("tab ${tabIndex}: open failed") | Out-Null }
+            $serveUntil = (Get-Date).AddSeconds(1)
+            while ((Get-Date) -lt $serveUntil) {
+                Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    }
+    else {
+        $openNotes.Add('main window missing; sampled existing process tree') | Out-Null
+    }
+    $settleUntil = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $settleUntil) {
+        Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+        Start-Sleep -Milliseconds 100
+    }
+    $proc.Refresh()
+    $multiSample = @()
+    $multiTotals = Get-QaRamRoleTotals -Rows @()
+    if (-not $proc.HasExited) {
+        $multiPids = Get-QaDescendantPids -RootPid $proc.Id
+        $multiSample = @(Get-QaProcessSample -Pids $multiPids)
+        $multiTotals = Get-QaRamRoleTotals -Rows $multiSample
+    }
+    else {
+        $openNotes.Add('process exited before 5-tab sample') | Out-Null
+    }
+    $summary.ram.multi_tab_5_tree_pws_mib = $multiTotals.tree_total.private_working_set_mib
+    $summary.ram.multi_tab_5_shell_pws_mib = $multiTotals.shell.private_working_set_mib
+    $summary.ram.multi_tab_5_tree_ws_mib = $multiTotals.tree_total.working_set_mib
+    $summary.ram.multi_tab_5_tree_private_bytes_mib = $multiTotals.tree_total.private_bytes_mib
+    $multiCkpt = @{
+        id              = 'R3'
+        name            = 'multi_tab_5'
+        sampled_at      = Get-QaNow
+        processes       = $multiSample
+        totals          = $multiTotals
+        tab_count       = 5
+        tabs_opened     = $tabsOpened
+        mode            = $mode
+        status          = 'record_only'
+        notes           = @($openNotes.ToArray())
+    }
+    Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @($singleCkpt, $multiCkpt)
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message (
+        "tier-a ram record_only: 1-tab pws=$($summary.ram.single_tab_tree_pws_mib) ws=$($summary.ram.single_tab_tree_ws_mib) private=$($summary.ram.single_tab_tree_private_bytes_mib); " +
+        "5-tab pws=$($summary.ram.multi_tab_5_tree_pws_mib) shell_pws=$($summary.ram.multi_tab_5_shell_pws_mib) ws=$($summary.ram.multi_tab_5_tree_ws_mib) private=$($summary.ram.multi_tab_5_tree_private_bytes_mib) tabs_opened=$tabsOpened mode=$mode"
     )
+    Add-QaCase -Summary $summary -Id 'A-RAM' -Status 'record_only' -Reason "1-tab/5-tab RAM recorded; tabs_opened=$tabsOpened mode=$mode" -Evidence @('ram-metrics.json')
 
     Stop-QaBrowserTree -RootPid $proc.Id
     Stop-QaHttpListener -Listener $listener

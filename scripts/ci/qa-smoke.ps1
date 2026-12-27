@@ -154,20 +154,13 @@ try {
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
     }
 
-    $shellRows = @($sample | Where-Object { $_.role -eq 'shell' })
-    $webkitRows = @($sample | Where-Object { $_.role -eq 'webkit_children' })
-    $otherRows = @($sample | Where-Object { $_.role -eq 'other' })
+    $totals = Get-QaRamRoleTotals -Rows $sample
     $ckpt = @{
         id          = 'R1a'
         name        = 'cold_idle_15s'
         sampled_at  = Get-QaNow
         processes   = $sample
-        totals      = @{
-            shell           = @{ private_working_set_mib = (Get-QaMetricSum -Rows $shellRows -Property private_working_set_mib) }
-            webkit_children = @{ private_working_set_mib = (Get-QaMetricSum -Rows $webkitRows -Property private_working_set_mib) }
-            other           = @{ private_working_set_mib = (Get-QaMetricSum -Rows $otherRows -Property private_working_set_mib) }
-            tree_total      = @{ private_working_set_mib = (Get-QaMetricSum -Rows $sample -Property private_working_set_mib) }
-        }
+        totals      = $totals
         status      = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
     }
     $summary.ram.cold_idle_15s_shell_pws_mib = $ckpt.totals.shell.private_working_set_mib

@@ -21,6 +21,7 @@ void destroy_engine(GorkEngine* engine)
         auto it = engine->views.begin();
         engine_destroy_native_view(engine, it->second.hwnd);
     }
+    engine_release_shared(engine);
     delete engine;
 }
 
@@ -63,6 +64,11 @@ int autofill_credentials(
 {
     return engine_autofill_credentials(
         engine, view, username_utf8, password_utf8, expected_origin_utf8);
+}
+
+void trim_memory(GorkEngine* engine)
+{
+    engine_trim_memory(engine);
 }
 
 void stop(GorkEngine* engine, GorkHwnd view)
@@ -126,6 +132,7 @@ const GorkEngineVTable kVTable = {
     &last_reload_bypass_cache,
     &extract_page_context,
     &autofill_credentials,
+    &trim_memory,
 };
 
 }  // namespace

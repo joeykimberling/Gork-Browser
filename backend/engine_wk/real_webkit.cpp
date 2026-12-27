@@ -19,12 +19,15 @@
 #  include <WebKit/WKBase.h>
 #  include <WebKit/WKContextConfigurationRef.h>
 #  include <WebKit/WKContext.h>
+#  include <WebKit/WKContextPrivate.h>
 #  include <WebKit/WKFramePolicyListener.h>
 #  include <WebKit/WKNavigationActionRef.h>
 #  include <WebKit/WKPageConfigurationRef.h>
 #  include <WebKit/WKPageNavigationClient.h>
 #  include <WebKit/WKPage.h>
 #  include <WebKit/WKPageStateClient.h>
+#  include <WebKit/WKPreferencesRef.h>
+#  include <WebKit/WKPreferencesRefPrivate.h>
 #  include <WebKit/WKString.h>
 #  include <WebKit/WKURL.h>
 #  include <WebKit/WKURLRequest.h>
@@ -481,6 +484,145 @@ void clear_page_clients(WKPageRef page)
     WKPageSetPageStateClient(page, nullptr);
 }
 
+WKContextRef shared_context(GorkEngine* engine)
+{
+    return engine ? static_cast<WKContextRef>(engine->webkit.context) : nullptr;
+}
+
+WKWebsiteDataStoreRef shared_store(GorkEngine* engine)
+{
+    return engine ? static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store) : nullptr;
+}
+
+WKPreferencesRef shared_preferences(GorkEngine* engine)
+{
+    return engine ? static_cast<WKPreferencesRef>(engine->webkit.preferences) : nullptr;
+}
+
+void apply_memory_policy(WKContextRef context, WKPreferencesRef prefs, const gork::WebKitMemoryConfig& memory)
+{
+    if (context) {
+        if (memory.use_document_viewer_cache_model)
+            WKContextSetCacheModel(context, kWKCacheModelDocumentViewer);
+        // Keep the default multi-process helper model. qa-smoke S4 requires
+        // WebKitWebProcess / WebKitNetworkProcess, so single-process mode stays off.
+        WKContextSetPrewarmsProcessesAutomatically(context, memory.prewarm_processes);
+    }
+    if (prefs)
+        WKPreferencesSetPageCacheEnabled(prefs, memory.page_cache_enabled);
+}
+
+bool ensure_shared_webkit(GorkEngine* engine)
+{
+    if (!engine)
+        return false;
+    if (engine->webkit.context && engine->webkit.data_store && engine->webkit.preferences)
+        return true;
+
+    const auto memory = gork::WebKitMemoryConfig::defaults();
+
+    WKWebsiteDataStoreConfigurationRef store_conf = WKWebsiteDataStoreConfigurationCreate();
+    WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateWithConfiguration(store_conf);
+    if (store_conf)
+        WKRelease(store_conf);
+
+    WKContextConfigurationRef context_conf = WKContextConfigurationCreate();
+    WKContextConfigurationSetPrewarmsProcessesAutomatically(context_conf, memory.prewarm_processes);
+    WKContextConfigurationSetUsesWebProcessCache(context_conf, false);
+    WKContextRef context = WKContextCreateWithConfiguration(context_conf);
+    if (context_conf)
+        WKRelease(context_conf);
+
+    WKPreferencesRef prefs = WKPreferencesCreate();
+    apply_memory_policy(context, prefs, memory);
+
+    engine->webkit.context = const_cast<void*>(static_cast<const void*>(context));
+    engine->webkit.data_store = const_cast<void*>(static_cast<const void*>(store));
+    engine->webkit.preferences = const_cast<void*>(static_cast<const void*>(prefs));
+    return context && store && prefs;
+}
+
+void release_shared_webkit(GorkEngine* engine)
+{
+    if (!engine)
+        return;
+    if (engine->webkit.preferences) {
+        WKRelease(static_cast<WKPreferencesRef>(engine->webkit.preferences));
+        engine->webkit.preferences = nullptr;
+    }
+    if (engine->webkit.data_store) {
+        WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
+        engine->webkit.data_store = nullptr;
+    }
+    if (engine->webkit.context) {
+        WKRelease(static_cast<WKContextRef>(engine->webkit.context));
+        engine->webkit.context = nullptr;
+    }
+}
+
+bool any_view_loading(GorkEngine* engine)
+{
+    if (!engine)
+        return false;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    for (auto& [hwnd, item] : engine->views) {
+        (void)hwnd;
+        if (item.loading && !item.sleeping && !item.destroying)
+            return true;
+    }
+    return false;
+}
+
+bool any_view_awake(GorkEngine* engine)
+{
+    if (!engine)
+        return false;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    for (auto& [hwnd, item] : engine->views) {
+        (void)hwnd;
+        if (!item.sleeping && !item.destroying)
+            return true;
+    }
+    return false;
+}
+
+void on_memory_caches_removed(void*) {}
+
+void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
+{
+    if (!engine)
+        return;
+    const auto memory = gork::WebKitMemoryConfig::defaults();
+    if (!memory.idle_trim_enabled)
+        return;
+    if (any_view_loading(engine))
+        return;
+
+    WKContextRef context = shared_context(engine);
+    if (!context)
+        return;
+
+    WKContextGarbageCollectJavaScriptObjects(context);
+
+    std::vector<WKPageRef> pages;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        for (auto& [hwnd, item] : engine->views) {
+            (void)hwnd;
+            if (item.wk_page && !item.destroying)
+                pages.push_back(static_cast<WKPageRef>(item.wk_page));
+        }
+    }
+    for (WKPageRef page : pages)
+        WKPageClearBackForwardCache(page);
+
+    if (!clear_resource_caches)
+        return;
+
+    if (WKWebsiteDataStoreRef store = shared_store(engine))
+        WKWebsiteDataStoreRemoveMemoryCaches(store, nullptr, &on_memory_caches_removed);
+}
+
 }  // namespace
 #endif
 
@@ -504,20 +646,13 @@ GorkHwnd engine_create_native_view(
 
 #if defined(_WIN32)
     WKPageRef page = nullptr;
-    auto memory = gork::WebKitMemoryConfig::defaults();
-    (void)memory;
-
-    WKWebsiteDataStoreConfigurationRef store_conf = WKWebsiteDataStoreConfigurationCreate();
-    WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateWithConfiguration(store_conf);
-    WKRelease(store_conf);
-
-    WKContextConfigurationRef context_conf = WKContextConfigurationCreate();
-    WKContextRef context = WKContextCreateWithConfiguration(context_conf);
-    WKRelease(context_conf);
+    if (!ensure_shared_webkit(engine))
+        return nullptr;
 
     WKPageConfigurationRef page_conf = WKPageConfigurationCreate();
-    WKPageConfigurationSetContext(page_conf, context);
-    WKPageConfigurationSetWebsiteDataStore(page_conf, store);
+    WKPageConfigurationSetContext(page_conf, shared_context(engine));
+    WKPageConfigurationSetWebsiteDataStore(page_conf, shared_store(engine));
+    WKPageConfigurationSetPreferences(page_conf, shared_preferences(engine));
 
     RECT rect { 0, 0, 100, 100 };
     WKViewRef wk_view = WKViewCreate(rect, page_conf, parent);
@@ -528,8 +663,6 @@ GorkHwnd engine_create_native_view(
     view.loading = true;
     install_page_clients(engine, page);
     WKRelease(page_conf);
-    WKRelease(store);
-    WKRelease(context);
 #else
     static uintptr_t next = 1;
     view.hwnd = reinterpret_cast<GorkHwnd>(next++);
@@ -832,6 +965,7 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
     }
     if (hwnd)
         ShowWindow(hwnd, SW_HIDE);
+    trim_webkit_memory(engine, true);
 #endif
 }
 
@@ -863,6 +997,24 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
 }
 
 void engine_prepare_destroy(GorkEngine*) {}
+
+void engine_release_shared(GorkEngine* engine)
+{
+#if defined(_WIN32)
+    release_shared_webkit(engine);
+#else
+    (void)engine;
+#endif
+}
+
+void engine_trim_memory(GorkEngine* engine)
+{
+#if defined(_WIN32)
+    trim_webkit_memory(engine, !any_view_awake(engine));
+#else
+    (void)engine;
+#endif
+}
 
 int engine_extract_page_context(
     GorkEngine* engine,

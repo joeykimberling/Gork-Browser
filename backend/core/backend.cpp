@@ -355,6 +355,8 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
     }
     for (GorkHwnd view : to_sleep)
         backend->loader.vtable()->sleep_view(backend->engine, view);
+    if (backend->memory.idle_trim_enabled && backend->loader.vtable()->trim_memory)
+        backend->loader.vtable()->trim_memory(backend->engine);
 }
 
 }  // extern "C"

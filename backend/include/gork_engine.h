@@ -31,6 +31,7 @@ typedef struct GorkEngineVTable {
     int (*last_reload_bypass_cache)(GorkEngine* engine, GorkHwnd view);
     int (*extract_page_context)(GorkEngine* engine, GorkHwnd view, uint32_t max_chars, char* out_buf, uint32_t out_buf_len);
     int (*autofill_credentials)(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8, const char* expected_origin_utf8);
+    void (*trim_memory)(GorkEngine* engine);
 } GorkEngineVTable;
 
 #if defined(_WIN32) && defined(GORK_ENGINE_EXPORTS)

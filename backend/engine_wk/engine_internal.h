@@ -34,6 +34,14 @@ struct EngineView {
 #endif
 };
 
+#if !defined(GORK_USE_STUB_WEBKIT)
+struct EngineWebKitShared {
+    void* context = nullptr;
+    void* data_store = nullptr;
+    void* preferences = nullptr;
+};
+#endif
+
 struct StubPendingLoad {
     GorkHwnd view = nullptr;
     uint64_t generation = 0;
@@ -49,6 +57,9 @@ struct GorkEngine {
     std::thread stub_worker;
     bool stub_worker_stop = false;
     std::vector<StubPendingLoad> stub_pending;
+#if !defined(GORK_USE_STUB_WEBKIT)
+    EngineWebKitShared webkit;
+#endif
 };
 
 GorkHwnd engine_create_native_view(GorkEngine* engine, GorkHwnd parent, const char* url, const GorkViewCallbacks* callbacks);
@@ -66,4 +77,6 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view);
 GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view);
 int engine_view_is_loading(GorkEngine* engine, GorkHwnd view);
 void engine_prepare_destroy(GorkEngine* engine);
+void engine_release_shared(GorkEngine* engine);
+void engine_trim_memory(GorkEngine* engine);
 const char* engine_webkit_version_string(void);

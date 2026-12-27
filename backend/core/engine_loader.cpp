@@ -18,10 +18,12 @@ namespace {
 
 std::filesystem::path plugin_path()
 {
+#ifdef GORK_ALLOW_ENGINE_OVERRIDE
     if (const char* override_path = std::getenv("GORK_ENGINE_DLL")) {
         if (override_path[0])
             return override_path;
     }
+#endif
 #if defined(_WIN32)
     wchar_t module_path[MAX_PATH];
     HMODULE self = nullptr;

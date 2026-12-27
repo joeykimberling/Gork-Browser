@@ -160,6 +160,9 @@ try {
         $modalHwnd = Find-QaWindowByClass -ClassName 'GorkFeedbackModal' -ProcessId $proc.Id -TimeoutSec 8
         $modalUia = Find-QaUiaElement -AutomationId 'FeedbackModal' -TimeoutSec 3
     }
+    if (-not $modalHwnd -and $modalUia) {
+        $modalHwnd = Get-QaUiaHwnd -Element $modalUia
+    }
     if (-not $modalHwnd -and -not $modalUia) {
         Add-QaCase -Summary $summary -Id 'F3' -Status 'fail' -Reason 'FeedbackModal did not appear after Ctrl+Shift+F'
         Stop-QaHttpListener -Listener $listener

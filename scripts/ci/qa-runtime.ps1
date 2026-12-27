@@ -386,15 +386,46 @@ function Find-QaWindowByClass {
     }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
-        $hwnd = [GorkQaWin]::FindWindow($ClassName, $null)
-        if ($hwnd -ne [IntPtr]::Zero) {
-            if ($ProcessId -le 0) { return [int64]$hwnd }
-            $pidOut = [uint32]0
-            [void][GorkQaWin]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
-            if ([int]$pidOut -eq $ProcessId) { return [int64]$hwnd }
+        # FindWindow($class, $null) marshals as an empty title in PowerShell, so
+        # enumerate top-level windows and match the Win32 class name instead.
+        $script:foundClassHwnd = [IntPtr]::Zero
+        $targetPid = [uint32]$ProcessId
+        $wantedClass = $ClassName
+        $callback = [GorkQaWin+EnumProc]{
+            param([IntPtr]$hWnd, [IntPtr]$lParam)
+            $sb = New-Object System.Text.StringBuilder 256
+            [void][GorkQaWin]::GetClassName($hWnd, $sb, $sb.Capacity)
+            if ($sb.ToString() -eq $wantedClass) {
+                if ($targetPid -le 0) {
+                    $script:foundClassHwnd = $hWnd
+                    return $false
+                }
+                $pidOut = [uint32]0
+                [void][GorkQaWin]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
+                if ($pidOut -eq $targetPid) {
+                    $script:foundClassHwnd = $hWnd
+                    return $false
+                }
+            }
+            return $true
+        }
+        [void][GorkQaWin]::EnumWindows($callback, [IntPtr]::Zero)
+        if ($script:foundClassHwnd -ne [IntPtr]::Zero) {
+            return [int64]$script:foundClassHwnd
         }
         Start-Sleep -Milliseconds 150
     }
+    return 0
+}
+
+function Get-QaUiaHwnd {
+    param($Element)
+    if (-not $Element) { return 0 }
+    try {
+        $handle = [int64]$Element.Current.NativeWindowHandle
+        if ($handle -gt 0) { return $handle }
+    }
+    catch { }
     return 0
 }
 

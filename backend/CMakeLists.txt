@@ -8,6 +8,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(GORK_USE_STUB_WEBKIT "Build stub gork_engine_wk without a WebKit SDK" ON)
 set(GORK_WEBKIT_SDK_DIR "" CACHE PATH "Upstream WebKit PORT=Win SDK root (include/ + lib/)")
 
+# Windows CI restores the keyed SDK and passes -DGORK_WEBKIT_SDK_DIR without
+# flipping the stub option. Prefer the real plugin whenever an SDK root is set.
+if(NOT GORK_WEBKIT_SDK_DIR STREQUAL "")
+    set(GORK_USE_STUB_WEBKIT OFF)
+    message(STATUS "GORK_WEBKIT_SDK_DIR is set; building real WebKit plugin")
+endif()
+
 if(NOT GORK_USE_STUB_WEBKIT AND GORK_WEBKIT_SDK_DIR STREQUAL "")
     message(FATAL_ERROR "Set -DGORK_WEBKIT_SDK_DIR=<path> or -DGORK_USE_STUB_WEBKIT=ON")
 endif()

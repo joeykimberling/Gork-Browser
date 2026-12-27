@@ -60,6 +60,8 @@ cmake --build backend/build --config Release
 ```
 
 `GORK_WEBKIT_SDK_DIR` must contain `include/WebKit/` headers and `lib/WebKit2.lib`.
+Passing `-DGORK_WEBKIT_SDK_DIR` selects the real plugin even if the stub option
+default is still ON, matching the Windows CI job that restores the keyed SDK.
 
 Linux can compile the stub backend and `gork_core_tests` with GCC/Clang:
 

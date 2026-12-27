@@ -533,13 +533,13 @@ int engine_autofill_credentials(
 
 extern "C" {
 
-int GorkStubAutofillCalledCount(void)
+GORK_ENGINE_API int GorkStubAutofillCalledCount(void)
 {
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
     return g_stub_autofill.called_count;
 }
 
-const char* GorkStubAutofillLastUsername(void)
+GORK_ENGINE_API const char* GorkStubAutofillLastUsername(void)
 {
     thread_local std::string copy;
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
@@ -547,13 +547,13 @@ const char* GorkStubAutofillLastUsername(void)
     return copy.c_str();
 }
 
-int GorkStubAutofillLastPasswordLen(void)
+GORK_ENGINE_API int GorkStubAutofillLastPasswordLen(void)
 {
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
     return static_cast<int>(g_stub_autofill.last_password_len);
 }
 
-int GorkStubAutofillLastJsEscapedSafely(void)
+GORK_ENGINE_API int GorkStubAutofillLastJsEscapedSafely(void)
 {
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
     return g_stub_autofill.last_js_escaped_safely;

@@ -74,7 +74,7 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
             520,
             560,
             parent,
-            crate::winutil::ctrl_id(control_id::CRASH_RECOVERY_BANNER),
+            HMENU::default(),
             None,
             None,
         )

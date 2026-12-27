@@ -1,3 +1,8 @@
+use std::time::Duration;
+
+use gork_core_types::chrome_events::{
+    awake_visible_tabs, sleep_event_for_tab, tick_visible_awake_tab,
+};
 use gork_core_types::layout::{
     glance_layout, split_layout, WindowMetrics, GLANCE_HEIGHT_RATIO, GLANCE_WIDTH_RATIO,
     SPLIT_DIVIDER_DIP,
@@ -5,7 +10,7 @@ use gork_core_types::layout::{
 use gork_core_types::sidebar::{hit_test_sidebar, sidebar_rows, SidebarHit, SidebarRow};
 use gork_core_types::{
     load_session, save_session, BrowserSession, GlancePreview, SessionSnapshot, SplitPair,
-    SplitPane, TabId,
+    SplitPane, TabId, TabSleepEvent, TabSleepPolicy, TabSleepState,
 };
 
 #[test]
@@ -78,6 +83,45 @@ fn activating_a_non_paired_tab_exits_split() {
     session.activate(third);
     assert!(session.split.is_none());
     assert_eq!(session.active, Some(third));
+}
+
+#[test]
+fn visible_split_panes_stay_awake_on_idle_tick() {
+    let mut session = BrowserSession::default();
+    session.open_tab("https://kagi.com");
+    session.activate(TabId(1));
+    session.toggle_split();
+    let awake = awake_visible_tabs(&session);
+    assert_eq!(awake.len(), 2);
+    assert!(awake.contains(&session.split.as_ref().unwrap().left_tab_id));
+    assert!(awake.contains(&session.split.as_ref().unwrap().right_tab_id));
+
+    let policy = TabSleepPolicy {
+        idle_threshold: Duration::from_secs(300),
+    };
+    for id in &awake {
+        assert_eq!(
+            sleep_event_for_tab(*id, &awake, true),
+            TabSleepEvent::Focused
+        );
+        let state = tick_visible_awake_tab(policy, TabSleepState::Awake, Duration::from_secs(301));
+        assert_eq!(state, TabSleepState::Awake);
+        assert!(!policy.should_unload(state));
+    }
+
+    let hidden = TabId(99);
+    assert_eq!(
+        sleep_event_for_tab(hidden, &awake, true),
+        TabSleepEvent::Blurred
+    );
+    let blurred = policy.transition(TabSleepState::Awake, TabSleepEvent::Blurred);
+    let slept = policy.transition(
+        blurred,
+        TabSleepEvent::Tick {
+            elapsed: Duration::from_secs(301),
+        },
+    );
+    assert_eq!(slept, TabSleepState::Sleeping);
 }
 
 #[test]

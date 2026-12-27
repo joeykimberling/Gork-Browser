@@ -169,6 +169,14 @@ pub fn run() -> windows::core::Result<()> {
                 || IsChild(hwnd, msg.hwnd).as_bool()
                 || focus == hwnd
                 || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
+            if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
+                if let Some(app) = app_mut(hwnd) {
+                    if app.session.glance.is_some() && glance_escape_scope(hwnd, &msg, app) {
+                        app.dismiss_glance();
+                        continue;
+                    }
+                }
+            }
             if for_main
                 && !accel.0.is_null()
                 && TranslateAcceleratorW(hwnd, accel, &msg as *const MSG) != 0
@@ -610,12 +618,12 @@ impl App {
     }
 
     fn refresh_live_view(&mut self) {
-        let Some(id) = self.session.active else {
-            return;
-        };
-        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
-            self.views
-                .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+        let ids = self.session.visible_tab_ids();
+        for id in ids {
+            if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                self.views
+                    .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+            }
         }
     }
 
@@ -671,8 +679,16 @@ impl App {
     }
 
     fn blur_active_view(&mut self) {
-        if let Some(id) = self.session.active {
+        for id in self.session.visible_tab_ids() {
             self.blur_view(id);
+        }
+    }
+
+    fn focus_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let live = backend.set_view_focused(view.0, true);
+            self.views.insert(id, ViewHandleWrap(live));
+            Self::show_view_hwnd(ViewHandleWrap(live));
         }
     }
 
@@ -742,9 +758,9 @@ impl App {
     }
 
     fn focus_active_view(&mut self) {
-        let Some(id) = self.session.active else {
+        if self.session.active.is_none() {
             return;
-        };
+        }
         for visible in self.session.visible_tab_ids() {
             let url = self
                 .session
@@ -753,17 +769,15 @@ impl App {
                 .unwrap_or_else(|| "about:blank".into());
             let _ = self.ensure_tab_view(visible, &url);
         }
-        if let Some(split) = self.session.split.clone() {
-            for pane_id in [split.left_tab_id, split.right_tab_id] {
-                if pane_id != id {
-                    self.blur_view(pane_id);
-                }
+        let visible = self.session.visible_tab_ids();
+        let known: Vec<TabId> = self.views.keys().copied().collect();
+        for tab_id in known {
+            if !visible.contains(&tab_id) {
+                self.blur_view(tab_id);
             }
         }
-        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
-            let live = backend.set_view_focused(view.0, true);
-            self.views.insert(id, ViewHandleWrap(live));
-            Self::show_view_hwnd(ViewHandleWrap(live));
+        for tab_id in visible {
+            self.focus_view(tab_id);
         }
         self.sync_view_visibility();
         self.layout_children();
@@ -1957,6 +1971,45 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+unsafe fn glance_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {
+    let in_tree = |root: HWND, hwnd: HWND| {
+        !root.0.is_null() && (hwnd == root || IsChild(root, hwnd).as_bool())
+    };
+    if in_tree(main, msg.hwnd) {
+        return true;
+    }
+    if let Some(chrome) = &app.glance_chrome {
+        if in_tree(chrome.header, msg.hwnd) {
+            return true;
+        }
+    }
+    if let Some(view) = app.glance_view {
+        let glance_hwnd = HWND(view.0.as_raw());
+        if in_tree(glance_hwnd, msg.hwnd) {
+            return true;
+        }
+    }
+    let focus = GetFocus();
+    if focus.0.is_null() {
+        return false;
+    }
+    if in_tree(main, focus) {
+        return true;
+    }
+    if let Some(chrome) = &app.glance_chrome {
+        if in_tree(chrome.header, focus) {
+            return true;
+        }
+    }
+    if let Some(view) = app.glance_view {
+        let glance_hwnd = HWND(view.0.as_raw());
+        if in_tree(glance_hwnd, focus) {
+            return true;
+        }
+    }
+    false
 }
 
 unsafe fn set_app(hwnd: HWND, app: *mut App) {

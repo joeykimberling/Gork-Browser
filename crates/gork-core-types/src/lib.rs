@@ -18,7 +18,8 @@ pub mod telemetry;
 pub mod uia;
 
 pub use chrome_events::{
-    on_window_activate, reload_bypass_cache, tab_index_for_vertical_click, ViewVisibilityAction,
+    awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,
+    tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
 };
 pub use cli::{parse_cli, CliArgs, CliError};
 pub use crash_meta::{

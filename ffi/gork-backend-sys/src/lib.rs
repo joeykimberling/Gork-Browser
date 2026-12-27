@@ -7,7 +7,7 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
-pub const GORK_BACKEND_ABI_VERSION: u32 = 1;
+pub const GORK_BACKEND_ABI_VERSION: u32 = 2;
 
 pub type GorkHwnd = *mut c_void;
 pub type GorkBackend = c_void;

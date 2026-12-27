@@ -4,6 +4,7 @@
 #include "secure_zero.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -243,7 +244,14 @@ void apply_stub_redirect(GorkEngine* engine, GorkHwnd view)
 
 }  // namespace
 
-void engine_trim_memory(GorkEngine*) {}
+namespace {
+std::atomic<int> g_stub_trim_count{0};
+}
+
+void engine_trim_memory(GorkEngine*)
+{
+    g_stub_trim_count.fetch_add(1, std::memory_order_relaxed);
+}
 
 void engine_release_shared(GorkEngine*) {}
 
@@ -636,6 +644,16 @@ int engine_autofill_credentials(
 }
 
 extern "C" {
+
+GORK_ENGINE_API int GorkStubTrimMemoryCount(void)
+{
+    return g_stub_trim_count.load(std::memory_order_relaxed);
+}
+
+GORK_ENGINE_API void GorkStubResetTrimMemoryCount(void)
+{
+    g_stub_trim_count.store(0, std::memory_order_relaxed);
+}
 
 GORK_ENGINE_API int GorkStubAutofillCalledCount(void)
 {

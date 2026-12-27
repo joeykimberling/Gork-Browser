@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "tab_sleep.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,8 @@ struct GorkBackend {
     std::unordered_map<void*, uint64_t> view_tabs;
     std::unordered_map<void*, void*> live_views;
     uint64_t next_tab = 1;
+    uint32_t idle_since_activity_ms = 0;
+    uint32_t ms_since_trim = 0;
 
     GorkHwnd resolve(GorkHwnd view) const
     {
@@ -45,6 +48,32 @@ namespace {
 
 const char kVersion[] = "0.1.0";
 std::string g_webkit_version = "WebKit PORT=Win";
+constexpr uint32_t kIdleTrimIntervalMs = 30'000;
+
+void add_elapsed_ms(uint32_t& value, uint32_t elapsed_ms)
+{
+    if (value > UINT32_MAX - elapsed_ms)
+        value = UINT32_MAX;
+    else
+        value += elapsed_ms;
+}
+
+void note_user_activity(GorkBackend* backend)
+{
+    if (backend)
+        backend->idle_since_activity_ms = 0;
+}
+
+void fire_trim_memory(GorkBackend* backend)
+{
+    if (!backend || !backend->engine || !backend->memory.idle_trim_enabled)
+        return;
+    if (!backend->loader.vtable() || !backend->loader.vtable()->trim_memory)
+        return;
+    backend->loader.vtable()->trim_memory(backend->engine);
+    backend->idle_since_activity_ms = 0;
+    backend->ms_since_trim = 0;
+}
 
 }  // namespace
 
@@ -117,6 +146,7 @@ GorkHwnd gork_backend_create_view(
         backend->live_views[view] = view;
         backend->sleep.on_focus(tab_id);
         backend->profiles.record_visit(url ? url : "about:blank", url ? url : "New Tab");
+        note_user_activity(backend);
     }
     return view;
 }
@@ -149,31 +179,40 @@ int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
     if (backend->adblock.url_is_blocked(url))
         return 0;
     backend->profiles.record_visit(url ? url : "", url ? url : "");
+    note_user_activity(backend);
     return backend->loader.vtable()->load_url(backend->engine, backend->resolve(view), url);
 }
 
 void gork_backend_go_back(GorkBackend* backend, GorkHwnd view)
 {
-    if (backend && backend->engine)
+    if (backend && backend->engine) {
+        note_user_activity(backend);
         backend->loader.vtable()->go_back(backend->engine, backend->resolve(view));
+    }
 }
 
 void gork_backend_go_forward(GorkBackend* backend, GorkHwnd view)
 {
-    if (backend && backend->engine)
+    if (backend && backend->engine) {
+        note_user_activity(backend);
         backend->loader.vtable()->go_forward(backend->engine, backend->resolve(view));
+    }
 }
 
 void gork_backend_reload(GorkBackend* backend, GorkHwnd view, int bypass_cache)
 {
-    if (backend && backend->engine)
+    if (backend && backend->engine) {
+        note_user_activity(backend);
         backend->loader.vtable()->reload(backend->engine, backend->resolve(view), bypass_cache);
+    }
 }
 
 void gork_backend_stop(GorkBackend* backend, GorkHwnd view)
 {
-    if (backend && backend->engine)
+    if (backend && backend->engine) {
+        note_user_activity(backend);
         backend->loader.vtable()->stop(backend->engine, backend->resolve(view));
+    }
 }
 
 void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view)
@@ -184,7 +223,10 @@ void gork_backend_sleep_view(GorkBackend* backend, GorkHwnd view)
     auto it = backend->view_tabs.find(view);
     if (it != backend->view_tabs.end())
         backend->sleep.on_blur(it->second);
+    const int already_sleeping = backend->loader.vtable()->view_is_sleeping(backend->engine, view);
     backend->loader.vtable()->sleep_view(backend->engine, view);
+    if (!already_sleeping)
+        fire_trim_memory(backend);
 }
 
 GorkHwnd gork_backend_wake_view_hwnd(GorkBackend* backend, GorkHwnd view)
@@ -196,6 +238,7 @@ GorkHwnd gork_backend_wake_view_hwnd(GorkBackend* backend, GorkHwnd view)
     uint64_t tab_id = it != backend->view_tabs.end() ? it->second : 0;
     if (tab_id)
         backend->sleep.on_focus(tab_id);
+    note_user_activity(backend);
     GorkHwnd woken = backend->loader.vtable()->wake_view(backend->engine, live);
     if (!woken)
         woken = live;
@@ -247,6 +290,7 @@ void gork_backend_set_view_focused(GorkBackend* backend, GorkHwnd view, int focu
         return;
     if (focused) {
         backend->sleep.on_focus(it->second);
+        note_user_activity(backend);
         if (backend->loader.vtable()->view_is_sleeping(backend->engine, view))
             (void)gork_backend_wake_view_hwnd(backend, view);
     } else {
@@ -344,6 +388,8 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
     if (!backend)
         return;
     backend->sleep.tick(elapsed_ms);
+    add_elapsed_ms(backend->idle_since_activity_ms, elapsed_ms);
+    add_elapsed_ms(backend->ms_since_trim, elapsed_ms);
     if (!backend->engine)
         return;
     std::vector<GorkHwnd> to_sleep;
@@ -355,8 +401,13 @@ void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
     }
     for (GorkHwnd view : to_sleep)
         backend->loader.vtable()->sleep_view(backend->engine, view);
-    if (backend->memory.idle_trim_enabled && backend->loader.vtable()->trim_memory)
-        backend->loader.vtable()->trim_memory(backend->engine);
+    if (!to_sleep.empty()) {
+        fire_trim_memory(backend);
+        return;
+    }
+    if (backend->idle_since_activity_ms >= kIdleTrimIntervalMs
+        && backend->ms_since_trim >= kIdleTrimIntervalMs)
+        fire_trim_memory(backend);
 }
 
 }  // extern "C"

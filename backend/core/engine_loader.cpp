@@ -3,6 +3,9 @@
 #include <cstdlib>
 #include <filesystem>
 
+static_assert(GORK_ENGINE_ABI_VERSION == GORK_BACKEND_ABI_VERSION,
+              "engine and backend ABI versions must stay in lockstep");
+
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
@@ -105,7 +108,7 @@ bool EngineLoader::load(std::string* error)
 #endif
 
     vtable_ = create();
-    if (!vtable_ || vtable_->abi_version != GORK_BACKEND_ABI_VERSION) {
+    if (!vtable_ || vtable_->abi_version != GORK_ENGINE_ABI_VERSION) {
         if (error)
             *error = "engine ABI mismatch";
         unload();

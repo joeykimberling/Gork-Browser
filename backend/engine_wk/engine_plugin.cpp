@@ -110,7 +110,7 @@ int url_is_blocked(GorkEngine* engine, const char* url)
 }
 
 const GorkEngineVTable kVTable = {
-    GORK_BACKEND_ABI_VERSION,
+    GORK_ENGINE_ABI_VERSION,
     &create_engine,
     &destroy_engine,
     &engine_create_native_view,

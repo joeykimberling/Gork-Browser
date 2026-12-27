@@ -6,6 +6,8 @@
 extern "C" {
 #endif
 
+#define GORK_ENGINE_ABI_VERSION 2
+
 typedef struct GorkEngine GorkEngine;
 
 typedef struct GorkEngineVTable {

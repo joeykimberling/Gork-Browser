@@ -88,6 +88,7 @@ add_executable(gork_backend_lifecycle_tests tests/backend_lifecycle_tests.cpp)
 target_include_directories(gork_backend_lifecycle_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_backend_lifecycle_tests PRIVATE gork_backend)
 if(UNIX)
+    target_link_libraries(gork_engine_wk PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
 endif()
 

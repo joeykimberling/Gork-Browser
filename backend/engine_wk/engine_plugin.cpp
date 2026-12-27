@@ -16,6 +16,7 @@ void destroy_engine(GorkEngine* engine)
 {
     if (!engine)
         return;
+    engine_prepare_destroy(engine);
     while (!engine->views.empty()) {
         auto it = engine->views.begin();
         engine_destroy_native_view(engine, it->second.hwnd);

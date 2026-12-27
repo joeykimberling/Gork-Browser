@@ -39,6 +39,12 @@ pub fn read_crash_metadata(user_data_dir: &Path) -> CrashMetadata {
         .unwrap_or_default()
 }
 
+pub fn take_crash_metadata(user_data_dir: &Path) -> CrashMetadata {
+    let meta = read_crash_metadata(user_data_dir);
+    let _ = fs::remove_file(crash_meta_path(user_data_dir));
+    meta
+}
+
 pub fn utc_iso8601_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

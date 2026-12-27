@@ -66,13 +66,18 @@ int main()
 #endif
     GorkHwnd view = gork_backend_create_view(backend, parent, "https://kagi.com", &callbacks);
     expect(view != nullptr, "view creates");
+    GorkHwnd other = gork_backend_create_view(backend, parent, "https://example.com", &callbacks);
+    expect(other != nullptr, "second tab view creates");
 
     gork_backend_set_view_focused(backend, view, 0);
+    gork_backend_set_view_focused(backend, other, 1);
     expect(!gork_backend_view_is_sleeping(backend, view), "blur does not immediately sleep");
+    expect(!gork_backend_view_is_sleeping(backend, other), "active tab stays awake");
     gork_backend_tick_idle(backend, 40);
     expect(!gork_backend_view_is_sleeping(backend, view), "idle view stays awake before threshold");
     gork_backend_tick_idle(backend, 20);
-    expect(gork_backend_view_is_sleeping(backend, view), "idle view sleeps after threshold");
+    expect(gork_backend_view_is_sleeping(backend, view), "inactive tab sleeps after threshold");
+    expect(!gork_backend_view_is_sleeping(backend, other), "active tab is not unloaded");
 
     gork_backend_set_view_focused(backend, view, 1);
     GorkHwnd live = gork_backend_live_view(backend, view);
@@ -88,6 +93,7 @@ int main()
     expect(g_loading == 0, "stop reports load finished");
 
     gork_backend_destroy_view(backend, live);
+    gork_backend_destroy_view(backend, other);
     gork_backend_destroy(backend);
 #if defined(_WIN32)
     if (parent)

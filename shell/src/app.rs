@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::ptr;
@@ -14,7 +15,7 @@ use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
     clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
-    EnvironmentInfo,
+    EnvironmentInfo, TabId,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -25,14 +26,16 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D, VK_E, VK_F, VK_L, VK_LEFT, VK_MENU,
-    VK_P, VK_Q, VK_R, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
+    GetFocus, GetKeyState, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D, VK_E, VK_F, VK_L, VK_LEFT,
+    VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    IsZoomed, KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SetTimer,
-    ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT,
-    GWLP_USERDATA, HMENU, IDC_ARROW, MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE,
+    CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
+    KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
+    TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
+    MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
     WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
     WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW,
@@ -72,7 +75,7 @@ struct App {
     horizontal_strip: HWND,
     backend_lib: Option<BackendLibrary>,
     backend: Option<Backend>,
-    view: Option<ViewHandleWrap>,
+    views: HashMap<TabId, ViewHandleWrap>,
     user_data_dir: PathBuf,
     feedback: Option<FeedbackModal>,
     omnibar_modal: Option<OmnibarModal>,
@@ -137,10 +140,25 @@ pub fn run() -> windows::core::Result<()> {
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let accel = create_accelerators();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).into() {
+            let focus = GetFocus();
+            let for_main = msg.hwnd == hwnd
+                || IsChild(hwnd, msg.hwnd).as_bool()
+                || focus == hwnd
+                || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
+            if for_main
+                && !accel.0.is_null()
+                && TranslateAcceleratorW(hwnd, accel, &msg as *const MSG) != 0
+            {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if !accel.0.is_null() {
+            let _ = DestroyAcceleratorTable(accel);
         }
         set_app(hwnd, std::ptr::null_mut());
         drop(Box::from_raw(raw));
@@ -180,7 +198,7 @@ impl App {
             horizontal_strip: HWND::default(),
             backend_lib: None,
             backend: None,
-            view: None,
+            views: HashMap::new(),
             user_data_dir,
             feedback: None,
             omnibar_modal: None,
@@ -313,20 +331,11 @@ impl App {
                             .active_tab()
                             .map(|t| t.url.clone())
                             .unwrap_or_else(|| "about:blank".into());
-                        let callbacks = GorkViewCallbacks {
-                            on_title_changed: None,
-                            on_url_changed: None,
-                            on_loading_changed: Some(on_loading_changed),
-                            user: self.hwnd.0 as *mut _,
-                        };
-                        match unsafe {
-                            backend.create_view(self.hwnd.0 as *mut _, &url, Some(&callbacks))
-                        } {
-                            Ok(view) => {
-                                self.view = Some(ViewHandleWrap(view));
-                                self.backend = Some(backend);
+                        self.backend = Some(backend);
+                        if let Some(id) = self.session.active {
+                            if let Err(err) = self.ensure_tab_view(id, &url) {
+                                self.report_backend_error(&err);
                             }
-                            Err(err) => self.report_backend_error(&err.to_string()),
                         }
                     }
                     Err(err) => self.report_backend_error(&err.to_string()),
@@ -384,12 +393,16 @@ impl App {
             let show_sidebar = vertical && sidebar > 0;
             show(self.vertical_strip, show_sidebar);
             show(self.horizontal_strip, !vertical);
+            let strip_y = self
+                .session
+                .chrome
+                .vertical_tab_strip_y(!self.session.essentials.is_empty());
             let _ = MoveWindow(
                 self.vertical_strip,
                 0,
-                scale(120, dpi),
+                scale(strip_y, dpi),
                 sidebar.max(1),
-                (client.bottom - scale(120 + SIDEBAR_FOOTER_DIP, dpi)).max(1),
+                (client.bottom - scale(strip_y + SIDEBAR_FOOTER_DIP, dpi)).max(1),
                 true,
             );
             let _ = MoveWindow(
@@ -491,18 +504,19 @@ impl App {
                 true,
             );
         }
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let Some(backend) = &self.backend {
             let content = self.session.chrome.web_content_rect(metrics);
-            backend.resize_view(
-                view.0,
-                GorkViewRect {
-                    x: scale(content.x, dpi),
-                    y: scale(content.y, dpi),
-                    width: scale(content.width, dpi),
-                    height: scale(content.height, dpi),
-                },
-            );
+            let rect = GorkViewRect {
+                x: scale(content.x, dpi),
+                y: scale(content.y, dpi),
+                width: scale(content.width, dpi),
+                height: scale(content.height, dpi),
+            };
+            for view in self.views.values() {
+                backend.resize_view(view.0, rect);
+            }
         }
+        self.sync_view_visibility();
         let _ = SIDEBAR_NAV_ROW_DIP;
     }
 
@@ -516,34 +530,122 @@ impl App {
         let _ = save_session(&self.user_data_dir, &self.session);
     }
 
+    fn active_view(&self) -> Option<ViewHandleWrap> {
+        let id = self.session.active?;
+        self.views.get(&id).copied()
+    }
+
     fn refresh_live_view(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
-            self.view = Some(ViewHandleWrap(backend.live_view(view.0)));
+        let Some(id) = self.session.active else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            self.views
+                .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+        }
+    }
+
+    fn hide_view_hwnd(view: ViewHandleWrap) {
+        unsafe {
+            let hwnd = HWND(view.0.as_raw());
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+    }
+
+    fn show_view_hwnd(view: ViewHandleWrap) {
+        unsafe {
+            let hwnd = HWND(view.0.as_raw());
+            if !hwnd.0.is_null() {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        }
+    }
+
+    fn sync_view_visibility(&self) {
+        let active = self.session.active;
+        for (id, view) in &self.views {
+            if Some(*id) == active {
+                Self::show_view_hwnd(*view);
+            } else {
+                Self::hide_view_hwnd(*view);
+            }
+        }
+    }
+
+    fn blur_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let _ = backend.set_view_focused(view.0, false);
+            Self::hide_view_hwnd(view);
         }
     }
 
     fn blur_active_view(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
-            let _ = backend.set_view_focused(view.0, false);
+        if let Some(id) = self.session.active {
+            self.blur_view(id);
         }
     }
 
-    fn focus_active_view(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
-            let live = backend.set_view_focused(view.0, true);
-            self.view = Some(ViewHandleWrap(live));
+    fn ensure_tab_view(&mut self, id: TabId, url: &str) -> Result<(), String> {
+        if self.views.contains_key(&id) {
+            return Ok(());
         }
-        self.refresh_live_view();
+        let Some(backend) = &self.backend else {
+            return Ok(());
+        };
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: None,
+            on_url_changed: None,
+            on_loading_changed: Some(on_loading_changed),
+            user: self.hwnd.0 as *mut _,
+        };
+        match unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) } {
+            Ok(view) => {
+                self.views.insert(id, ViewHandleWrap(view));
+                Ok(())
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn destroy_tab_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.remove(&id)) {
+            backend.destroy_view(view.0);
+        }
+    }
+
+    fn destroy_all_views(&mut self) {
+        if let Some(backend) = &self.backend {
+            for view in self.views.values() {
+                backend.destroy_view(view.0);
+            }
+        }
+        self.views.clear();
+    }
+
+    fn focus_active_view(&mut self) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        let url = self
+            .session
+            .active_tab()
+            .map(|t| t.url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        let _ = self.ensure_tab_view(id, &url);
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let live = backend.set_view_focused(view.0, true);
+            self.views.insert(id, ViewHandleWrap(live));
+            Self::show_view_hwnd(ViewHandleWrap(live));
+        }
+        self.sync_view_visibility();
         self.layout_children();
     }
 
     fn activate_current_tab(&mut self) {
         self.focus_active_view();
-        if let Some(url) = self.session.active_tab().map(|t| t.url.clone()) {
-            self.navigate_to(&url);
-        } else {
-            self.sync_omnibar();
-        }
+        self.sync_omnibar();
         self.persist_session();
     }
 
@@ -554,15 +656,18 @@ impl App {
             tab.loading = true;
         }
         self.loading = true;
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
-            let live = if backend.view_is_sleeping(view.0) {
-                backend.wake_view(view.0)
-            } else {
-                backend.live_view(view.0)
-            };
-            self.view = Some(ViewHandleWrap(live));
-            let _ = backend.load_url(live, url);
-            self.loading = backend.view_is_loading(live);
+        if let Some(id) = self.session.active {
+            let _ = self.ensure_tab_view(id, url);
+            if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                let live = if backend.view_is_sleeping(view.0) {
+                    backend.wake_view(view.0)
+                } else {
+                    backend.live_view(view.0)
+                };
+                self.views.insert(id, ViewHandleWrap(live));
+                let _ = backend.load_url(live, url);
+                self.loading = backend.view_is_loading(live);
+            }
         }
         if let Some(tab) = self.session.active_tab_mut() {
             tab.loading = self.loading;
@@ -588,21 +693,23 @@ impl App {
     }
 
     fn go_back(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_back(view.0);
         }
     }
 
     fn go_forward(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_forward(view.0);
         }
     }
 
     fn reload_or_stop(&mut self) {
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let live = backend.live_view(view.0);
-            self.view = Some(ViewHandleWrap(live));
+            if let Some(id) = self.session.active {
+                self.views.insert(id, ViewHandleWrap(live));
+            }
             if self.loading || backend.view_is_loading(live) {
                 backend.stop(live);
                 self.loading = false;
@@ -704,7 +811,7 @@ impl App {
             backend.tick_idle(1000);
         }
         self.refresh_live_view();
-        if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             if backend.view_is_loading(view.0) {
                 self.loading = true;
             } else if self.loading {
@@ -845,10 +952,6 @@ impl App {
                 self.open_floating_omnibar();
                 true
             }
-            VK_D if !shift => {
-                self.open_floating_omnibar();
-                true
-            }
             VK_T if !shift => {
                 self.blur_active_view();
                 self.session.open_tab("about:blank");
@@ -857,6 +960,7 @@ impl App {
             }
             VK_W => {
                 if let Some(id) = self.session.active {
+                    self.destroy_tab_view(id);
                     self.session.close_tab(id);
                     self.activate_current_tab();
                 }
@@ -889,7 +993,7 @@ impl App {
                 true
             }
             VK_R => {
-                if let (Some(backend), Some(view)) = (&self.backend, self.view) {
+                if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
                     backend.reload(view.0, shift);
                 }
                 true
@@ -955,9 +1059,12 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
-        if let (Some(backend), Some(view)) = (self.backend.as_ref(), self.view.take()) {
-            backend.destroy_view(view.0);
+        if let Some(backend) = self.backend.as_ref() {
+            for view in self.views.values() {
+                backend.destroy_view(view.0);
+            }
         }
+        self.views.clear();
         self.backend.take();
         self.backend_lib.take();
         self.painter.discard();
@@ -966,6 +1073,182 @@ impl App {
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+    }
+}
+
+const ACCEL_OMNIBAR: u16 = 2001;
+const ACCEL_NEW_TAB: u16 = 2002;
+const ACCEL_CLOSE_TAB: u16 = 2003;
+const ACCEL_SIDEBAR: u16 = 2004;
+const ACCEL_LAYOUT: u16 = 2005;
+const ACCEL_FEEDBACK: u16 = 2006;
+const ACCEL_RELOAD: u16 = 2007;
+const ACCEL_BACK: u16 = 2008;
+const ACCEL_FORWARD: u16 = 2009;
+const ACCEL_PIN: u16 = 2010;
+const ACCEL_WS_PREV: u16 = 2011;
+const ACCEL_WS_NEXT: u16 = 2012;
+const ACCEL_COMPACT: u16 = 2013;
+const ACCEL_REVEAL: u16 = 2014;
+const ACCEL_NEXT_TAB: u16 = 2015;
+const ACCEL_PREV_TAB: u16 = 2016;
+
+unsafe fn create_accelerators() -> HACCEL {
+    let entries = [
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_L.0,
+            cmd: ACCEL_OMNIBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_D.0,
+            cmd: ACCEL_OMNIBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_T.0,
+            cmd: ACCEL_NEW_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_W.0,
+            cmd: ACCEL_CLOSE_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_B.0,
+            cmd: ACCEL_SIDEBAR,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_V.0,
+            cmd: ACCEL_LAYOUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_F.0,
+            cmd: ACCEL_FEEDBACK,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_R.0,
+            cmd: ACCEL_RELOAD,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_LEFT.0,
+            cmd: ACCEL_BACK,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_RIGHT.0,
+            cmd: ACCEL_FORWARD,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_P.0,
+            cmd: ACCEL_PIN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_Q.0,
+            cmd: ACCEL_WS_PREV,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_E.0,
+            cmd: ACCEL_WS_NEXT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_C.0,
+            cmd: ACCEL_COMPACT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_S.0,
+            cmd: ACCEL_REVEAL,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_TAB.0,
+            cmd: ACCEL_NEXT_TAB,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_TAB.0,
+            cmd: ACCEL_PREV_TAB,
+        },
+    ];
+    CreateAcceleratorTableW(&entries).unwrap_or_default()
+}
+
+impl App {
+    fn handle_accel(&mut self, id: u16) -> bool {
+        match id {
+            ACCEL_OMNIBAR => self.open_floating_omnibar(),
+            ACCEL_NEW_TAB => {
+                self.blur_active_view();
+                self.session.open_tab("about:blank");
+                self.activate_current_tab();
+            }
+            ACCEL_CLOSE_TAB => {
+                if let Some(tab) = self.session.active {
+                    self.destroy_tab_view(tab);
+                    self.session.close_tab(tab);
+                    self.activate_current_tab();
+                }
+            }
+            ACCEL_SIDEBAR | ACCEL_COMPACT => {
+                self.session.toggle_sidebar();
+                self.hide_overlay();
+                self.layout_children();
+            }
+            ACCEL_LAYOUT => {
+                self.session.toggle_tab_layout();
+                self.layout_children();
+            }
+            ACCEL_FEEDBACK => self.open_feedback(),
+            ACCEL_RELOAD => {
+                if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+                    backend.reload(view.0, false);
+                }
+            }
+            ACCEL_BACK => self.go_back(),
+            ACCEL_FORWARD => self.go_forward(),
+            ACCEL_PIN => {
+                self.session.pin_active_to_essentials();
+                self.layout_children();
+            }
+            ACCEL_WS_PREV => {
+                self.blur_active_view();
+                self.session.cycle_workspace(-1);
+                self.activate_current_tab();
+            }
+            ACCEL_WS_NEXT => {
+                self.blur_active_view();
+                self.session.cycle_workspace(1);
+                self.activate_current_tab();
+            }
+            ACCEL_REVEAL => {
+                if self.session.chrome.sidebar == SidebarMode::Hidden {
+                    self.show_overlay();
+                }
+            }
+            ACCEL_NEXT_TAB => {
+                self.blur_active_view();
+                self.session.cycle(1);
+                self.activate_current_tab();
+            }
+            ACCEL_PREV_TAB => {
+                self.blur_active_view();
+                self.session.cycle(-1);
+                self.activate_current_tab();
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -1093,9 +1376,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_ACTIVATE => {
+            let state = (wparam.0 & 0xFFFF) as u32;
+            if state == WA_INACTIVE || unsafe { IsIconic(hwnd).as_bool() } {
+                app.blur_active_view();
+            } else {
+                app.focus_active_view();
+            }
+            LRESULT(0)
+        }
         WM_SIZE | WM_DPICHANGED => {
             app.painter.discard();
             app.layout_children();
+            if unsafe { IsIconic(hwnd).as_bool() } {
+                app.blur_active_view();
+            }
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
@@ -1111,11 +1406,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_COMMAND => {
-            let id = (wparam.0 & 0xFFFF) as i32;
-            if id == control_id::OMNIBAR_INPUT {
-                // EN_CHANGE / focus: open floating modal on click via LBUTTON of the edit.
+            let id = (wparam.0 & 0xFFFF) as u16;
+            if app.handle_accel(id) {
+                return LRESULT(0);
             }
-            app.handle_command(id);
+            app.handle_command(id as i32);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -1177,6 +1472,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CRASH_RESTORE => {
             if let Some(snapshot) = load_session(&app.user_data_dir) {
+                app.destroy_all_views();
                 snapshot.apply_to(&mut app.session);
                 app.activate_current_tab();
             }
@@ -1184,6 +1480,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CRASH_FRESH => {
             clear_session(&app.user_data_dir);
+            app.destroy_all_views();
             app.session = BrowserSession::default();
             app.activate_current_tab();
             LRESULT(0)

@@ -17,8 +17,8 @@ pub mod uia;
 
 pub use cli::{parse_cli, CliArgs, CliError};
 pub use crash_meta::{
-    read_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now, write_crash_metadata,
-    CrashMetadata,
+    read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,
+    write_crash_metadata, CrashMetadata,
 };
 pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,

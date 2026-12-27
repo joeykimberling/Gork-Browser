@@ -1,6 +1,6 @@
 use gork_core_types::{
-    load_session, read_crash_metadata, save_session, utc_iso8601_from_unix, write_crash_metadata,
-    BrowserSession, CrashMetadata,
+    load_session, read_crash_metadata, save_session, take_crash_metadata, utc_iso8601_from_unix,
+    write_crash_metadata, BrowserSession, CrashMetadata,
 };
 
 #[test]
@@ -33,6 +33,9 @@ fn crash_metadata_persists_iso_timestamp_and_module() {
     assert_eq!(loaded.timestamp, "1970-01-01T00:00:00Z");
     assert_eq!(loaded.faulting_module, "gork_backend.dll");
     assert_eq!(loaded.stack_summary, "qa-crash-ui");
+    let consumed = take_crash_metadata(&dir);
+    assert_eq!(consumed.faulting_module, "gork_backend.dll");
+    assert!(!dir.join("session.crash.json").exists());
 }
 
 #[test]

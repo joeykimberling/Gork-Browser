@@ -2,7 +2,11 @@
 
 #include "gork_engine.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -26,9 +30,20 @@ struct EngineView {
 #endif
 };
 
+struct StubPendingLoad {
+    GorkHwnd view = nullptr;
+    uint64_t generation = 0;
+    std::chrono::steady_clock::time_point due {};
+};
+
 struct GorkEngine {
     std::string user_data_dir;
     std::unordered_map<void*, EngineView> views;
+    std::mutex stub_mu;
+    std::condition_variable stub_cv;
+    std::thread stub_worker;
+    bool stub_worker_stop = false;
+    std::vector<StubPendingLoad> stub_pending;
 };
 
 GorkHwnd engine_create_native_view(GorkEngine* engine, GorkHwnd parent, const char* url, const GorkViewCallbacks* callbacks);
@@ -41,4 +56,5 @@ void engine_stop_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view);
 GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view);
 int engine_view_is_loading(GorkEngine* engine, GorkHwnd view);
+void engine_prepare_destroy(GorkEngine* engine);
 const char* engine_webkit_version_string(void);

@@ -58,6 +58,16 @@ fn jump_to_last_tab_with_ctrl_9() {
 }
 
 #[test]
+fn vertical_tab_strip_starts_below_essentials_grid() {
+    let session = BrowserSession::default();
+    let empty_y = session.chrome.vertical_tab_strip_y(false);
+    let with_essentials = session.chrome.vertical_tab_strip_y(true);
+    let second_row = session.chrome.essential_tile_rect(3);
+    assert!(with_essentials > second_row.y + second_row.height);
+    assert!(with_essentials > empty_y);
+}
+
+#[test]
 fn vertical_layout_places_webkit_view_beside_sidebar() {
     let session = BrowserSession::default();
     let rect = session.chrome.web_content_rect(WindowMetrics {

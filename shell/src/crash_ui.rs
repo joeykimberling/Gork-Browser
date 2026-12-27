@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
-    build_crash_payload, read_crash_metadata, CrashReportDraft, EnvironmentInfo, SendIntent,
+    build_crash_payload, take_crash_metadata, CrashReportDraft, EnvironmentInfo, SendIntent,
 };
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -81,7 +81,7 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
         .ok()?;
         apply_window_icons(hwnd);
         apply_round_corners(hwnd);
-        let meta = read_crash_metadata(&open.user_data_dir);
+        let meta = take_crash_metadata(&open.user_data_dir);
         let draft = CrashReportDraft {
             timestamp: meta.timestamp,
             faulting_module: meta.faulting_module,

@@ -279,6 +279,8 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
     return it != engine->views.end() && it->second.loading ? 1 : 0;
 }
 
+void engine_prepare_destroy(GorkEngine*) {}
+
 const char* engine_webkit_version_string(void)
 {
     return "WebKit PORT=Win";

@@ -208,4 +208,13 @@ impl ChromeLayout {
             height: ESSENTIAL_TILE_H_DIP,
         }
     }
+
+    /// Y origin of the vertical tab strip, below the 3×2 Essentials grid and workspace header.
+    pub fn vertical_tab_strip_y(self, has_essentials: bool) -> i32 {
+        let mut y = SIDEBAR_NAV_ROW_DIP + 6 + SIDEBAR_OMNIBAR_HEIGHT_DIP + 8;
+        if has_essentials {
+            y += ESSENTIAL_TILE_H_DIP * 2 + ESSENTIAL_GAP_DIP + 8;
+        }
+        y + 30
+    }
 }

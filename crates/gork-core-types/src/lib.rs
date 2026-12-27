@@ -11,13 +11,15 @@ pub mod layout;
 pub mod omnibar;
 pub mod session_store;
 pub mod settings;
+pub mod sidebar;
 pub mod tab_sleep;
 pub mod tabs;
 pub mod telemetry;
 pub mod uia;
 
 pub use chrome_events::{
-    on_window_activate, reload_bypass_cache, tab_index_for_vertical_click, ViewVisibilityAction,
+    awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,
+    tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
 };
 pub use cli::{parse_cli, CliArgs, CliError};
 pub use crash_meta::{
@@ -28,10 +30,20 @@ pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
 };
-pub use layout::{ChromeLayout, ContentRect, SidebarMode, TabLayout, WindowMetrics};
+pub use layout::{
+    clamp_split_ratio, glance_layout, rect_contains, split_layout, ChromeLayout, ContentRect,
+    GlanceLayout, SidebarMode, SplitLayout, TabLayout, WindowMetrics,
+};
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
-pub use session_store::{clear_session, load_session, save_session, SessionSnapshot};
+pub use session_store::{
+    clear_session, load_session, save_session, SessionFolderRecord, SessionSnapshot,
+    SessionSplitRecord, SessionTabRecord,
+};
 pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
+pub use sidebar::{hit_test_sidebar, sidebar_rows, SidebarHit, SidebarRow};
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
-pub use tabs::{BrowserSession, Essential, Tab, TabId, Workspace};
+pub use tabs::{
+    BrowserSession, Essential, GlancePreview, SplitPair, SplitPane, Tab, TabFolder, TabId,
+    Workspace, GLANCE_CALLBACK_TAB_ID,
+};
 pub use uia::{control_id, AutomationId};

@@ -30,13 +30,19 @@ mod credentials;
 #[cfg(windows)]
 mod feedback_ui;
 #[cfg(windows)]
+mod glance;
+#[cfg(windows)]
 mod http;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
+mod layout;
+#[cfg(windows)]
 mod omnibar_modal;
 #[cfg(windows)]
 mod settings_ui;
+#[cfg(windows)]
+mod sidebar;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]

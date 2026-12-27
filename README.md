@@ -23,6 +23,9 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 - Default chrome: Zen-slim 216 DIP sidebar, 6 DIP Liquid Glass rim, no bulky top toolbar
 - `Ctrl+Shift+V` toggles horizontal top tabs; `Ctrl+B` / `Ctrl+Alt+C` hides the sidebar
 - `Ctrl+L` opens the floating Kagi omnibar; `Ctrl+Shift+F` opens Quick Feedback
+- `Ctrl+Alt+S` toggles split view; `Ctrl+Alt+Left` / `Ctrl+Alt+Right` focus a pane
+- `Ctrl+Shift+G` opens Glance preview; `Ctrl+Shift+E` expands Glance to a tab; `Esc` closes Glance
+- `Ctrl+Alt+F` creates a tab folder from the active tab
 - Official `gork-browser.ico` is embedded in `gork-browser.exe`
 
 ## Layout

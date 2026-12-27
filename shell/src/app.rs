@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gork_adblock::load_rules;
 use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
-use gork_backend_sys::{GorkViewCallbacks, GorkViewRect};
+use gork_backend_sys::GorkViewCallbacks;
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
     SidebarMode, TabLayout, WindowMetrics, COMPACT_HOVER_EDGE_DIP, DEFAULT_WINDOW_HEIGHT_DIP,
@@ -14,10 +15,11 @@ use gork_core_types::layout::{
     SIDEBAR_NAV_ROW_DIP,
 };
 use gork_core_types::settings::BrowserSettings;
+use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
     clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
-    EnvironmentInfo, TabId,
+    EnvironmentInfo, SplitPane, TabId,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -28,8 +30,9 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D, VK_E, VK_F, VK_L, VK_LEFT,
-    VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
+    GetFocus, GetKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_B, VK_C, VK_CONTROL, VK_D,
+    VK_E, VK_ESCAPE, VK_F, VK_G, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RIGHT, VK_S,
+    VK_SHIFT, VK_T, VK_TAB, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
@@ -39,7 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
     MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
     WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
     WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -52,9 +55,15 @@ use crate::crash_ui::{
 };
 use crate::credentials::load_token;
 use crate::feedback_ui::{FeedbackModal, FeedbackOpen};
+use crate::glance::{GlanceChrome, WM_GLANCE_CLOSE, WM_GLANCE_EXPAND};
 use crate::icon::apply_window_icons;
+use crate::layout::{
+    compute_view_placement, content_rect_to_view, dip_rect_contains_px, px_to_dip,
+    split_ratio_from_pointer,
+};
 use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE};
 use crate::settings_ui::{SettingsWindow, WM_ADBLOCK_UPDATED, WM_SETTINGS_SAVED};
+use crate::sidebar::{hit_test_sidebar_px, SidebarClick};
 use crate::theme::Theme;
 use crate::titlebar::{apply_backdrop, handle_nccalcsize, hit_test, scale};
 use crate::uia::handle_getobject;
@@ -86,11 +95,15 @@ struct App {
     loading: bool,
     shutdown_done: bool,
     callback_ctxs: HashMap<TabId, *mut ViewCallbackCtx>,
+    glance_view: Option<ViewHandleWrap>,
+    glance_ctx: *mut ViewCallbackCtx,
+    glance_chrome: Option<GlanceChrome>,
+    split_dragging: bool,
 }
 
 struct ViewCallbackCtx {
     hwnd: HWND,
-    tab_id: u64,
+    tab_id: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +169,14 @@ pub fn run() -> windows::core::Result<()> {
                 || IsChild(hwnd, msg.hwnd).as_bool()
                 || focus == hwnd
                 || (!focus.0.is_null() && IsChild(hwnd, focus).as_bool());
+            if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
+                if let Some(app) = app_mut(hwnd) {
+                    if app.session.glance.is_some() && glance_escape_scope(hwnd, &msg, app) {
+                        app.dismiss_glance();
+                        continue;
+                    }
+                }
+            }
             if for_main
                 && !accel.0.is_null()
                 && TranslateAcceleratorW(hwnd, accel, &msg as *const MSG) != 0
@@ -215,6 +236,10 @@ impl App {
             loading: false,
             shutdown_done: false,
             callback_ctxs: HashMap::new(),
+            glance_view: None,
+            glance_ctx: ptr::null_mut(),
+            glance_chrome: None,
+            split_dragging: false,
         })
     }
 
@@ -531,20 +556,50 @@ impl App {
                 true,
             );
         }
-        if let Some(backend) = &self.backend {
-            let content = self.session.chrome.web_content_rect(metrics);
-            let rect = GorkViewRect {
-                x: scale(content.x, dpi),
-                y: scale(content.y, dpi),
-                width: scale(content.width, dpi),
-                height: scale(content.height, dpi),
-            };
-            for view in self.views.values() {
-                backend.resize_view(view.0, rect);
-            }
-        }
+        self.layout_web_views(dpi, metrics);
         self.sync_view_visibility();
         let _ = SIDEBAR_NAV_ROW_DIP;
+    }
+
+    fn layout_web_views(&mut self, dpi: u32, metrics: WindowMetrics) {
+        let placement = compute_view_placement(
+            self.session.chrome,
+            metrics,
+            self.session.split.as_ref(),
+            self.session.glance.is_some(),
+        );
+        if let Some(backend) = &self.backend {
+            if let Some(split) = placement.split {
+                if let Some(pair) = &self.session.split {
+                    if let Some(view) = self.views.get(&pair.left_tab_id) {
+                        backend.resize_view(view.0, content_rect_to_view(split.left, dpi));
+                    }
+                    if let Some(view) = self.views.get(&pair.right_tab_id) {
+                        backend.resize_view(view.0, content_rect_to_view(split.right, dpi));
+                    }
+                }
+            } else {
+                let rect = content_rect_to_view(placement.content, dpi);
+                for view in self.views.values() {
+                    backend.resize_view(view.0, rect);
+                }
+            }
+            if let (Some(glance), Some(view)) = (placement.glance, self.glance_view) {
+                backend.resize_view(view.0, content_rect_to_view(glance.body, dpi));
+            }
+        }
+        let glance_title = self.session.glance.as_ref().map(|g| g.title.clone());
+        if let (Some(chrome), Some(title)) = (&self.glance_chrome, glance_title.as_deref()) {
+            chrome.layout(&self.session, metrics, dpi, title);
+        } else if let Some(chrome) = &self.glance_chrome {
+            chrome.hide();
+        }
+        if let Some(view) = self.glance_view {
+            crate::glance::raise(HWND(view.0.as_raw()));
+        }
+        if let Some(chrome) = &self.glance_chrome {
+            crate::glance::raise(chrome.header);
+        }
     }
 
     fn sync_omnibar(&self) {
@@ -563,12 +618,12 @@ impl App {
     }
 
     fn refresh_live_view(&mut self) {
-        let Some(id) = self.session.active else {
-            return;
-        };
-        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
-            self.views
-                .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+        let ids = self.session.visible_tab_ids();
+        for id in ids {
+            if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                self.views
+                    .insert(id, ViewHandleWrap(backend.live_view(view.0)));
+            }
         }
     }
 
@@ -591,12 +646,19 @@ impl App {
     }
 
     fn sync_view_visibility(&self) {
-        let active = self.session.active;
+        let visible = self.session.visible_tab_ids();
         for (id, view) in &self.views {
-            if Some(*id) == active {
+            if visible.contains(id) {
                 Self::show_view_hwnd(*view);
             } else {
                 Self::hide_view_hwnd(*view);
+            }
+        }
+        if let Some(view) = self.glance_view {
+            if self.session.glance.is_some() {
+                Self::show_view_hwnd(view);
+            } else {
+                Self::hide_view_hwnd(view);
             }
         }
     }
@@ -611,11 +673,22 @@ impl App {
         for view in self.views.values() {
             Self::hide_view_hwnd(*view);
         }
+        if let Some(view) = self.glance_view {
+            Self::hide_view_hwnd(view);
+        }
     }
 
     fn blur_active_view(&mut self) {
-        if let Some(id) = self.session.active {
+        for id in self.session.visible_tab_ids() {
             self.blur_view(id);
+        }
+    }
+
+    fn focus_view(&mut self, id: TabId) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let live = backend.set_view_focused(view.0, true);
+            self.views.insert(id, ViewHandleWrap(live));
+            Self::show_view_hwnd(ViewHandleWrap(live));
         }
     }
 
@@ -628,7 +701,7 @@ impl App {
         }
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
-            tab_id: id.0,
+            tab_id: AtomicU64::new(id.0),
         }));
         self.callback_ctxs.insert(id, ctx);
         let callbacks = GorkViewCallbacks {
@@ -671,6 +744,7 @@ impl App {
     }
 
     fn destroy_all_views(&mut self) {
+        self.destroy_glance_view();
         if let Some(backend) = &self.backend {
             for view in self.views.values() {
                 backend.destroy_view(view.0);
@@ -684,19 +758,26 @@ impl App {
     }
 
     fn focus_active_view(&mut self) {
-        let Some(id) = self.session.active else {
+        if self.session.active.is_none() {
             return;
-        };
-        let url = self
-            .session
-            .active_tab()
-            .map(|t| t.url.clone())
-            .unwrap_or_else(|| "about:blank".into());
-        let _ = self.ensure_tab_view(id, &url);
-        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
-            let live = backend.set_view_focused(view.0, true);
-            self.views.insert(id, ViewHandleWrap(live));
-            Self::show_view_hwnd(ViewHandleWrap(live));
+        }
+        for visible in self.session.visible_tab_ids() {
+            let url = self
+                .session
+                .tab(visible)
+                .map(|t| t.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
+            let _ = self.ensure_tab_view(visible, &url);
+        }
+        let visible = self.session.visible_tab_ids();
+        let known: Vec<TabId> = self.views.keys().copied().collect();
+        for tab_id in known {
+            if !visible.contains(&tab_id) {
+                self.blur_view(tab_id);
+            }
+        }
+        for tab_id in visible {
+            self.focus_view(tab_id);
         }
         self.sync_view_visibility();
         self.layout_children();
@@ -944,6 +1025,154 @@ impl App {
         self.session.chrome.compact_overlay = false;
     }
 
+    fn toggle_split_view(&mut self) {
+        self.session.toggle_split();
+        if let Some(split) = self.session.split.clone() {
+            for id in [split.left_tab_id, split.right_tab_id] {
+                let url = self
+                    .session
+                    .tab(id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "about:blank".into());
+                let _ = self.ensure_tab_view(id, &url);
+            }
+        }
+        self.activate_current_tab();
+    }
+
+    fn focus_split(&mut self, pane: SplitPane) {
+        if self.session.focus_split_pane(pane) {
+            self.activate_current_tab();
+        }
+    }
+
+    fn open_glance_preview(&mut self) {
+        self.session.open_glance(None);
+        let url = self
+            .session
+            .glance
+            .as_ref()
+            .map(|g| g.url.clone())
+            .unwrap_or_else(|| "https://kagi.com".into());
+        if self.glance_chrome.is_none() {
+            self.glance_chrome = GlanceChrome::create(self.hwnd).ok();
+        }
+        if self.glance_view.is_none() {
+            let _ = self.ensure_glance_view(&url);
+        } else if let (Some(backend), Some(view)) = (&self.backend, self.glance_view) {
+            let _ = backend.load_url(view.0, &url);
+        }
+        self.layout_children();
+        self.painter.discard();
+    }
+
+    fn ensure_glance_view(&mut self, url: &str) -> Result<(), String> {
+        if self.glance_view.is_some() {
+            return Ok(());
+        }
+        if self.backend.is_none() {
+            return Ok(());
+        }
+        let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
+            hwnd: self.hwnd,
+            tab_id: AtomicU64::new(GLANCE_CALLBACK_TAB_ID),
+        }));
+        self.glance_ctx = ctx;
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: None,
+            on_url_changed: None,
+            on_loading_changed: Some(on_loading_changed),
+            user: ctx as *mut _,
+        };
+        let created = {
+            let backend = self.backend.as_ref().expect("backend");
+            unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) }
+        };
+        match created {
+            Ok(view) => {
+                self.glance_view = Some(ViewHandleWrap(view));
+                Ok(())
+            }
+            Err(err) => {
+                self.drop_glance_ctx();
+                Err(err.to_string())
+            }
+        }
+    }
+
+    fn drop_glance_ctx(&mut self) {
+        if !self.glance_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.glance_ctx));
+            }
+            self.glance_ctx = ptr::null_mut();
+        }
+    }
+
+    fn destroy_glance_view(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.glance_view.take()) {
+            backend.destroy_view(view.0);
+        }
+        self.drop_glance_ctx();
+        if let Some(chrome) = self.glance_chrome.take() {
+            chrome.destroy();
+        }
+    }
+
+    fn dismiss_glance(&mut self) {
+        self.session.dismiss_glance();
+        self.destroy_glance_view();
+        self.layout_children();
+        self.painter.discard();
+    }
+
+    fn expand_glance_to_tab(&mut self) {
+        let Some(glance) = self.session.glance.clone() else {
+            return;
+        };
+        let view = self.glance_view.take();
+        let ctx = self.glance_ctx;
+        self.glance_ctx = ptr::null_mut();
+        if let Some(chrome) = self.glance_chrome.take() {
+            chrome.destroy();
+        }
+        let Some(tab_id) = self.session.promote_glance_to_tab() else {
+            self.session.glance = Some(glance);
+            self.glance_view = view;
+            self.glance_ctx = ctx;
+            return;
+        };
+        if let Some(tab) = self.session.tab_mut(tab_id) {
+            tab.url = glance.url;
+            tab.title = glance.title;
+        }
+        if let Some(view) = view {
+            self.views.insert(tab_id, view);
+        }
+        if !ctx.is_null() {
+            unsafe {
+                (*ctx).tab_id.store(tab_id.0, Ordering::SeqCst);
+            }
+            self.callback_ctxs.insert(tab_id, ctx);
+        }
+        if view.is_none() {
+            let url = self
+                .session
+                .tab(tab_id)
+                .map(|t| t.url.clone())
+                .unwrap_or_else(|| "about:blank".into());
+            let _ = self.ensure_tab_view(tab_id, &url);
+        }
+        self.activate_current_tab();
+    }
+
+    fn create_folder_from_active(&mut self) {
+        self.session.create_folder_from_active();
+        self.layout_children();
+        self.persist_session();
+        self.painter.discard();
+    }
+
     fn handle_command(&mut self, id: i32) {
         match id {
             control_id::BACK_BUTTON => self.go_back(),
@@ -993,6 +1222,13 @@ impl App {
                 _ => {}
             }
         }
+        if vk == VK_ESCAPE {
+            if self.session.glance.is_some() {
+                self.dismiss_glance();
+                return true;
+            }
+            return false;
+        }
         if !ctrl {
             return false;
         }
@@ -1005,9 +1241,19 @@ impl App {
                     return true;
                 }
                 VK_S => {
-                    if self.session.chrome.sidebar == SidebarMode::Hidden {
-                        self.show_overlay();
-                    }
+                    self.toggle_split_view();
+                    return true;
+                }
+                VK_LEFT => {
+                    self.focus_split(SplitPane::Left);
+                    return true;
+                }
+                VK_RIGHT => {
+                    self.focus_split(SplitPane::Right);
+                    return true;
+                }
+                VK_F => {
+                    self.create_folder_from_active();
                     return true;
                 }
                 VK_Q => {
@@ -1074,6 +1320,22 @@ impl App {
                 self.open_feedback();
                 true
             }
+            VK_G if shift => {
+                self.open_glance_preview();
+                true
+            }
+            VK_E if shift => {
+                self.expand_glance_to_tab();
+                true
+            }
+            VK_ESCAPE => {
+                if self.session.glance.is_some() {
+                    self.dismiss_glance();
+                    true
+                } else {
+                    false
+                }
+            }
             VK_R if shift => {
                 self.hard_reload();
                 true
@@ -1092,59 +1354,33 @@ impl App {
         if self.session.chrome.tab_layout != TabLayout::Vertical {
             return;
         }
-        let sidebar = scale(self.session.chrome.sidebar_width(), dpi);
-        if x > sidebar {
-            return;
-        }
-        if !self.session.essentials.is_empty() {
-            for i in 0..self.session.essentials.len().min(6) {
-                let tile = self.session.chrome.essential_tile_rect(i);
-                let left = scale(tile.x, dpi);
-                let top = scale(tile.y, dpi);
-                if x >= left
-                    && x <= left + scale(tile.width, dpi)
-                    && y >= top
-                    && y <= top + scale(tile.height, dpi)
-                {
-                    self.blur_active_view();
-                    if self.session.activate_essential(i).is_some() {
-                        self.activate_current_tab();
-                    }
-                    return;
+        let (_, _, client) = self.metrics();
+        match hit_test_sidebar_px(&self.session, x, y, dpi, client.bottom) {
+            Some(SidebarClick::Essential(i)) => {
+                self.blur_active_view();
+                if self.session.activate_essential(i).is_some() {
+                    self.activate_current_tab();
                 }
             }
-        }
-        let has_essentials = !self.session.essentials.is_empty();
-        let tab_ids: Vec<TabId> = self.session.tabs.iter().map(|tab| tab.id).collect();
-        for (index, tab_id) in tab_ids.into_iter().enumerate() {
-            let row = self
-                .session
-                .chrome
-                .vertical_tab_row_rect(index, has_essentials);
-            let left = scale(row.x, dpi);
-            let top = scale(row.y, dpi);
-            if x >= left
-                && x <= left + scale(row.width, dpi)
-                && y >= top
-                && y <= top + scale(row.height, dpi)
-            {
+            Some(SidebarClick::Folder(id)) => {
+                self.session.toggle_folder_collapsed(id);
+                self.layout_children();
+                self.persist_session();
+                self.painter.discard();
+            }
+            Some(SidebarClick::Tab(tab_id)) => {
                 if self.session.active != Some(tab_id) {
                     self.blur_active_view();
                     self.session.activate(tab_id);
                     self.activate_current_tab();
                 }
-                return;
             }
-        }
-        let (_, _, client) = self.metrics();
-        let footer_y = client.bottom - scale(SIDEBAR_FOOTER_DIP, dpi);
-        if y >= footer_y {
-            let dots_left = sidebar / 2 - scale(16, dpi);
-            if x >= dots_left && x <= dots_left + scale(32, dpi) {
+            Some(SidebarClick::WorkspaceCycle) => {
                 self.blur_active_view();
                 self.session.cycle_workspace(1);
                 self.activate_current_tab();
             }
+            None => {}
         }
     }
 
@@ -1167,6 +1403,7 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
+        self.destroy_glance_view();
         self.destroy_all_views();
         self.backend.take();
         self.backend_lib.take();
@@ -1192,10 +1429,15 @@ const ACCEL_PIN: u16 = 2010;
 const ACCEL_WS_PREV: u16 = 2011;
 const ACCEL_WS_NEXT: u16 = 2012;
 const ACCEL_COMPACT: u16 = 2013;
-const ACCEL_REVEAL: u16 = 2014;
 const ACCEL_NEXT_TAB: u16 = 2015;
 const ACCEL_PREV_TAB: u16 = 2016;
 const ACCEL_HARD_RELOAD: u16 = 2017;
+const ACCEL_SPLIT: u16 = 2018;
+const ACCEL_SPLIT_LEFT: u16 = 2019;
+const ACCEL_SPLIT_RIGHT: u16 = 2020;
+const ACCEL_GLANCE: u16 = 2021;
+const ACCEL_GLANCE_EXPAND: u16 = 2022;
+const ACCEL_NEW_FOLDER: u16 = 2023;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -1277,7 +1519,32 @@ unsafe fn create_accelerators() -> HACCEL {
         ACCEL {
             fVirt: FVIRTKEY | FCONTROL | FALT,
             key: VK_S.0,
-            cmd: ACCEL_REVEAL,
+            cmd: ACCEL_SPLIT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_LEFT.0,
+            cmd: ACCEL_SPLIT_LEFT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_RIGHT.0,
+            cmd: ACCEL_SPLIT_RIGHT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_F.0,
+            cmd: ACCEL_NEW_FOLDER,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_G.0,
+            cmd: ACCEL_GLANCE,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_E.0,
+            cmd: ACCEL_GLANCE_EXPAND,
         },
         ACCEL {
             fVirt: FVIRTKEY | FCONTROL,
@@ -1341,11 +1608,12 @@ impl App {
                 self.session.cycle_workspace(1);
                 self.activate_current_tab();
             }
-            ACCEL_REVEAL => {
-                if self.session.chrome.sidebar == SidebarMode::Hidden {
-                    self.show_overlay();
-                }
-            }
+            ACCEL_SPLIT => self.toggle_split_view(),
+            ACCEL_SPLIT_LEFT => self.focus_split(SplitPane::Left),
+            ACCEL_SPLIT_RIGHT => self.focus_split(SplitPane::Right),
+            ACCEL_NEW_FOLDER => self.create_folder_from_active(),
+            ACCEL_GLANCE => self.open_glance_preview(),
+            ACCEL_GLANCE_EXPAND => self.expand_glance_to_tab(),
             ACCEL_NEXT_TAB => {
                 self.blur_active_view();
                 self.session.cycle(1);
@@ -1541,6 +1809,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 && y <= oy + scale(omni.height, dpi)
             {
                 app.open_floating_omnibar();
+            } else if app.session.glance.is_some() {
+                let (_, metrics, _) = app.metrics();
+                match crate::glance::glance_header_hit(&app.session, metrics, x, y, dpi) {
+                    Some(crate::glance::GlanceHeaderHit::Close) => app.dismiss_glance(),
+                    Some(crate::glance::GlanceHeaderHit::Expand) => app.expand_glance_to_tab(),
+                    _ => {}
+                }
+            } else if let Some(split) = app.session.split.as_ref() {
+                let (_, metrics, _) = app.metrics();
+                let panes = gork_core_types::split_layout(
+                    app.session.chrome.web_content_rect(metrics),
+                    split.ratio,
+                );
+                if dip_rect_contains_px(panes.divider, x, y, dpi) {
+                    app.split_dragging = true;
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
+                } else if dip_rect_contains_px(panes.left, x, y, dpi) {
+                    app.focus_split(SplitPane::Left);
+                } else if dip_rect_contains_px(panes.right, x, y, dpi) {
+                    app.focus_split(SplitPane::Right);
+                } else {
+                    app.handle_sidebar_click(x, y, dpi);
+                }
             } else {
                 app.handle_sidebar_click(x, y, dpi);
             }
@@ -1549,11 +1842,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let dpi = GetDpiForWindow(hwnd);
-            if app.session.chrome.sidebar == SidebarMode::Hidden
+            if app.split_dragging {
+                let (_, metrics, _) = app.metrics();
+                let content = app.session.chrome.web_content_rect(metrics);
+                let ratio = split_ratio_from_pointer(content, px_to_dip(x, dpi));
+                app.session.set_split_ratio(ratio);
+                app.layout_children();
+            } else if app.session.chrome.sidebar == SidebarMode::Hidden
                 && app.session.chrome.tab_layout == TabLayout::Vertical
                 && x <= scale(COMPACT_HOVER_EDGE_DIP, dpi)
             {
                 app.show_overlay();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if app.split_dragging {
+                app.split_dragging = false;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                app.persist_session();
             }
             LRESULT(0)
         }
@@ -1581,9 +1890,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LOADING_CHANGED => {
             let loading = wparam.0 != 0;
             let tab_id = TabId(lparam.0 as u64);
-            if app.session.set_tab_loading(tab_id, loading) && app.session.active == Some(tab_id) {
-                app.loading = loading;
+            if tab_id.0 == GLANCE_CALLBACK_TAB_ID {
+                LRESULT(0)
+            } else {
+                if app.session.set_tab_loading(tab_id, loading)
+                    && app.session.active == Some(tab_id)
+                {
+                    app.loading = loading;
+                }
+                LRESULT(0)
             }
+        }
+        WM_GLANCE_EXPAND => {
+            app.expand_glance_to_tab();
+            LRESULT(0)
+        }
+        WM_GLANCE_CLOSE => {
+            app.dismiss_glance();
             LRESULT(0)
         }
         WM_ADBLOCK_UPDATED | WM_SETTINGS_SAVED => {
@@ -1632,7 +1955,7 @@ unsafe extern "C" fn on_loading_changed(user: *mut std::ffi::c_void, loading: i3
         ctx.hwnd,
         WM_LOADING_CHANGED,
         WPARAM(loading as usize),
-        LPARAM(ctx.tab_id as isize),
+        LPARAM(ctx.tab_id.load(Ordering::SeqCst) as isize),
     );
 }
 
@@ -1648,6 +1971,45 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+unsafe fn glance_escape_scope(main: HWND, msg: &MSG, app: &App) -> bool {
+    let in_tree = |root: HWND, hwnd: HWND| {
+        !root.0.is_null() && (hwnd == root || IsChild(root, hwnd).as_bool())
+    };
+    if in_tree(main, msg.hwnd) {
+        return true;
+    }
+    if let Some(chrome) = &app.glance_chrome {
+        if in_tree(chrome.header, msg.hwnd) {
+            return true;
+        }
+    }
+    if let Some(view) = app.glance_view {
+        let glance_hwnd = HWND(view.0.as_raw());
+        if in_tree(glance_hwnd, msg.hwnd) {
+            return true;
+        }
+    }
+    let focus = GetFocus();
+    if focus.0.is_null() {
+        return false;
+    }
+    if in_tree(main, focus) {
+        return true;
+    }
+    if let Some(chrome) = &app.glance_chrome {
+        if in_tree(chrome.header, focus) {
+            return true;
+        }
+    }
+    if let Some(view) = app.glance_view {
+        let glance_hwnd = HWND(view.0.as_raw());
+        if in_tree(glance_hwnd, focus) {
+            return true;
+        }
+    }
+    false
 }
 
 unsafe fn set_app(hwnd: HWND, app: *mut App) {

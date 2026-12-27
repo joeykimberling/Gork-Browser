@@ -113,6 +113,11 @@ pub const PILL_BUTTON_PRIMARY_PRESSED_RGB: (u8, u8, u8) = (0x0E, 0xA5, 0x72);
 pub const PILL_BUTTON_PRIMARY_TEXT_RGB: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
 /// Settings Save control id, matching `settings_ui`.
 pub const SETTINGS_SAVE_BUTTON_ID: i32 = 1303;
+/// Minimum width for the Settings `Clear Saved Passwords` pill so the label
+/// fits with 8px horizontal padding and no ellipsis.
+pub const SETTINGS_CLEAR_PASSWORDS_MIN_WIDTH_DIP: i32 = 196;
+/// Import CSV pill width after the Clear Saved Passwords row was widened.
+pub const SETTINGS_IMPORT_CSV_WIDTH_DIP: i32 = 216;
 /// Settings About control id, matching `settings_ui`.
 pub const SETTINGS_ABOUT_BUTTON_ID: i32 = 1304;
 
@@ -369,16 +374,19 @@ pub fn settings_modal_button_rects(width: i32, height: i32) -> SettingsModalButt
     };
     let row_h = 28;
     let row_y = (save.y - 12 - row_h).max(16);
-    let import_w = 240.min((width - 48).max(80));
-    let clear_w = 164.min((width - import_w - 44).max(80));
+    let pad = 16;
+    let gap = 12;
+    let import_w = SETTINGS_IMPORT_CSV_WIDTH_DIP.min((width - pad * 2 - gap - 80).max(80));
+    let clear_x = pad + import_w + gap;
+    let clear_w = (width - pad - clear_x).max(80);
     let import_csv = ContentRect {
-        x: 16,
+        x: pad,
         y: row_y,
         width: import_w,
         height: row_h,
     };
     let clear_passwords = ContentRect {
-        x: import_csv.right() + 12,
+        x: clear_x,
         y: row_y,
         width: clear_w,
         height: row_h,

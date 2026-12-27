@@ -755,6 +755,15 @@ GorkHwnd engine_create_native_view(
     view.loading = true;
     install_page_clients(engine, page);
     WKRelease(page_conf);
+    // MiniBrowser marks every WKView in-window immediately. The default
+    // m_isInWindow flag is false, and a later resize discards the backing
+    // store; without this the sibling split pane stays an unpainted gray HWND.
+    WKViewSetIsInWindow(wk_view, true);
+    if (view.hwnd) {
+        ShowWindow(view.hwnd, SW_SHOW);
+        InvalidateRect(view.hwnd, nullptr, TRUE);
+        UpdateWindow(view.hwnd);
+    }
 #else
     static uintptr_t next = 1;
     view.hwnd = reinterpret_cast<GorkHwnd>(next++);
@@ -820,22 +829,37 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect)
 {
     GorkHwnd hwnd = nullptr;
+    void* wk_view = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
         if (it == engine->views.end() || it->second.sleeping)
             return;
         hwnd = it->second.hwnd;
+#if defined(_WIN32)
+        wk_view = it->second.wk_view;
+#endif
     }
 #if defined(_WIN32)
     if (hwnd) {
-        MoveWindow(hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
+        SetWindowPos(
+            hwnd,
+            nullptr,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            SWP_NOZORDER | SWP_SHOWWINDOW);
         ShowWindow(hwnd, SW_SHOW);
+        if (wk_view)
+            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
         InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
     }
 #else
     (void)rect;
     (void)hwnd;
+    (void)wk_view;
 #endif
 }
 
@@ -1039,6 +1063,7 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
 {
 #if defined(_WIN32)
     WKPageRef page = nullptr;
+    WKViewRef wk_view = nullptr;
     GorkHwnd hwnd = nullptr;
 #endif
     {
@@ -1049,11 +1074,14 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
         it->second.sleeping = true;
 #if defined(_WIN32)
         page = static_cast<WKPageRef>(it->second.wk_page);
+        wk_view = static_cast<WKViewRef>(it->second.wk_view);
         hwnd = it->second.hwnd;
         it->second.wk_page = nullptr;
 #endif
     }
 #if defined(_WIN32)
+    if (wk_view)
+        WKViewSetIsInWindow(wk_view, false);
     if (page) {
         clear_page_clients(page);
         WKPageClose(page);

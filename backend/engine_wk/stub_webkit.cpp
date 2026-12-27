@@ -304,6 +304,11 @@ GorkHwnd engine_create_native_view(
         GetModuleHandleW(nullptr),
         nullptr);
     view.hwnd = hwnd;
+    if (hwnd) {
+        ShowWindow(hwnd, SW_SHOW);
+        InvalidateRect(hwnd, nullptr, TRUE);
+        UpdateWindow(hwnd);
+    }
 #else
     static uintptr_t next = 1;
     view.hwnd = reinterpret_cast<GorkHwnd>(next++);
@@ -371,9 +376,17 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
     if (it == engine->views.end() || it->second.sleeping)
         return;
 #if defined(_WIN32)
-    MoveWindow(it->second.hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
+    SetWindowPos(
+        it->second.hwnd,
+        nullptr,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        SWP_NOZORDER | SWP_SHOWWINDOW);
     ShowWindow(it->second.hwnd, SW_SHOW);
     InvalidateRect(it->second.hwnd, nullptr, TRUE);
+    UpdateWindow(it->second.hwnd);
 #else
     (void)rect;
 #endif
@@ -548,6 +561,8 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
         url = it->second.url;
 #if defined(_WIN32)
         ShowWindow(it->second.hwnd, SW_SHOW);
+        InvalidateRect(it->second.hwnd, nullptr, TRUE);
+        UpdateWindow(it->second.hwnd);
 #endif
     }
     engine_load_native_url(engine, view, url.c_str());

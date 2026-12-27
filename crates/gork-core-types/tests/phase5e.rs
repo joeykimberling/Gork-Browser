@@ -82,8 +82,9 @@ fn acrylic_glass_tokens_and_backdrop_match_phase_5e() {
     assert!(titlebar.contains("DwmExtendFrameIntoClientArea"));
     assert!(titlebar.contains("cxLeftWidth: -1"));
     assert!(
-        !titlebar.contains("SetWindowCompositionAttribute"),
-        "SetWindowCompositionAttribute conflicts with DWMWA_SYSTEMBACKDROP_TYPE"
+        titlebar.contains("if applied_hr.is_err()")
+            && titlebar.contains("SetWindowCompositionAttribute"),
+        "accent-policy Acrylic is only a fallback when DWMWA_SYSTEMBACKDROP_TYPE fails"
     );
 
     let optical = read_repo("shell/src/optical_glass.rs");
@@ -144,6 +145,12 @@ fn settings_modal_button_rects_never_overlap() {
             "Settings buttons overlap at {w}x{h}: {rects:?}"
         );
         assert!(rects.clear_passwords.right() <= w);
+        if w >= SETTINGS_WIDTH_DIP {
+            assert!(
+                rects.clear_passwords.width >= 196,
+                "Clear Saved Passwords needs room for the full label at {w}x{h}"
+            );
+        }
         assert!(rects.save.right() <= w);
         assert!(rects.save.bottom() <= h);
         assert!(rects.clear_passwords.bottom() <= rects.save.y);

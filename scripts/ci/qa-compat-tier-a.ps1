@@ -2,6 +2,10 @@
 <#
 .SYNOPSIS
   PR-gating Tier A compatibility job against a local fixture server.
+.NOTES
+  A-SMOKE requires a real page load in mode=real. In mode=stub the stub
+  engine never fetches the fixture, so page-load cases are skipped with
+  reason stub_webkit_mode instead of passing on window existence.
 #>
 [CmdletBinding()]
 param(
@@ -53,20 +57,34 @@ try {
 
     $port = 8765
     $log = Join-Path $ArtifactRoot 'logs\fixture-server-requests.jsonl'
+    $resultPath = Join-Path $ArtifactRoot 'logs\fixture-result.json'
+    if (Test-Path $log) { Remove-Item -Force $log }
+    if (Test-Path $resultPath) { Remove-Item -Force $resultPath }
     $listener = [System.Net.HttpListener]::new()
     $listener.Prefixes.Add("http://127.0.0.1:$port/")
     $listener.Start()
 
     function Serve-PendingFixtures {
-        param($Listener, $Root, $Log)
+        param($Listener, $Root, $Log, $ResultPath)
         while ($true) {
             $ctx = Get-QaHttpContext -Listener $Listener -WaitMs 0
             if (-not $ctx) { break }
             $req = $ctx.Request
             $path = $req.Url.AbsolutePath
-            (@{ t = (Get-Date).ToString('o'); method = $req.HttpMethod; path = $path; ua = $req.UserAgent } | ConvertTo-Json -Compress) | Add-Content $Log
+            $body = ''
+            if ($req.HasEntityBody) {
+                $reader = New-Object IO.StreamReader($req.InputStream, $req.ContentEncoding)
+                $body = $reader.ReadToEnd()
+            }
+            (@{ t = (Get-Date).ToString('o'); method = $req.HttpMethod; path = $path; ua = $req.UserAgent; body = $body } | ConvertTo-Json -Compress) | Add-Content $Log
             $res = $ctx.Response
-            if ($path -eq '/__result' -or $path -eq '/__console') {
+            if ($path -eq '/__result') {
+                if ($body) { [IO.File]::WriteAllText($ResultPath, $body) }
+                $res.StatusCode = 204
+                $res.Close()
+                continue
+            }
+            if ($path -eq '/__console') {
                 $res.StatusCode = 204
                 $res.Close()
                 continue
@@ -89,9 +107,9 @@ try {
     $url = "http://127.0.0.1:$port/smoke.html"
     $proc = Start-QaBrowser -Exe $exe -UserDataDir $profile -Url $url
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
-    $serveUntil = (Get-Date).AddSeconds(5)
+    $serveUntil = (Get-Date).AddSeconds(8)
     while ((Get-Date) -lt $serveUntil) {
-        Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log
+        Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
         Start-Sleep -Milliseconds 100
     }
     if (-not $hwnd) {
@@ -100,18 +118,45 @@ try {
         Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'fail'
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
     }
+
+    $modeInfo = Get-QaWebKitMode -Exe $exe -ProcessId $proc.Id
+    $mode = [string]$modeInfo.mode
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "tier-a: webkit mode=$mode webkit2=$($modeInfo.webkit2_dll)"
+    Add-QaCase -Summary $summary -Id 'A-MODE' -Status 'pass' -Reason $mode -Evidence @('OPS_BOOTSTRAP.txt')
+
     $shot = Join-Path $ArtifactRoot 'screenshots\tiera_smoke.png'
     [void](Invoke-QaCapture -Hwnd $hwnd -OutPath $shot)
-    Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'pass' -Evidence @('screenshots/', 'logs/fixture-server-requests.jsonl')
+    $evidence = Get-QaFixtureEvidence -LogPath $log -ResultPath $resultPath
 
-    $cycles = 5
+    if ($mode -eq 'real') {
+        if (-not $evidence.loaded) {
+            Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'fail' -Reason 'mode=real requires fixture GET and /__result' -Evidence @('screenshots/', 'logs/fixture-server-requests.jsonl', 'logs/fixture-result.json')
+            Stop-QaHttpListener -Listener $listener
+            Stop-QaBrowserTree -RootPid $proc.Id
+            Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
+        }
+        if ($evidence.result -and [string]$evidence.result.status -ne 'PASS') {
+            Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'fail' -Reason "fixture /__result status=$($evidence.result.status)" -Evidence @('logs/fixture-result.json')
+            Stop-QaHttpListener -Listener $listener
+            Stop-QaBrowserTree -RootPid $proc.Id
+            Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
+        }
+        Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'pass' -Evidence @('screenshots/', 'logs/fixture-server-requests.jsonl', 'logs/fixture-result.json')
+    }
+    else {
+        Add-QaCase -Summary $summary -Id 'A-SMOKE' -Status 'skipped' -Reason 'stub_webkit_mode' -Evidence @('screenshots/', 'logs/fixture-server-requests.jsonl')
+        Add-QaCase -Summary $summary -Id 'A-PAGELOAD' -Status 'skipped' -Reason 'stub_webkit_mode' -Evidence @('logs/fixture-server-requests.jsonl')
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'tier-a: stub engine does not fetch fixtures; A-SMOKE skipped'
+    }
+
+    $cycles = 20
     for ($i = 1; $i -le $cycles; $i++) {
         Stop-QaBrowserTree -RootPid $proc.Id
         $proc = Start-QaBrowser -Exe $exe -UserDataDir $profile -Url $url
         $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
         $serveUntil = (Get-Date).AddSeconds(3)
         while ((Get-Date) -lt $serveUntil) {
-            Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log
+            Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
             Start-Sleep -Milliseconds 100
         }
         if (-not $hwnd) {
@@ -119,8 +164,22 @@ try {
             Add-QaCase -Summary $summary -Id "A-CYCLE-$i" -Status 'fail'
             Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitCrash
         }
+        if ($mode -eq 'real') {
+            $cycleEvidence = Get-QaFixtureEvidence -LogPath $log -ResultPath $resultPath
+            if (-not $cycleEvidence.loaded) {
+                Stop-QaHttpListener -Listener $listener
+                Stop-QaBrowserTree -RootPid $proc.Id
+                Add-QaCase -Summary $summary -Id "A-CYCLE-$i" -Status 'fail' -Reason 'mode=real cycle missing fixture page load'
+                Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
+            }
+        }
     }
-    Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass'
+    if ($mode -eq 'stub') {
+        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass' -Reason 'relaunch stress only; page load skipped in stub_webkit_mode'
+    }
+    else {
+        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass'
+    }
 
     $pids = Get-QaDescendantPids -RootPid $proc.Id
     $sample = @(Get-QaProcessSample -Pids $pids)
@@ -133,6 +192,9 @@ try {
     Stop-QaBrowserTree -RootPid $proc.Id
     Stop-QaHttpListener -Listener $listener
 
+    if (Test-QaSummaryFailed -Summary $summary) {
+        Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
+    }
     Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode 0
 }
 catch {

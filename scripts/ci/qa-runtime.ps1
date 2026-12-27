@@ -242,9 +242,12 @@ public static class GorkQaWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_NULL = 0x0000;
+    public const uint WM_COMMAND = 0x0111;
     public const uint BM_CLICK = 0x00F5;
+    public const int BN_CLICKED = 0;
     public const int SW_RESTORE = 9;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const byte VK_SHIFT = 0x10;
@@ -318,8 +321,8 @@ function Start-QaBrowser {
     }
     if ($args.Count -gt 0) { $start.ArgumentList = $args }
     if ($LogPath) {
-        $start.RedirectStandardError = $true
-        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = "$LogPath.stderr.txt"
+        $start.RedirectStandardOutput = "$LogPath.stdout.txt"
         $start.NoNewWindow = $false
     }
     return Start-Process @start
@@ -616,16 +619,33 @@ function Test-QaScreenshot {
     }
 }
 
+function Test-QaWindowExists {
+    param([long]$Hwnd)
+    if ($Hwnd -le 0) { return $false }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    return [GorkQaWin]::IsWindow([IntPtr]$Hwnd)
+}
+
 function Invoke-QaClickControl {
     param(
         [long]$ParentHwnd,
         [int]$ControlId
     )
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    # PostMessage so the click handler can POST without deadlocking the harness
-    # HttpListener, which is pumped on this same thread.
-    [void][GorkQaWin]::PostMessage($child, [GorkQaWin]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+    # BM_CLICK on an inactive overlapped window often never notifies the parent.
+    # feedback_ui.rs / crash_ui.rs dispatch WM_COMMAND by LOWORD(wParam) only, so
+    # posting WM_COMMAND with MAKEWPARAM(id, BN_CLICKED) reaches send() reliably.
+    # Post rather than Send so the UI thread can WinHttp POST while this harness
+    # pumps the mock HttpListener.
+    Invoke-QaFocusWindow -Hwnd $ParentHwnd
+    $wparam = [IntPtr](($ControlId -band 0xFFFF) -bor (([GorkQaWin]::BN_CLICKED -band 0xFFFF) -shl 16))
+    [void][GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
     return $true
 }
 
@@ -990,14 +1010,22 @@ function Write-QaAuditSummaries {
         $raw = Read-QaJsonFile -Path $file.path
         if ($null -eq $raw) { continue }
         $text = $raw.Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) { $text = '[]' }
         if ($file.redact) { $text = Protect-QaAuthorizationText -Text $text }
         $compact = $text
         try {
             $parsed = $text | ConvertFrom-Json
-            $compact = ($parsed | ConvertTo-Json -Compress -Depth 8)
+            if ($null -eq $parsed) {
+                $compact = '[]'
+            }
+            else {
+                $compact = ($parsed | ConvertTo-Json -Compress -Depth 8)
+                if ([string]::IsNullOrWhiteSpace([string]$compact)) { $compact = $text }
+            }
             if ($file.redact) { $compact = Protect-QaAuthorizationText -Text $compact }
         }
         catch { }
+        if ([string]::IsNullOrWhiteSpace([string]$compact)) { $compact = '[]' }
         Write-Host ("QA_JSON {0} {1}" -f $file.name, $compact)
         [void]$md.AppendLine(('### {0}' -f $file.name))
         [void]$md.AppendLine("")

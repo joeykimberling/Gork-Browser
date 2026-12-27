@@ -104,11 +104,50 @@ function Wait-QaFeedbackRequests {
     }
 }
 
+function Write-QaFeedbackDiagnostics {
+    param(
+        [long]$ModalHwnd = 0,
+        [string]$LogPrefix = '',
+        [string]$Reason = ''
+    )
+    $summaryText = ''
+    $detailsText = ''
+    $previewText = ''
+    $statusText = ''
+    $modalAlive = $false
+    if ($ModalHwnd -gt 0 -and (Test-QaWindowExists -Hwnd $ModalHwnd)) {
+        $modalAlive = $true
+        $summaryText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1021)
+        $detailsText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1022)
+        $previewText = [string](Get-QaControlText -ParentHwnd $ModalHwnd -ControlId 1109)
+        $statusText = Get-QaWindowTitle -Hwnd $ModalHwnd
+    }
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback-diag: reason=$Reason modal_alive=$modalAlive title='$statusText' summary='$summaryText' details='$detailsText'")
+    if ($previewText) {
+        $previewOneLine = ($previewText -replace '\s+', ' ').Trim()
+        if ($previewOneLine.Length -gt 400) { $previewOneLine = $previewOneLine.Substring(0, 400) }
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback-diag: preview=$previewOneLine"
+    }
+    foreach ($suffix in @('.stdout.txt', '.stderr.txt')) {
+        $path = "$LogPrefix$suffix"
+        if ($LogPrefix -and (Test-Path -LiteralPath $path)) {
+            $tail = @(Get-Content -LiteralPath $path -Tail 40 -ErrorAction SilentlyContinue)
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("feedback-diag: $path tail=" + (($tail -join ' | ')))
+        }
+    }
+}
+
 function Stop-QaFeedbackJob {
     param(
         [int]$ProcessId = 0,
-        [int]$ExitCode
+        [int]$ExitCode,
+        [long]$ModalHwnd = 0,
+        [string]$LogPrefix = '',
+        [string]$Reason = ''
     )
+    if ($Reason -or $ModalHwnd -gt 0 -or $LogPrefix) {
+        Write-QaFeedbackDiagnostics -ModalHwnd $ModalHwnd -LogPrefix $LogPrefix -Reason $Reason
+    }
     Stop-QaHttpListener -Listener $listener
     if ($ProcessId) { Stop-QaBrowserTree -RootPid $ProcessId }
     Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $ExitCode
@@ -137,7 +176,10 @@ try {
     if (Test-Path $profile) { Remove-Item -Recurse -Force $profile }
     Set-QaFeedbackToken -UserDataDir $profile -Token $feedbackToken
     $endpoint = "http://127.0.0.1:$port/feedback"
-    $proc = Start-QaBrowser -Exe $exe -UserDataDir $profile -ExtraArgs @("--feedback-endpoint=$endpoint")
+    $browserLog = Join-Path $ArtifactRoot 'logs\feedback-browser'
+    $tokenFile = Join-Path $profile 'feedback_webhook_token.local'
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: endpoint=$endpoint token_file=$tokenFile token_file_present=$(Test-Path -LiteralPath $tokenFile)"
+    $proc = Start-QaBrowser -Exe $exe -UserDataDir $profile -ExtraArgs @("--feedback-endpoint=$endpoint") -LogPath $browserLog
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: launched pid $($proc.Id)"
     $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: hwnd $hwnd"
@@ -195,19 +237,26 @@ try {
         $secretDetails = "Authorization: Bearer abc`npassword=hunter2`nQA opt-in send"
         $summarySet = Set-QaControlText -ParentHwnd $modalHwnd -ControlId 1021 -Text $secretSummary
         $detailsSet = Set-QaControlText -ParentHwnd $modalHwnd -ControlId 1022 -Text $secretDetails
+        $summaryRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1021)
+        $detailsRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1022)
+        $previewRead = [string](Get-QaControlText -ParentHwnd $modalHwnd -ControlId 1109)
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: readback summary='$summaryRead' details='$detailsRead' preview_len=$($previewRead.Length)"
         if (-not $summarySet -or -not $detailsSet) {
             Add-QaCase -Summary $summary -Id 'F4' -Status 'fail' -Reason "Set-QaControlText failed summary=$summarySet details=$detailsSet (expected FEEDBACK_SUMMARY=1021 FEEDBACK_DETAILS=1022)"
-            Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert
+            Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'set-text-failed'
         }
         $sendUia = Find-QaUiaElement -Hwnd $modalHwnd -AutomationId 'FeedbackSendButton' -TimeoutSec 2
         if ($sendUia) {
-            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: FeedbackSendButton UIA found; clicking via BM_CLICK to keep the mock listener pumping'
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: FeedbackSendButton UIA found; posting WM_COMMAND BN_CLICKED to the modal'
         }
         $clicked = Invoke-QaClickControl -ParentHwnd $modalHwnd -ControlId 1008
         if (-not $clicked) {
             Add-QaCase -Summary $summary -Id 'F4' -Status 'fail' -Reason 'FeedbackSendButton was not clickable'
-            Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert
+            Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'send-not-clickable'
         }
+        Start-Sleep -Milliseconds 300
+        Receive-FeedbackMock -Listener $listener -Items $items
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "feedback: modal_alive_after_send=$(Test-QaWindowExists -Hwnd $modalHwnd)"
         Add-QaCase -Summary $summary -Id 'F4' -Status 'pass'
     }
     else {
@@ -225,7 +274,7 @@ try {
             Add-QaCase -Summary $summary -Id $id -Status 'fail' -Reason '0 POSTs after Send' -Evidence @('feedback-mock/requests.json')
         }
         Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: no POST after Send; failing F5-F8'
-        Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert
+        Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'zero-posts-after-send'
     }
 
     $post = $afterSend[0]
@@ -242,7 +291,7 @@ try {
         else {
             Add-QaCase -Summary $summary -Id 'F6' -Status 'fail' -Reason 'Authorization: Bearer header missing or mismatched' -Evidence @('feedback-mock/requests.json')
         }
-        Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert
+        Stop-QaFeedbackJob -ProcessId $proc.Id -ExitCode $script:QaExitAssert -ModalHwnd $modalHwnd -LogPrefix $browserLog -Reason 'payload-assert-failed'
     }
     Add-QaCase -Summary $summary -Id 'F5' -Status 'pass' -Evidence @('feedback-mock/requests.json')
     Add-QaCase -Summary $summary -Id 'F7' -Status 'pass' -Evidence @('feedback-mock/requests.json')

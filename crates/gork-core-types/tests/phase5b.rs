@@ -35,7 +35,7 @@ fn back_chevron_points_left_and_forward_points_right() {
 fn omnibar_text_contrasts_with_light_and_dark_glass() {
     assert_eq!(omnibar_text_rgb(false), OMNIBAR_TEXT_LIGHT_RGB);
     assert_eq!(omnibar_text_rgb(true), OMNIBAR_TEXT_DARK_RGB);
-    assert_eq!(OMNIBAR_TEXT_LIGHT_RGB, (0x1A, 0x1D, 0x24));
+    assert_eq!(OMNIBAR_TEXT_LIGHT_RGB, (0x18, 0x1C, 0x24));
     assert_eq!(OMNIBAR_TEXT_DARK_RGB, (0xF8, 0xFA, 0xFC));
 }
 

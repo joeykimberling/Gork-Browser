@@ -452,6 +452,7 @@ impl App {
                 );
             }
             crate::uia::attach_automation_id(self.omnibar, AutomationId::OmnibarInput);
+            crate::winutil::untheme_control(self.omnibar);
             // QA GetDlgItem(1002) looks up this child. Keep it alive and hidden so
             // the Direct2D tab list never paints the literal "VerticalTabStrip" label.
             self.vertical_strip = CreateWindowExW(
@@ -609,12 +610,15 @@ impl App {
                 scale((omni.height - 12).max(16), dpi),
                 true,
             );
+            let omnibar_allowed = self.session.chrome.tab_layout == TabLayout::Vertical
+                && !rail
+                && self.session.chrome.sidebar != SidebarMode::Hidden
+                || self.session.chrome.tab_layout == TabLayout::Horizontal;
+            // Unfocused URL is painted by Direct2D with locked ink. The EDIT
+            // stays alive for UIA / QA and is shown only while focused.
             show(
                 self.omnibar,
-                self.session.chrome.tab_layout == TabLayout::Vertical
-                    && !rail
-                    && self.session.chrome.sidebar != SidebarMode::Hidden
-                    || self.session.chrome.tab_layout == TabLayout::Horizontal,
+                omnibar_allowed && self.omnibar_is_being_edited(),
             );
             let vertical = self.session.chrome.tab_layout == TabLayout::Vertical;
             let sidebar = scale(self.session.chrome.sidebar_width(), dpi);
@@ -716,6 +720,7 @@ impl App {
                     }
                     self.place_view(pair.left_tab_id, split.left, dpi);
                     self.place_view(pair.right_tab_id, split.right, dpi);
+                    self.reveal_split_panes(pair.left_tab_id, pair.right_tab_id);
                 }
             } else if let Some(id) = self.session.active {
                 self.place_view(id, placement.content, dpi);
@@ -780,6 +785,32 @@ impl App {
                     SWP_NOZORDER | SWP_SHOWWINDOW,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = InvalidateRect(hwnd, None, true);
+            }
+        }
+    }
+
+    fn reveal_split_panes(&mut self, left: TabId, right: TabId) {
+        let vis = gork_core_types::split_pane_visibility(true);
+        debug_assert!(vis.left_visible && vis.right_visible);
+        debug_assert!(!vis.left_sleeping && !vis.right_sleeping);
+        for id in [left, right] {
+            if let Some(view) = self.views.get(&id).copied() {
+                if let Some(backend) = &self.backend {
+                    if backend.view_is_sleeping(view.0) {
+                        let live = backend.wake_view(view.0);
+                        self.views.insert(id, ViewHandleWrap(live));
+                    }
+                }
+                if let Some(view) = self.views.get(&id).copied() {
+                    Self::show_view_hwnd(view);
+                    unsafe {
+                        let hwnd = HWND(view.0.as_raw());
+                        if !hwnd.0.is_null() {
+                            let _ = InvalidateRect(hwnd, None, true);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1041,6 +1072,9 @@ impl App {
             self.focus_view(tab_id);
         }
         self.sync_view_visibility();
+        if let Some(split) = self.session.split.clone() {
+            self.reveal_split_panes(split.left_tab_id, split.right_tab_id);
+        }
         self.layout_children();
     }
 
@@ -1402,7 +1436,12 @@ impl App {
         if self.ask_gork.should_extract_page_context() {
             self.extract_this_page_context();
         }
-        self.ask_gork_ui = AskGorkDropdown::open(self.hwnd, &self.ask_gork, self.grok_session_open);
+        self.ask_gork_ui = AskGorkDropdown::open(
+            self.hwnd,
+            &self.ask_gork,
+            self.grok_session_open,
+            self.session.chrome,
+        );
         self.refresh_ask_gork_ui();
     }
 
@@ -1549,7 +1588,8 @@ impl App {
             }
         }
         self.passwords = PasswordDropdownState::open_for_url(&url, rows);
-        self.passwords_ui = PasswordsDropdown::open(self.hwnd, &self.passwords);
+        self.passwords_ui =
+            PasswordsDropdown::open(self.hwnd, &self.passwords, self.session.chrome);
         self.refresh_passwords_ui();
     }
 
@@ -2405,6 +2445,7 @@ unsafe fn register_class() -> windows::core::Result<()> {
         lpfnWndProc: Some(wndproc),
         hInstance: GetModuleHandleW(None)?.into(),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hbrBackground: HBRUSH::default(),
         lpszClassName: CLASS,
         ..Default::default()
     };
@@ -2514,7 +2555,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     hdc,
                     windows::Win32::Graphics::Gdi::OPAQUE,
                 );
-                let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, app.theme.omnibar_text());
+                let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, app.theme.primary_ink());
                 let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, app.theme.omnibar_fill());
             }
             LRESULT(app.edit_brush.0 as isize)
@@ -2568,6 +2609,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
             if id == control_id::OMNIBAR_INPUT as u16 && (notify == 0x0200 || notify == 0x0100) {
                 unsafe {
+                    if notify == 0x0200 {
+                        let _ = ShowWindow(app.omnibar, SW_HIDE);
+                    } else {
+                        let _ = ShowWindow(app.omnibar, SW_SHOW);
+                    }
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }

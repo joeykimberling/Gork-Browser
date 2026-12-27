@@ -26,6 +26,8 @@ mod backend_ffi;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod compositor;
+#[cfg(windows)]
 mod crash_handler;
 #[cfg(windows)]
 mod crash_ui;

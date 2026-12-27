@@ -1,7 +1,7 @@
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
+    ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -47,7 +47,7 @@ pub fn rounded(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT
 }
 
 pub unsafe fn fill_round(
-    target: &ID2D1HwndRenderTarget,
+    target: &ID2D1RenderTarget,
     shape: D2D1_ROUNDED_RECT,
     color: D2D1_COLOR_F,
 ) {
@@ -57,7 +57,7 @@ pub unsafe fn fill_round(
 }
 
 pub unsafe fn stroke_round(
-    target: &ID2D1HwndRenderTarget,
+    target: &ID2D1RenderTarget,
     shape: D2D1_ROUNDED_RECT,
     color: D2D1_COLOR_F,
     width: f32,
@@ -67,12 +67,12 @@ pub unsafe fn stroke_round(
     }
 }
 
-pub unsafe fn specular_rim(
-    target: &ID2D1HwndRenderTarget,
-    shape: D2D1_ROUNDED_RECT,
-    theme: &Theme,
-) {
-    let top = if theme.dark { 0.48 } else { 0.92 };
+pub unsafe fn specular_rim(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT, theme: &Theme) {
+    let top = if theme.dark {
+        0.48
+    } else {
+        gork_core_types::LIGHT_GLASS_SPECULAR_ALPHA
+    };
     let bottom = if theme.dark { 0.16 } else { 0.34 };
     stroke_round(target, shape, colorref(theme.specular, top), 1.0);
     let inner = rounded(
@@ -85,11 +85,7 @@ pub unsafe fn specular_rim(
     stroke_round(target, inner, colorref(theme.specular, bottom), 1.0);
 }
 
-pub unsafe fn luminous_rim(
-    target: &ID2D1HwndRenderTarget,
-    shape: D2D1_ROUNDED_RECT,
-    theme: &Theme,
-) {
+pub unsafe fn luminous_rim(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT, theme: &Theme) {
     specular_rim(target, shape, theme);
     if let Ok(brush) = target.CreateSolidColorBrush(
         &colorref(theme.specular, if theme.dark { 0.55 } else { 0.96 }),
@@ -142,11 +138,7 @@ pub unsafe fn luminous_rim(
     }
 }
 
-pub unsafe fn floating_shadow(
-    target: &ID2D1HwndRenderTarget,
-    shape: D2D1_ROUNDED_RECT,
-    theme: &Theme,
-) {
+pub unsafe fn floating_shadow(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT, theme: &Theme) {
     for (spread, alpha) in [(7.0, 0.04), (4.0, 0.06), (2.0, 0.08)] {
         let shadow = rounded(
             shape.rect.left + spread * 0.15,
@@ -184,7 +176,7 @@ impl TypeWeight {
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn draw_text(
     dwrite: &IDWriteFactory,
-    target: &ID2D1HwndRenderTarget,
+    target: &ID2D1RenderTarget,
     text: &str,
     layout: D2D_RECT_F,
     color: D2D1_COLOR_F,

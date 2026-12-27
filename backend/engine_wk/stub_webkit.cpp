@@ -372,6 +372,8 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         return;
 #if defined(_WIN32)
     MoveWindow(it->second.hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
+    ShowWindow(it->second.hwnd, SW_SHOW);
+    InvalidateRect(it->second.hwnd, nullptr, TRUE);
 #else
     (void)rect;
 #endif

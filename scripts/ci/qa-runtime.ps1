@@ -316,12 +316,14 @@ public static class GorkQaWin {
     public const uint WM_GETTEXT = 0x000D;
     public const uint WM_GETTEXTLENGTH = 0x000E;
     public const uint WM_COMMAND = 0x0111;
+    public const uint WM_KEYDOWN = 0x0100;
     public const uint BM_CLICK = 0x00F5;
     public const int BN_CLICKED = 0;
     public const int SW_RESTORE = 9;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const byte VK_SHIFT = 0x10;
     public const byte VK_CONTROL = 0x11;
+    public const byte VK_RETURN = 0x0D;
     public const byte VK_F = 0x46;
     public const byte VK_T = 0x54;
     public static void SendCtrlShiftF() {
@@ -402,7 +404,34 @@ function Start-QaBrowser {
         $start.RedirectStandardOutput = "$LogPath.stdout.txt"
         $start.NoNewWindow = $false
     }
-    return Start-Process @start
+    $started = Start-Process @start
+    # Cache the process handle immediately so later HasExited/ExitCode reads stay reliable.
+    try { $null = $started.Handle } catch { }
+    return $started
+}
+
+function Test-QaBrowserAlive {
+    param($Process)
+    if (-not $Process) { return $false }
+    $procId = 0
+    try { $procId = [int]$Process.Id } catch { return $false }
+    if ($procId -le 0) { return $false }
+    $live = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    return [bool]$live
+}
+
+function Get-QaBrowserExitCode {
+    param($Process)
+    if (-not $Process) { return $null }
+    try {
+        $Process.Refresh()
+        if ($Process.HasExited) { return [int]$Process.ExitCode }
+    }
+    catch { }
+    if (-not (Test-QaBrowserAlive -Process $Process)) {
+        try { return [int]$Process.ExitCode } catch { return $null }
+    }
+    return $null
 }
 
 function Invoke-QaCapture {
@@ -572,6 +601,31 @@ function Send-QaCtrlT {
     }
     Invoke-QaFocusWindow -Hwnd $Hwnd
     [GorkQaWin]::SendCtrlT()
+}
+
+function Send-QaEnter {
+    param([long]$Hwnd)
+    if ($Hwnd -le 0) { return }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    Invoke-QaFocusWindow -Hwnd $Hwnd
+    # The shell navigates from the omnibar on WM_KEYDOWN VK_RETURN.
+    [void][GorkQaWin]::PostMessage([IntPtr]$Hwnd, [GorkQaWin]::WM_KEYDOWN, [IntPtr][GorkQaWin]::VK_RETURN, [IntPtr]::Zero)
+}
+
+function Navigate-QaActiveTab {
+    param(
+        [long]$Hwnd,
+        [Parameter(Mandatory = $true)][string]$Url
+    )
+    if ($Hwnd -le 0) { return $false }
+    if (-not (Set-QaControlText -ParentHwnd $Hwnd -ControlId 1001 -Text $Url)) {
+        return $false
+    }
+    Send-QaEnter -Hwnd $Hwnd
+    Start-Sleep -Milliseconds 250
+    return $true
 }
 
 function Open-QaNewTab {

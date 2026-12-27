@@ -11,11 +11,18 @@ $script:GorkExitTelemetry = 4
 $script:GorkExitRam = 5
 
 function Get-GorkRepoRoot {
-    if ($env:GITHUB_WORKSPACE -and (Test-Path $env:GITHUB_WORKSPACE)) {
-        return (Resolve-Path $env:GITHUB_WORKSPACE).Path
+    if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE) -and (Test-Path -LiteralPath $env:GITHUB_WORKSPACE)) {
+        return (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).Path
     }
     $here = $PSScriptRoot
-    return (Resolve-Path (Join-Path $here '..\..')).Path
+    if ([string]::IsNullOrWhiteSpace($here)) {
+        throw 'Cannot resolve Gork repo root: GITHUB_WORKSPACE is unset or missing, and PSScriptRoot is empty.'
+    }
+    $repoRoot = Join-Path $here '..\..'
+    if (-not (Test-Path -LiteralPath $repoRoot)) {
+        throw "Cannot resolve Gork repo root from '$here'."
+    }
+    return (Resolve-Path -LiteralPath $repoRoot).Path
 }
 
 function Write-GorkStepSummary {
@@ -67,8 +74,11 @@ function Get-GorkSha256Text {
 
 function Get-GorkWebKitPin {
     $root = Get-GorkRepoRoot
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        throw 'Get-GorkRepoRoot returned an empty path; cannot locate webkit-sdk-pin.json.'
+    }
     $pinPath = Join-Path $root 'scripts\ci\webkit-sdk-pin.json'
-    if (-not (Test-Path $pinPath)) {
+    if (-not (Test-Path -LiteralPath $pinPath)) {
         throw "Missing pin file: $pinPath"
     }
     return (Get-Content -Raw -Path $pinPath | ConvertFrom-Json)
@@ -78,6 +88,9 @@ function Resolve-GorkWebKitRef {
     param([string]$RequestedRef)
 
     $root = Get-GorkRepoRoot
+    if ([string]::IsNullOrWhiteSpace($root)) {
+        throw 'Get-GorkRepoRoot returned an empty path; cannot resolve WebKit ref.'
+    }
     $pin = Get-GorkWebKitPin
     $overlayRefFile = Join-Path $root 'ports\webkit-win\WEBKIT_REF'
 
@@ -114,8 +127,16 @@ function Resolve-GorkWebKitRefToSha {
 }
 
 function Get-GorkMsvcVersion {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (-not (Test-Path $vswhere)) {
+    $programFilesX86 = ${env:ProgramFiles(x86)}
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        $programFilesX86 = $env:ProgramFiles
+    }
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+        if ($env:VCToolsVersion) { return $env:VCToolsVersion }
+        return 'unknown-msvc'
+    }
+    $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere)) {
         if ($env:VCToolsVersion) { return $env:VCToolsVersion }
         return 'unknown-msvc'
     }

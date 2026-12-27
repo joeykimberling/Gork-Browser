@@ -14,7 +14,17 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-Import-Module (Join-Path $PSScriptRoot 'GorkCi.psm1') -Force
+$sdkKeyScriptRoot = $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($sdkKeyScriptRoot) -and -not [string]::IsNullOrWhiteSpace($MyInvocation.MyCommand.Path)) {
+    $sdkKeyScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+if ([string]::IsNullOrWhiteSpace($sdkKeyScriptRoot) -and -not [string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE)) {
+    $sdkKeyScriptRoot = Join-Path $env:GITHUB_WORKSPACE 'scripts\ci'
+}
+if ([string]::IsNullOrWhiteSpace($sdkKeyScriptRoot)) {
+    throw 'Unable to resolve the directory containing compute-webkit-sdk-key.ps1.'
+}
+Import-Module (Join-Path $sdkKeyScriptRoot 'GorkCi.psm1') -Force
 
 $pin = Get-GorkWebKitPin
 if ([string]::IsNullOrWhiteSpace($ClangClVersion)) {

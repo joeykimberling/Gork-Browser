@@ -7,7 +7,8 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 
 use crate::theme::Theme;
@@ -200,6 +201,53 @@ pub unsafe fn draw_text(
         &brush,
         D2D1_DRAW_TEXT_OPTIONS_NONE,
         DWRITE_MEASURING_MODE_NATURAL,
+    );
+    Ok(())
+}
+
+/// Paint a single unwrapped line and ellipsize overflow. Used by the unfocused omnibar URL.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_text_single_line(
+    dwrite: &IDWriteFactory,
+    target: &ID2D1RenderTarget,
+    text: &str,
+    layout: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+    size: f32,
+    weight: TypeWeight,
+    center: bool,
+) -> windows::core::Result<()> {
+    let _ = gork_core_types::OMNIBAR_URL_NO_WRAP;
+    let _ = gork_core_types::OMNIBAR_URL_ELLIPSIS_TRIM;
+    let format = create_format(dwrite, size, weight)?;
+    format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    if center {
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    } else {
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    }
+    format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    let brush = target.CreateSolidColorBrush(&color, None)?;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let width = (layout.right - layout.left).max(1.0);
+    let height = (layout.bottom - layout.top).max(1.0);
+    let text_layout = dwrite.CreateTextLayout(&wide, &format, width, height)?;
+    text_layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+    let trimming = DWRITE_TRIMMING {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        delimiter: 0,
+        delimiterCount: 0,
+    };
+    let sign = dwrite.CreateEllipsisTrimmingSign(&format)?;
+    text_layout.SetTrimming(&trimming, &sign)?;
+    target.DrawTextLayout(
+        windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
+            x: layout.left,
+            y: layout.top,
+        },
+        &text_layout,
+        &brush,
+        D2D1_DRAW_TEXT_OPTIONS_NONE,
     );
     Ok(())
 }

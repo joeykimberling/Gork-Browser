@@ -19,19 +19,10 @@ fn read_repo(rel: &str) -> String {
 
 #[test]
 fn dcomp_hwnd_target_is_not_topmost() {
-    let compositor = read_repo("shell/src/compositor.rs");
+    let chrome = read_repo("shell/src/chrome.rs");
     assert!(
-        compositor.contains("DCOMP_HWND_TARGET_TOPMOST"),
-        "compositor must consult the locked topmost = FALSE token"
-    );
-    assert!(
-        compositor.contains("CreateTargetForHwnd(hwnd, false)")
-            || compositor.contains("CreateTargetForHwnd(hwnd, DCOMP_HWND_TARGET_TOPMOST)"),
-        "compositor must create the main-window DComp target with topmost = FALSE"
-    );
-    assert!(
-        !compositor.contains("CreateTargetForHwnd(hwnd, true)"),
-        "topmost = TRUE covers WebKit2 child HWNDs with the swap chain"
+        !chrome.contains("CreateTargetForHwnd"),
+        "Phase 5e restored HWND rendering; main_hwnd must not attach a DComp target"
     );
 }
 
@@ -40,19 +31,17 @@ fn webkit_viewport_stays_fully_transparent_in_the_dcomp_frame() {
     assert_eq!(VIEWPORT_CONTENT_ALPHA, 0.0);
     let chrome = read_repo("shell/src/chrome.rs");
     assert!(
-        chrome.contains("VIEWPORT_CONTENT_ALPHA") || chrome.contains("punch_transparent"),
-        "chrome must punch the WebKit viewport to alpha 0"
-    );
-    assert!(
         !chrome.contains("VIEWPORT_BACKDROP_LIGHT_RGB"),
         "opaque white viewport fill covers WebKit2 child HWNDs"
     );
+    let app = read_repo("shell/src/app.rs");
+    assert!(app.contains("WS_CLIPCHILDREN"));
 }
 
 #[test]
 fn wallpaper_glass_tokens_match_phase_5d_translucency() {
-    assert_eq!(SIDEBAR_GLASS_ALPHA, 0.34);
-    assert_eq!(PILL_GLASS_ALPHA, 0.52);
+    assert_eq!(SIDEBAR_GLASS_ALPHA, 0.22);
+    assert_eq!(PILL_GLASS_ALPHA, 0.56);
     assert_eq!(SPECULAR_RIM_ALPHA, 0.85);
 }
 
@@ -106,8 +95,8 @@ fn main_window_skips_gdi_redirection_bitmap() {
         "main window class must register a NULL background brush"
     );
     assert!(
-        app.contains("WS_EX_NOREDIRECTIONBITMAP"),
-        "main HWND must use WS_EX_NOREDIRECTIONBITMAP for wallpaper bleed-through"
+        !app.contains("WS_EX_NOREDIRECTIONBITMAP"),
+        "main HWND must not use WS_EX_NOREDIRECTIONBITMAP; WebKit2 child HWNDs need the redirection bitmap"
     );
     assert!(
         app.contains("WM_ERASEBKGND => LRESULT(1)"),

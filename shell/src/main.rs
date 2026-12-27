@@ -26,8 +26,6 @@ mod backend_ffi;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
-mod compositor;
-#[cfg(windows)]
 mod crash_handler;
 #[cfg(windows)]
 mod crash_ui;
@@ -53,6 +51,8 @@ mod omnibar_modal;
 mod optical_glass;
 #[cfg(windows)]
 mod passwords_ui;
+#[cfg(windows)]
+mod pill_button;
 #[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]

@@ -15,14 +15,16 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
-use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX};
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, DRAWITEMSTRUCT, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
-    RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, HTCAPTION, HTCLIENT,
-    SW_SHOW, WINDOWPOS, WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_LBUTTONDOWN,
-    WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_BORDER,
+    RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, CS_HREDRAW,
+    CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, HTCAPTION, HTCLIENT, SW_SHOW,
+    WINDOWPOS, WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_LBUTTONDOWN, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_BORDER,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
@@ -266,7 +268,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("About Gork Browser"),
-        crate::winutil::child_style(WS_TABSTOP.0),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         16,
         256,
         180,
@@ -334,7 +336,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Refresh Adblock List"),
-        crate::winutil::child_style(WS_TABSTOP.0),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         16,
         396,
         180,
@@ -374,7 +376,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Save"),
-        crate::winutil::child_style(WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         312,
         648,
         116,
@@ -420,7 +422,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Import Apple Passwords CSV..."),
-        crate::winutil::child_style(WS_TABSTOP.0),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         16,
         564,
         240,
@@ -434,7 +436,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Clear Saved Passwords"),
-        crate::winutil::child_style(WS_TABSTOP.0),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
         264,
         564,
         164,
@@ -548,6 +550,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
+        WM_DRAWITEM => {
+            let draw = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            let fill = if ptr.is_null() {
+                crate::theme::rgb(0xF4, 0xF7, 0xFC)
+            } else {
+                glass_fill(&(*ptr).theme)
+            };
+            crate::pill_button::draw_pill_button(draw, fill);
+            LRESULT(1)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -624,13 +637,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 unsafe fn layout_for_client(hwnd: HWND) {
     let mut client = windows::Win32::Foundation::RECT::default();
     let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-    if let Ok(save) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_SAVE) {
+    let rects = gork_core_types::settings_modal_button_rects(client.right, client.bottom);
+    debug_assert!(!gork_core_types::settings_modal_buttons_overlap(rects));
+    place_button(hwnd, ID_ABOUT, rects.about);
+    place_button(hwnd, control_id::ADBLOCK_REFRESH, rects.refresh);
+    place_button(hwnd, control_id::PASSWORDS_IMPORT_CSV, rects.import_csv);
+    place_button(hwnd, control_id::PASSWORDS_CLEAR, rects.clear_passwords);
+    place_button(hwnd, ID_SAVE, rects.save);
+}
+
+unsafe fn place_button(hwnd: HWND, id: i32, rect: gork_core_types::layout::ContentRect) {
+    if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, id) {
         let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
-            save,
-            (client.right - 132).max(16),
-            (client.bottom - 48).max(16),
-            116,
-            32,
+            child,
+            rect.x,
+            rect.y,
+            rect.width.max(1),
+            rect.height.max(1),
             true,
         );
     }

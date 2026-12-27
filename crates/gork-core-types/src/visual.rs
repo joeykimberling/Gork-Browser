@@ -19,24 +19,36 @@ pub const LIGHT_GLASS_PILL_WALLPAPER_ALPHA: f32 = 0.45;
 /// Crisp specular rim on light glass (`rgba(255,255,255,0.75)`).
 pub const LIGHT_GLASS_SPECULAR_ALPHA: f32 = 0.75;
 
-/// Phase 5d sidebar glass fill over wallpaper (`rgba(255,255,255,0.34)`).
-pub const SIDEBAR_GLASS_ALPHA: f32 = 0.34;
-/// Phase 5d pill / essentials / omnibar glass fill (`rgba(255,255,255,0.52)`).
-pub const PILL_GLASS_ALPHA: f32 = 0.52;
-/// Phase 5d crisp 1px specular rim (`rgba(255,255,255,0.85)`).
+/// Phase 5e sidebar glass fill over wallpaper (`rgba(255,255,255,0.22)`).
+pub const SIDEBAR_GLASS_ALPHA: f32 = 0.22;
+/// Phase 5e pill / essentials / omnibar / active-tab glass fill (`rgba(255,255,255,0.56)`).
+pub const PILL_GLASS_ALPHA: f32 = 0.56;
+/// Phase 5e crisp 1px specular rim (`rgba(255,255,255,0.85)`).
 pub const SPECULAR_RIM_ALPHA: f32 = 0.85;
+/// Main HWND paints with `ID2D1HwndRenderTarget`, never an `IDCompositionTarget`.
+pub const MAIN_WINDOW_HWND_RENDER_TARGET: bool = true;
+/// DirectComposition is never attached to `main_hwnd`.
+pub const MAIN_WINDOW_DCOMP_TARGET: bool = false;
 /// DirectComposition HWND target sits under child HWNDs (`topmost = FALSE`).
 pub const DCOMP_HWND_TARGET_TOPMOST: bool = false;
-/// WebKit2 content viewport is punched fully transparent in the DComp frame.
+/// WebKit2 content viewport is punched fully transparent when a DComp frame exists.
 pub const VIEWPORT_CONTENT_ALPHA: f32 = 0.0;
 /// Main window class uses a NULL background brush.
 pub const MAIN_WINDOW_HBRBACKGROUND_NULL: bool = true;
-/// Main HWND is created with `WS_EX_NOREDIRECTIONBITMAP`.
-pub const MAIN_WINDOW_NOREDIRECTIONBITMAP: bool = true;
+/// Main HWND is never created with `WS_EX_NOREDIRECTIONBITMAP`.
+pub const MAIN_WINDOW_NOREDIRECTIONBITMAP: bool = false;
+/// Main HWND is never created with `WS_EX_LAYERED`.
+pub const MAIN_WINDOW_LAYERED: bool = false;
+/// HWND render target uses premultiplied BGRA so DWM Acrylic can show through.
+pub const MAIN_WINDOW_PREMULTIPLIED_ALPHA: bool = true;
 /// Omnibar `EDIT` uses `ES_AUTOHSCROLL`.
 pub const OMNIBAR_EDIT_AUTOHSCROLL: bool = true;
 /// Omnibar `EDIT` is single-line (`ES_MULTILINE` is never set).
 pub const OMNIBAR_EDIT_MULTILINE: bool = false;
+/// Unfocused omnibar URL never wraps (`DWRITE_WORD_WRAPPING_NO_WRAP`).
+pub const OMNIBAR_URL_NO_WRAP: bool = true;
+/// Unfocused omnibar URL uses character-granularity ellipsis trimming.
+pub const OMNIBAR_URL_ELLIPSIS_TRIM: bool = true;
 /// Ask Gork / Settings / Passwords never extend DWM glass into the GDI client area.
 pub const MODAL_EXTEND_DWM_GLASS: bool = false;
 /// Soft floating shadow alpha under glass cards.
@@ -84,6 +96,25 @@ pub const ACTIVE_TAB_ACCENT_W_DIP: f32 = 2.5;
 pub const ACTIVE_TAB_ACCENT_H_DIP: f32 = 16.0;
 /// Gork emerald (`#10CE6A`).
 pub const ACCENT_EMERALD_RGB: (u8, u8, u8) = (0x10, 0xCE, 0x6A);
+
+/// Owner-drawn modal pill button corner radius.
+pub const PILL_BUTTON_RADIUS_DIP: i32 = 8;
+/// Secondary pill fill (`#FFFFFF`).
+pub const PILL_BUTTON_SECONDARY_FILL_RGB: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
+/// Secondary pill hairline (`#CBD5E1`).
+pub const PILL_BUTTON_SECONDARY_BORDER_RGB: (u8, u8, u8) = (0xCB, 0xD5, 0xE1);
+/// Secondary pill label (`#181C24`).
+pub const PILL_BUTTON_SECONDARY_TEXT_RGB: (u8, u8, u8) = (0x18, 0x1C, 0x24);
+/// Primary pill fill (`#10B981`).
+pub const PILL_BUTTON_PRIMARY_FILL_RGB: (u8, u8, u8) = (0x10, 0xB9, 0x81);
+/// Primary pill pressed fill, slightly deeper emerald.
+pub const PILL_BUTTON_PRIMARY_PRESSED_RGB: (u8, u8, u8) = (0x0E, 0xA5, 0x72);
+/// Primary pill label (`#FFFFFF`).
+pub const PILL_BUTTON_PRIMARY_TEXT_RGB: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
+/// Settings Save control id, matching `settings_ui`.
+pub const SETTINGS_SAVE_BUTTON_ID: i32 = 1303;
+/// Settings About control id, matching `settings_ui`.
+pub const SETTINGS_ABOUT_BUTTON_ID: i32 = 1304;
 
 /// Brand mark is always square.
 pub const BRAND_MARK_DIP: i32 = 18;
@@ -307,6 +338,86 @@ pub fn split_pane_visibility(split_active: bool) -> SplitPaneVisibility {
             right_sleeping: true,
         }
     }
+}
+
+/// Axis-aligned rects intersect with positive area.
+pub fn rects_intersect(a: ContentRect, b: ContentRect) -> bool {
+    a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
+}
+
+/// DIP / client-pixel layout for Settings action buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsModalButtonRects {
+    pub about: ContentRect,
+    pub refresh: ContentRect,
+    pub import_csv: ContentRect,
+    pub clear_passwords: ContentRect,
+    pub save: ContentRect,
+}
+
+/// Place Settings push buttons so Save never overlaps Clear Saved Passwords.
+pub fn settings_modal_button_rects(width: i32, height: i32) -> SettingsModalButtonRects {
+    let width = width.max(1);
+    let height = height.max(1);
+    let save_w = 116;
+    let save_h = 32;
+    let save = ContentRect {
+        x: (width - 16 - save_w).max(16),
+        y: (height - 16 - save_h).max(16),
+        width: save_w,
+        height: save_h,
+    };
+    let row_h = 28;
+    let row_y = (save.y - 12 - row_h).max(16);
+    let import_w = 240.min((width - 48).max(80));
+    let clear_w = 164.min((width - import_w - 44).max(80));
+    let import_csv = ContentRect {
+        x: 16,
+        y: row_y,
+        width: import_w,
+        height: row_h,
+    };
+    let clear_passwords = ContentRect {
+        x: import_csv.right() + 12,
+        y: row_y,
+        width: clear_w,
+        height: row_h,
+    };
+    SettingsModalButtonRects {
+        about: ContentRect {
+            x: 16,
+            y: 256,
+            width: 180,
+            height: 28,
+        },
+        refresh: ContentRect {
+            x: 16,
+            y: 396,
+            width: 180,
+            height: 28,
+        },
+        import_csv,
+        clear_passwords,
+        save,
+    }
+}
+
+pub fn settings_modal_buttons_overlap(rects: SettingsModalButtonRects) -> bool {
+    let buttons = [
+        rects.about,
+        rects.refresh,
+        rects.import_csv,
+        rects.clear_passwords,
+        rects.save,
+    ];
+    for (i, left) in buttons.iter().enumerate() {
+        for right in buttons.iter().skip(i + 1) {
+            if rects_intersect(*left, *right) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn split_layout_is_usable(content: ContentRect, ratio: f32) -> bool {

@@ -82,9 +82,27 @@ if (Test-Path $sdkBin) {
             Copy-Item -Force $_.FullName $StageDir
         }
     }
-    $res = Join-Path $sdkBin 'WebKit.resources'
-    if (Test-Path $res) {
-        Copy-Item -Recurse -Force $res (Join-Path $StageDir 'WebKit.resources')
+    $srcResources = Join-Path $sdkBin 'WebKit.resources'
+    if (Test-Path $srcResources) {
+        # Published SDK zips currently nest resources at
+        # bin/WebKit.resources/WebKit.resources/{icons,media-controls,WebInspectorUI,...}.
+        # Flatten that layout into <stage>/WebKit.resources/, and keep working
+        # when a future SDK zip already has a flat bin/WebKit.resources/.
+        $nestedResources = Join-Path $srcResources 'WebKit.resources'
+        $copyFrom = $srcResources
+        if (Test-Path $nestedResources) {
+            $copyFrom = $nestedResources
+        }
+        $dstResources = Join-Path $StageDir 'WebKit.resources'
+        if (Test-Path $dstResources) {
+            Remove-Item -Recurse -Force $dstResources
+        }
+        New-Item -ItemType Directory -Force -Path $dstResources | Out-Null
+        $resourceChildren = @(Get-ChildItem -LiteralPath $copyFrom -Force -ErrorAction SilentlyContinue)
+        if ($resourceChildren.Count -gt 0) {
+            Copy-Item -Recurse -Force -Path (Join-Path $copyFrom '*') -Destination $dstResources
+        }
+        Write-Host "staged WebKit.resources from $copyFrom"
     }
     foreach ($name in $runtimeNames) {
         $p = Join-Path $sdkBin $name

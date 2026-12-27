@@ -31,6 +31,14 @@ pub const CAPTION_BUTTON_WIDTH_DIP: i32 = 46;
 pub const CAPTION_BUTTON_HEIGHT_DIP: i32 = 28;
 pub const HAIRLINE_DIP: i32 = 1;
 pub const COMPACT_HOVER_EDGE_DIP: i32 = 4;
+pub const SPLIT_DIVIDER_DIP: i32 = 5;
+pub const SPLIT_RATIO_MIN: f32 = 0.2;
+pub const SPLIT_RATIO_MAX: f32 = 0.8;
+pub const GLANCE_WIDTH_RATIO: f32 = 0.80;
+pub const GLANCE_HEIGHT_RATIO: f32 = 0.82;
+pub const GLANCE_HEADER_DIP: i32 = 36;
+pub const GLANCE_CARD_RADIUS_DIP: i32 = 12;
+pub const SIDEBAR_FOLDER_INDENT_DIP: i32 = 14;
 
 /// Gork Emerald, default custom workspace dot (`#10CE6A`).
 pub const GORK_EMERALD_RGB: (u8, u8, u8) = (0x10, 0xCE, 0x6A);
@@ -242,4 +250,122 @@ impl ChromeLayout {
         }
         y + 30
     }
+
+    pub fn sidebar_row_rect(
+        self,
+        index: usize,
+        has_essentials: bool,
+        indent_dip: i32,
+    ) -> ContentRect {
+        let mut row = self.vertical_tab_row_rect(index, has_essentials);
+        let indent = indent_dip.max(0);
+        row.x += indent;
+        row.width = (row.width - indent).max(24);
+        row
+    }
+}
+
+/// Clamp a split ratio into the usable pane range.
+pub fn clamp_split_ratio(ratio: f32) -> f32 {
+    if !ratio.is_finite() {
+        0.5
+    } else {
+        ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitLayout {
+    pub left: ContentRect,
+    pub divider: ContentRect,
+    pub right: ContentRect,
+}
+
+/// Side-by-side panes inside the web content rect, with a crisp vertical divider.
+pub fn split_layout(content: ContentRect, ratio: f32) -> SplitLayout {
+    let ratio = clamp_split_ratio(ratio);
+    let divider_w = SPLIT_DIVIDER_DIP.min(content.width.max(0));
+    let usable = (content.width - divider_w).max(0);
+    let mut left_w = ((usable as f32) * ratio).round() as i32;
+    left_w = left_w.clamp(0, usable);
+    let right_w = usable - left_w;
+    SplitLayout {
+        left: ContentRect {
+            x: content.x,
+            y: content.y,
+            width: left_w,
+            height: content.height,
+        },
+        divider: ContentRect {
+            x: content.x + left_w,
+            y: content.y,
+            width: divider_w,
+            height: content.height,
+        },
+        right: ContentRect {
+            x: content.x + left_w + divider_w,
+            y: content.y,
+            width: right_w,
+            height: content.height,
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlanceLayout {
+    pub card: ContentRect,
+    pub header: ContentRect,
+    pub body: ContentRect,
+    pub expand_button: ContentRect,
+    pub close_button: ContentRect,
+}
+
+/// Centered Liquid Glass Glance card covering ~80% × 82% of the viewport.
+pub fn glance_layout(viewport: ContentRect) -> GlanceLayout {
+    let width = ((viewport.width as f32) * GLANCE_WIDTH_RATIO).round() as i32;
+    let height = ((viewport.height as f32) * GLANCE_HEIGHT_RATIO).round() as i32;
+    let width = width.clamp(0, viewport.width.max(0));
+    let height = height.clamp(0, viewport.height.max(0));
+    let card = ContentRect {
+        x: viewport.x + (viewport.width - width) / 2,
+        y: viewport.y + (viewport.height - height) / 2,
+        width,
+        height,
+    };
+    let header_h = GLANCE_HEADER_DIP.min(card.height.max(0));
+    let header = ContentRect {
+        x: card.x,
+        y: card.y,
+        width: card.width,
+        height: header_h,
+    };
+    let body = ContentRect {
+        x: card.x + 8,
+        y: card.y + header_h,
+        width: (card.width - 16).max(0),
+        height: (card.height - header_h - 8).max(0),
+    };
+    let close_button = ContentRect {
+        x: card.x + card.width - 32,
+        y: card.y + 6,
+        width: 24,
+        height: 24,
+    };
+    let expand_button = ContentRect {
+        x: close_button.x - 108,
+        y: card.y + 6,
+        width: 100,
+        height: 24,
+    };
+    GlanceLayout {
+        card,
+        header,
+        body,
+        expand_button,
+        close_button,
+    }
+}
+
+pub fn rect_contains(rect: ContentRect, x: i32, y: i32) -> bool {
+    x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height
 }

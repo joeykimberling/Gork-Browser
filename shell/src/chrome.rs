@@ -1,10 +1,11 @@
 use gork_core_types::layout::{
-    TabLayout, WindowMetrics, CAPTION_BUTTON_WIDTH_DIP, CAPTION_STRIP_HEIGHT_DIP,
-    ESSENTIAL_GAP_DIP, ESSENTIAL_TILE_H_DIP, ESSENTIAL_TILE_W_DIP, GLASS_RIM_DIP,
-    SIDEBAR_FOOTER_DIP, SIDEBAR_NAV_ROW_DIP, SIDEBAR_OMNIBAR_HEIGHT_DIP, SIDEBAR_TAB_ROW_DIP,
-    VIEWPORT_RADIUS_DIP,
+    glance_layout, split_layout, TabLayout, WindowMetrics, CAPTION_BUTTON_WIDTH_DIP,
+    CAPTION_STRIP_HEIGHT_DIP, ESSENTIAL_GAP_DIP, ESSENTIAL_TILE_H_DIP, ESSENTIAL_TILE_W_DIP,
+    GLANCE_CARD_RADIUS_DIP, GLASS_RIM_DIP, SIDEBAR_FOOTER_DIP, SIDEBAR_NAV_ROW_DIP,
+    SIDEBAR_OMNIBAR_HEIGHT_DIP, SIDEBAR_TAB_ROW_DIP, VIEWPORT_RADIUS_DIP,
 };
-use gork_core_types::{domain_emphasis, BrowserSession};
+use gork_core_types::sidebar::{sidebar_rows, SidebarRow};
+use gork_core_types::{domain_emphasis, BrowserSession, SplitPane};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
@@ -100,6 +101,96 @@ impl ChromePainter {
             );
             if let Ok(brush) = target.CreateSolidColorBrush(&color_a(theme.hairline, 0.9), None) {
                 target.DrawRoundedRectangle(&card, &brush, 1.0, None);
+            }
+
+            if let Some(split) = &session.split {
+                let panes = split_layout(content, split.ratio);
+                let divider = rect(
+                    scale(panes.divider.x, dpi) as f32,
+                    scale(panes.divider.y, dpi) as f32,
+                    scale(panes.divider.x + panes.divider.width, dpi) as f32,
+                    scale(panes.divider.y + panes.divider.height, dpi) as f32,
+                );
+                if let Ok(brush) =
+                    target.CreateSolidColorBrush(&color_a(theme.hairline, 0.95), None)
+                {
+                    target.FillRectangle(&divider, &brush);
+                }
+                let focused = match split.focus {
+                    SplitPane::Left => panes.left,
+                    SplitPane::Right => panes.right,
+                };
+                let indicator = rect(
+                    scale(focused.x, dpi) as f32,
+                    scale(focused.y, dpi) as f32,
+                    scale(focused.x + focused.width, dpi) as f32,
+                    scale(focused.y, dpi) as f32 + 3.0,
+                );
+                if let Ok(brush) = target.CreateSolidColorBrush(&color(theme.accent), None) {
+                    target.FillRectangle(&indicator, &brush);
+                    let border = rect(
+                        scale(focused.x, dpi) as f32,
+                        scale(focused.y, dpi) as f32,
+                        scale(focused.x + focused.width, dpi) as f32,
+                        scale(focused.y + focused.height, dpi) as f32,
+                    );
+                    target.DrawRectangle(&border, &brush, 1.5, None);
+                }
+            }
+
+            if let Some(glance) = &session.glance {
+                let layout = glance_layout(content);
+                let card = rounded(
+                    scale(layout.card.x, dpi) as f32,
+                    scale(layout.card.y, dpi) as f32,
+                    scale(layout.card.x + layout.card.width, dpi) as f32,
+                    scale(layout.card.y + layout.card.height, dpi) as f32,
+                    scale(GLANCE_CARD_RADIUS_DIP, dpi) as f32,
+                );
+                if let Ok(brush) =
+                    target.CreateSolidColorBrush(&color_a(theme.omnibar, theme.frost_alpha()), None)
+                {
+                    target.FillRoundedRectangle(&card, &brush);
+                }
+                if let Ok(brush) = target.CreateSolidColorBrush(&color(theme.accent), None) {
+                    target.DrawRoundedRectangle(&card, &brush, 1.5, None);
+                }
+                self.draw_text(
+                    &target,
+                    &glance.title,
+                    rect(
+                        scale(layout.header.x + 10, dpi) as f32,
+                        scale(layout.header.y, dpi) as f32,
+                        scale(layout.expand_button.x - 8, dpi) as f32,
+                        scale(layout.header.y + layout.header.height, dpi) as f32,
+                    ),
+                    theme,
+                    13.0,
+                )?;
+                self.draw_text(
+                    &target,
+                    "Expand to Tab",
+                    rect(
+                        scale(layout.expand_button.x, dpi) as f32,
+                        scale(layout.expand_button.y, dpi) as f32,
+                        scale(layout.expand_button.x + layout.expand_button.width, dpi) as f32,
+                        scale(layout.expand_button.y + layout.expand_button.height, dpi) as f32,
+                    ),
+                    theme,
+                    12.0,
+                )?;
+                self.draw_text(
+                    &target,
+                    "×",
+                    rect(
+                        scale(layout.close_button.x, dpi) as f32,
+                        scale(layout.close_button.y, dpi) as f32,
+                        scale(layout.close_button.x + layout.close_button.width, dpi) as f32,
+                        scale(layout.close_button.y + layout.close_button.height, dpi) as f32,
+                    ),
+                    theme,
+                    14.0,
+                )?;
             }
 
             self.paint_caption(&target, theme, client.right, dpi)?;
@@ -227,34 +318,68 @@ impl ChromePainter {
         let _ = (r, g, b);
         y += scale(30, dpi) as f32;
 
-        for tab in &session.tabs {
-            let active = session.active == Some(tab.id);
+        for row_model in sidebar_rows(session) {
+            let indent = scale(row_model.indent_dip(), dpi) as f32;
             let row = rounded(
-                8.0,
+                8.0 + indent,
                 y,
                 sidebar_w as f32 - 8.0,
                 y + scale(SIDEBAR_TAB_ROW_DIP, dpi) as f32,
                 8.0,
             );
-            if active {
-                if let Ok(brush) =
-                    target.CreateSolidColorBrush(&color_a(theme.active_tab, 0.85), None)
-                {
-                    target.FillRoundedRectangle(&row, &brush);
+            match row_model {
+                SidebarRow::Folder {
+                    name,
+                    collapsed,
+                    tab_count,
+                    ..
+                } => {
+                    if let Ok(brush) =
+                        target.CreateSolidColorBrush(&color_a(theme.omnibar, 0.45), None)
+                    {
+                        target.FillRoundedRectangle(&row, &brush);
+                    }
+                    let chevron = if collapsed { "▸" } else { "▾" };
+                    self.draw_text(
+                        target,
+                        &format!("{chevron} {name}  {tab_count}"),
+                        rect(
+                            row.rect.left + 8.0,
+                            row.rect.top,
+                            row.rect.right,
+                            row.rect.bottom,
+                        ),
+                        theme,
+                        13.0,
+                    )?;
+                }
+                SidebarRow::Tab { tab_id, .. } => {
+                    let title = session
+                        .tab(tab_id)
+                        .map(|t| t.title.as_str())
+                        .unwrap_or("Tab");
+                    let active = session.active == Some(tab_id);
+                    if active {
+                        if let Ok(brush) =
+                            target.CreateSolidColorBrush(&color_a(theme.active_tab, 0.85), None)
+                        {
+                            target.FillRoundedRectangle(&row, &brush);
+                        }
+                    }
+                    self.draw_text(
+                        target,
+                        title,
+                        rect(
+                            row.rect.left + 8.0,
+                            row.rect.top,
+                            row.rect.right,
+                            row.rect.bottom,
+                        ),
+                        theme,
+                        13.0,
+                    )?;
                 }
             }
-            self.draw_text(
-                target,
-                &tab.title,
-                rect(
-                    row.rect.left + 8.0,
-                    row.rect.top,
-                    row.rect.right,
-                    row.rect.bottom,
-                ),
-                theme,
-                13.0,
-            )?;
             y += scale(SIDEBAR_TAB_ROW_DIP + 2, dpi) as f32;
         }
 

@@ -239,6 +239,8 @@ public static class GorkQaWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, System.Text.StringBuilder lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetWindowText(IntPtr hWnd, string lpString);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
@@ -247,6 +249,9 @@ public static class GorkQaWin {
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_NULL = 0x0000;
+    public const uint WM_SETTEXT = 0x000C;
+    public const uint WM_GETTEXT = 0x000D;
+    public const uint WM_GETTEXTLENGTH = 0x000E;
     public const uint WM_COMMAND = 0x0111;
     public const uint BM_CLICK = 0x00F5;
     public const int BN_CLICKED = 0;
@@ -498,7 +503,9 @@ function Set-QaControlText {
     )
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    if (-not [GorkQaWin]::SetWindowText($child, $Text)) { return $false }
+    # SetWindowText cannot change an EDIT buffer in another process; WM_SETTEXT can.
+    $set = [GorkQaWin]::SendMessage($child, [GorkQaWin]::WM_SETTEXT, [IntPtr]::Zero, $Text)
+    if ($set -eq [IntPtr]::Zero) { return $false }
     $actual = Get-QaControlText -ParentHwnd $ParentHwnd -ControlId $ControlId
     if ($null -eq $actual) { return $false }
     $normActual = ([string]$actual) -replace "`r`n", "`n"
@@ -516,9 +523,20 @@ function Get-QaControlText {
     }
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $null }
-    $len = [GorkQaWin]::GetWindowTextLength($child)
-    $sb = New-Object System.Text.StringBuilder ([Math]::Max(1, $len + 1))
-    [void][GorkQaWin]::GetWindowText($child, $sb, $sb.Capacity)
+    return (Get-QaHwndText -Hwnd $child)
+}
+
+function Get-QaHwndText {
+    param([IntPtr]$Hwnd)
+    if ($Hwnd -eq [IntPtr]::Zero) { return $null }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    # GetWindowText cannot read an EDIT buffer in another process; WM_GETTEXT can.
+    $len = [int][GorkQaWin]::SendMessage($Hwnd, [GorkQaWin]::WM_GETTEXTLENGTH, [IntPtr]::Zero, [IntPtr]::Zero)
+    $cap = [Math]::Max(1, $len + 1)
+    $sb = New-Object System.Text.StringBuilder $cap
+    [void][GorkQaWin]::SendMessage($Hwnd, [GorkQaWin]::WM_GETTEXT, [IntPtr]$cap, $sb)
     return $sb.ToString()
 }
 
@@ -641,26 +659,10 @@ function Invoke-QaClickControl {
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
     # feedback_ui.rs / crash_ui.rs dispatch WM_COMMAND by LOWORD(wParam) only.
-    # send() calls WinHttp synchronously on the UI thread, so this must not use a
-    # blocking SendMessage: timeout out and let the caller pump the mock listener.
+    # PostMessage so send() can WinHttp POST while this harness pumps the mock listener.
     Invoke-QaFocusWindow -Hwnd $ParentHwnd
     $wparam = [IntPtr](($ControlId -band 0xFFFF) -bor (([GorkQaWin]::BN_CLICKED -band 0xFFFF) -shl 16))
-    $result = [IntPtr]::Zero
-    $sent = [GorkQaWin]::SendMessageTimeout(
-        [IntPtr]$ParentHwnd,
-        [GorkQaWin]::WM_COMMAND,
-        $wparam,
-        $child,
-        0x0002,
-        [uint32]1500,
-        [ref]$result
-    )
-    if ($sent -eq [IntPtr]::Zero) {
-        # Timed out or hung: still queue the command so a blocked WinHttp POST can
-        # finish after the harness pumps the mock listener.
-        [void][GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
-    }
-    return $true
+    return [GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
 }
 
 function Get-QaChildDump {
@@ -675,9 +677,10 @@ function Get-QaChildDump {
         $id = [GorkQaWin]::GetDlgCtrlID($hWnd)
         $cls = New-Object System.Text.StringBuilder 128
         [void][GorkQaWin]::GetClassName($hWnd, $cls, $cls.Capacity)
-        $len = [GorkQaWin]::GetWindowTextLength($hWnd)
-        $sb = New-Object System.Text.StringBuilder ([Math]::Max(1, $len + 1))
-        [void][GorkQaWin]::GetWindowText($hWnd, $sb, $sb.Capacity)
+        $len = [int][GorkQaWin]::SendMessage($hWnd, [GorkQaWin]::WM_GETTEXTLENGTH, [IntPtr]::Zero, [IntPtr]::Zero)
+        $cap = [Math]::Max(1, $len + 1)
+        $sb = New-Object System.Text.StringBuilder $cap
+        [void][GorkQaWin]::SendMessage($hWnd, [GorkQaWin]::WM_GETTEXT, [IntPtr]$cap, $sb)
         $text = $sb.ToString()
         if ($text.Length -gt 120) { $text = $text.Substring(0, 120) }
         $script:qaChildDump.Add(@{

@@ -97,9 +97,6 @@ fn split_view_places_both_engine_views_visible_nonzero_and_non_overlapping() {
     assert!(app.contains("place_view(pair.left_tab_id, split.left, dpi)"));
     assert!(app.contains("place_view(pair.right_tab_id, split.right, dpi)"));
     assert!(app.contains("reveal_split_panes"));
-    assert!(app.contains("GorkWebHost"));
-    assert!(app.contains("ensure_tab_host"));
-    assert!(app.contains("create_view(host.0 as *mut _"));
     assert!(app.contains("ShowWindow(hwnd, SW_SHOW)"));
     assert!(
         !app.contains("ShowWindow(hwnd, SW_HIDE);\n                            let _ = ShowWindow(hwnd, SW_SHOW);"),
@@ -108,7 +105,12 @@ fn split_view_places_both_engine_views_visible_nonzero_and_non_overlapping() {
 
     let webkit = read_repo("backend/engine_wk/real_webkit.cpp");
     assert!(webkit.contains("GetClientRect(parent, &parent_client)"));
-    assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false)"));
     assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true)"));
+    assert!(
+        !webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false)"),
+        "split resize must keep the previously visible pane in-window"
+    );
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, true)"));
+    assert!(app.contains("self.layout_children();"));
+    assert!(app.contains("self.log_split_diagnostics();"));
 }

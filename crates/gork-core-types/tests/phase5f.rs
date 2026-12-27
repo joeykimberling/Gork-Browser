@@ -72,7 +72,7 @@ fn split_view_native_path_presents_both_webkit_hwnds() {
     assert!(app.contains("UpdateWindow"));
     assert!(app.contains("WS_CLIPCHILDREN"));
     assert!(
-        app.contains("if visible.contains(&id)") && app.contains("self.show_tab_surface(id)"),
+        app.contains("if visible.contains(id)") && app.contains("Self::show_view_hwnd(*view)"),
         "visible split panes must be shown, not only non-visible tabs hidden"
     );
 
@@ -80,6 +80,7 @@ fn split_view_native_path_presents_both_webkit_hwnds() {
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, true)"));
     assert!(webkit.contains("WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true)"));
     assert!(webkit.contains("WKViewSetIsInWindow(wk_view, false)"));
+    assert!(webkit.contains("Keep the view in-window across Split View resizes"));
     assert!(webkit.contains("SWP_NOZORDER | SWP_SHOWWINDOW"));
     assert!(webkit.contains("ShowWindow(hwnd, SW_SHOW)"));
     assert!(webkit.contains("InvalidateRect(hwnd, nullptr, TRUE)"));

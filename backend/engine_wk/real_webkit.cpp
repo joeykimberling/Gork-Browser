@@ -867,10 +867,9 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
             SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOW);
         if (wk_view) {
-            // Shrink from a full-width tab into the left Split View pane drops
-            // the Win32 backing store unless the view is marked out of window
-            // and then back in after the new rect is applied.
-            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false);
+            // Keep the view in-window across Split View resizes. Marking it
+            // out of window drops the compositor surface; the previously
+            // visible left pane then stays the parent Acrylic fill.
             WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
         }
         SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));

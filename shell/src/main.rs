@@ -36,6 +36,8 @@ mod feedback_ui;
 #[cfg(windows)]
 mod glance;
 #[cfg(windows)]
+mod glass;
+#[cfg(windows)]
 mod http;
 #[cfg(windows)]
 mod icon;

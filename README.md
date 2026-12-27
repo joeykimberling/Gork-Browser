@@ -20,7 +20,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 
 - Default search: Kagi (`https://kagi.com/search?q=%s`)
 - Zero telemetry; crash/feedback payloads send only after an explicit Send click
-- Default chrome: Zen-slim 216 DIP sidebar, 6 DIP Liquid Glass rim, no bulky top toolbar
+- Default chrome: 236 DIP Liquid Glass sidebar card, 6 DIP gutter, 15 DIP card radius, no bulky top toolbar
 - `Ctrl+Shift+V` toggles horizontal top tabs; `Ctrl+B` / `Ctrl+Alt+C` hides the sidebar
 - `Ctrl+L` opens the floating Kagi omnibar; `Ctrl+Shift+F` opens Quick Feedback
 - `Ctrl+Alt+S` toggles split view; `Ctrl+Alt+Left` / `Ctrl+Alt+Right` focus a pane

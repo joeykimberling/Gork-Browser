@@ -12,8 +12,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CS_HREDRAW,
     CS_VREDRAW, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WM_COMMAND, WM_CREATE, WM_DESTROY, WM_GETOBJECT, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::http::{copy_to_clipboard, post_json};
@@ -68,7 +68,7 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
             WINDOW_EX_STYLE::default(),
             CLASS,
             w!("Gork Browser closed unexpectedly."),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             180,
             140,
             520,
@@ -108,7 +108,14 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
                 hide_report: open.hide_report,
             })) as isize,
         );
-        create_children(hwnd);
+        if windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
+            hwnd,
+            control_id::CRASH_REPORT_REVIEW,
+        )
+        .is_err()
+        {
+            create_children(hwnd);
+        }
         set_review_visible(hwnd, false);
         if open.hide_report {
             hide_ctrl(hwnd, control_id::CRASH_REPORT_REVIEW);
@@ -164,6 +171,13 @@ unsafe fn create_children(hwnd: HWND) {
         240,
         false,
     );
+    if let Ok(review) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::CRASH_REPORT_REVIEW)
+    {
+        crate::uia::attach_automation_id(review, AutomationId::CrashReportReviewButton);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(review, true);
+        let _ = ShowWindow(review, SW_SHOW);
+    }
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
@@ -271,6 +285,10 @@ unsafe fn button(hwnd: HWND, id: i32, label: &str, x: i32, y: i32, w: i32, def: 
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_CREATE => {
+            create_children(hwnd);
+            LRESULT(0)
+        }
         WM_GETOBJECT => {
             let id = if reviewing(hwnd) {
                 AutomationId::CrashReportReviewButton

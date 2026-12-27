@@ -1,18 +1,85 @@
-use gork_core_types::layout::SIDEBAR_FOOTER_DIP;
-use gork_core_types::sidebar::{hit_test_sidebar, SidebarHit};
+use gork_core_types::layout::{rect_contains, WindowMetrics};
+use gork_core_types::sidebar::{hit_test_liquid_sidebar, LiquidSidebarHit};
 use gork_core_types::{BrowserSession, TabId};
 
+use crate::chrome::HoverTarget;
 use crate::layout::px_to_dip;
-use crate::titlebar::scale;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarClick {
     Folder(u64),
     Tab(TabId),
+    TabClose(TabId),
     Essential(usize),
     WorkspaceCycle,
     AskGork,
-    Passwords,
+    Back,
+    Forward,
+    Reload,
+    SidebarToggle,
+    Split,
+    Menu,
+    NewTab,
+    Settings,
+    Feedback,
+    Omnibar,
+}
+
+pub fn hover_target_px(
+    session: &BrowserSession,
+    x_px: i32,
+    y_px: i32,
+    dpi: u32,
+    metrics: WindowMetrics,
+    tab_scroll: i32,
+) -> HoverTarget {
+    let x = px_to_dip(x_px, dpi);
+    let y = px_to_dip(y_px, dpi);
+    hover_target(session, x, y, metrics, tab_scroll)
+}
+
+pub fn hover_target(
+    session: &BrowserSession,
+    x: i32,
+    y: i32,
+    metrics: WindowMetrics,
+    tab_scroll: i32,
+) -> HoverTarget {
+    let chrome = session.chrome;
+    let buttons = chrome.caption_button_rects(metrics);
+    if rect_contains(buttons[0], x, y) {
+        return HoverTarget::CaptionMin;
+    }
+    if rect_contains(buttons[1], x, y) {
+        return HoverTarget::CaptionMax;
+    }
+    if rect_contains(buttons[2], x, y) {
+        return HoverTarget::CaptionClose;
+    }
+    if let Some(split) = &session.split {
+        let panes = gork_core_types::split_layout(chrome.web_content_rect(metrics), split.ratio);
+        if rect_contains(panes.divider, x, y) {
+            return HoverTarget::SplitDivider;
+        }
+    }
+    match hit_test_liquid_sidebar(session, x, y, metrics, tab_scroll) {
+        Some(LiquidSidebarHit::Back) => HoverTarget::Back,
+        Some(LiquidSidebarHit::Forward) => HoverTarget::Forward,
+        Some(LiquidSidebarHit::Reload) => HoverTarget::Reload,
+        Some(LiquidSidebarHit::SidebarToggle) => HoverTarget::SidebarToggle,
+        Some(LiquidSidebarHit::Split) => HoverTarget::Split,
+        Some(LiquidSidebarHit::Menu) => HoverTarget::Menu,
+        Some(LiquidSidebarHit::Omnibar) => HoverTarget::Omnibar,
+        Some(LiquidSidebarHit::Essential(i)) => HoverTarget::Essential(i),
+        Some(LiquidSidebarHit::Tab { index, .. }) => HoverTarget::Tab(index),
+        Some(LiquidSidebarHit::TabClose { index, .. }) => HoverTarget::TabClose(index),
+        Some(LiquidSidebarHit::NewTab) => HoverTarget::NewTab,
+        Some(LiquidSidebarHit::Settings) => HoverTarget::Settings,
+        Some(LiquidSidebarHit::AskGork) => HoverTarget::AskGork,
+        Some(LiquidSidebarHit::Feedback) => HoverTarget::Feedback,
+        Some(LiquidSidebarHit::Workspace) => HoverTarget::Workspace,
+        Some(LiquidSidebarHit::Folder(_)) | None => HoverTarget::None,
+    }
 }
 
 /// Pixel-space sidebar hit test, including folder headers and indented tabs.
@@ -21,56 +88,28 @@ pub fn hit_test_sidebar_px(
     x_px: i32,
     y_px: i32,
     dpi: u32,
-    client_bottom_px: i32,
+    metrics: WindowMetrics,
+    tab_scroll: i32,
 ) -> Option<SidebarClick> {
-    let sidebar = scale(session.chrome.sidebar_width(), dpi);
-    if x_px > sidebar {
-        return None;
-    }
-    if !session.essentials.is_empty() {
-        for i in 0..session.essentials.len().min(6) {
-            let tile = session.chrome.essential_tile_rect(i);
-            let left = scale(tile.x, dpi);
-            let top = scale(tile.y, dpi);
-            if x_px >= left
-                && x_px <= left + scale(tile.width, dpi)
-                && y_px >= top
-                && y_px <= top + scale(tile.height, dpi)
-            {
-                return Some(SidebarClick::Essential(i));
-            }
-        }
-    }
     let x = px_to_dip(x_px, dpi);
     let y = px_to_dip(y_px, dpi);
-    if let Some(hit) = hit_test_sidebar(session, x, y) {
-        return Some(match hit {
-            SidebarHit::Folder(id) => SidebarClick::Folder(id),
-            SidebarHit::Tab(id) => SidebarClick::Tab(id),
-        });
+    match hit_test_liquid_sidebar(session, x, y, metrics, tab_scroll) {
+        Some(LiquidSidebarHit::Back) => Some(SidebarClick::Back),
+        Some(LiquidSidebarHit::Forward) => Some(SidebarClick::Forward),
+        Some(LiquidSidebarHit::Reload) => Some(SidebarClick::Reload),
+        Some(LiquidSidebarHit::SidebarToggle) => Some(SidebarClick::SidebarToggle),
+        Some(LiquidSidebarHit::Split) => Some(SidebarClick::Split),
+        Some(LiquidSidebarHit::Menu) => Some(SidebarClick::Menu),
+        Some(LiquidSidebarHit::Omnibar) => Some(SidebarClick::Omnibar),
+        Some(LiquidSidebarHit::Essential(i)) => Some(SidebarClick::Essential(i)),
+        Some(LiquidSidebarHit::Folder(id)) => Some(SidebarClick::Folder(id)),
+        Some(LiquidSidebarHit::Tab { id, .. }) => Some(SidebarClick::Tab(id)),
+        Some(LiquidSidebarHit::TabClose { id, .. }) => Some(SidebarClick::TabClose(id)),
+        Some(LiquidSidebarHit::NewTab) => Some(SidebarClick::NewTab),
+        Some(LiquidSidebarHit::Settings) => Some(SidebarClick::Settings),
+        Some(LiquidSidebarHit::AskGork) => Some(SidebarClick::AskGork),
+        Some(LiquidSidebarHit::Feedback) => Some(SidebarClick::Feedback),
+        Some(LiquidSidebarHit::Workspace) => Some(SidebarClick::WorkspaceCycle),
+        None => None,
     }
-    let footer_y = client_bottom_px - scale(SIDEBAR_FOOTER_DIP, dpi);
-    let ask_top = footer_y - scale(28, dpi);
-    let passwords_top = ask_top - scale(24, dpi);
-    if y_px >= passwords_top
-        && y_px < ask_top
-        && x_px >= scale(8, dpi)
-        && x_px <= sidebar - scale(8, dpi)
-    {
-        return Some(SidebarClick::Passwords);
-    }
-    if y_px >= ask_top
-        && y_px < footer_y
-        && x_px >= scale(8, dpi)
-        && x_px <= sidebar - scale(8, dpi)
-    {
-        return Some(SidebarClick::AskGork);
-    }
-    if y_px >= footer_y {
-        let dots_left = sidebar / 2 - scale(16, dpi);
-        if x_px >= dots_left && x_px <= dots_left + scale(32, dpi) {
-            return Some(SidebarClick::WorkspaceCycle);
-        }
-    }
-    None
 }

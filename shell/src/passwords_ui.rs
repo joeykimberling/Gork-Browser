@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, CS_HREDRAW, CS_VREDRAW,
     GWLP_USERDATA, HMENU, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT,
-    WNDCLASSW, WS_BORDER, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
@@ -54,7 +54,7 @@ impl PasswordsDropdown {
                 WS_EX_TOOLWINDOW,
                 CLASS,
                 w!("Passwords"),
-                WS_POPUP | WS_VISIBLE | WS_BORDER | WS_CLIPCHILDREN,
+                WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
                 x,
                 y,
                 width,
@@ -168,12 +168,12 @@ unsafe fn paint(hwnd: HWND) {
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
     let dpi = GetDpiForWindow(hwnd);
-    let bg = CreateSolidBrush(COLORREF(0x00F7F4F0));
+    let bg = CreateSolidBrush(COLORREF(0x00221C1A));
     let _ = FillRect(hdc, &client, bg);
     let _ = DeleteObject(bg);
     let _ = SetBkMode(hdc, TRANSPARENT);
     let font = CreateFontW(
-        scale(14, dpi),
+        scale(13, dpi),
         0,
         0,
         0,
@@ -184,12 +184,12 @@ unsafe fn paint(hwnd: HWND) {
         1,
         0,
         0,
+        5,
         0,
-        0,
-        w!("Segoe UI"),
+        w!("Segoe UI Variable Text"),
     );
     let old = SelectObject(hdc, font);
-    let _ = SetTextColor(hdc, COLORREF(0x00201810));
+    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
 
     if let Some(state) = dropdown_state(hwnd) {
         let mut header = RECT {
@@ -235,11 +235,14 @@ unsafe fn paint(hwnd: HWND) {
                     bottom: top + scale(ROW_DIP, dpi),
                 };
                 if index == state.snapshot.selected {
-                    let sel = CreateSolidBrush(COLORREF(0x00E4D8C8));
+                    let sel = CreateSolidBrush(COLORREF(0x003A342E));
                     let _ = FillRect(hdc, &rect, sel);
                     let _ = DeleteObject(sel);
+                    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+                } else {
+                    let _ = SetTextColor(hdc, COLORREF(0x00B0B0B0));
                 }
-                let label = format!("{}  ·  {}  ·  {}", row.username, row.site_label, row.source);
+                let label = format!("{}   {}   {}", row.username, row.site_label, row.source);
                 let mut wide = crate::winutil::wide(&label);
                 if wide.last() == Some(&0) {
                     wide.pop();

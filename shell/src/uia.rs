@@ -1,21 +1,39 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use gork_core_types::uia::AutomationId;
 use windows::core::implement;
+use windows::core::w;
 use windows::core::{IUnknown, BSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{
-    IRawElementProviderSimple, IRawElementProviderSimple_Impl, ProviderOptions,
-    ProviderOptions_ServerSideProvider, UIA_AutomationIdPropertyId, UIA_ControlTypePropertyId,
-    UIA_EditControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_WindowControlTypeId,
-    UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
-    UIA_PROPERTY_ID,
+    IInvokeProvider, IInvokeProvider_Impl, IRawElementProviderSimple,
+    IRawElementProviderSimple_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_InvokePatternId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_WindowControlTypeId, UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
+    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, GetDlgCtrlID, GetParent, PostMessageW,
+    RegisterClassW, SetWindowLongPtrW, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, HMENU,
+    WM_COMMAND, WM_GETOBJECT, WM_LBUTTONUP, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE,
+    WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 
-#[implement(IRawElementProviderSimple)]
+pub const FEEDBACK_BUTTON_CLASS: windows::core::PCWSTR = w!("GorkFeedbackButton");
+
+static UIA_IDS: Mutex<Option<HashMap<isize, AutomationId>>> = Mutex::new(None);
+static PREV_PROCS: Mutex<Option<HashMap<isize, isize>>> = Mutex::new(None);
+
+#[implement(IRawElementProviderSimple, IInvokeProvider)]
 pub struct UiaProvider {
     hwnd: HWND,
     automation_id: &'static str,
     name: &'static str,
     control_type: i32,
+    invoke_command: bool,
 }
 
 impl UiaProvider {
@@ -25,6 +43,14 @@ impl UiaProvider {
             automation_id: id.as_str(),
             name,
             control_type,
+            invoke_command: matches!(
+                id,
+                AutomationId::FeedbackButton
+                    | AutomationId::FeedbackSendButton
+                    | AutomationId::CrashReportReviewButton
+                    | AutomationId::NewTabButton
+                    | AutomationId::TabLayoutToggle
+            ),
         }
     }
 }
@@ -34,7 +60,17 @@ impl IRawElementProviderSimple_Impl for UiaProvider_Impl {
         Ok(ProviderOptions_ServerSideProvider)
     }
 
-    fn GetPatternProvider(&self, _patternid: UIA_PATTERN_ID) -> windows::core::Result<IUnknown> {
+    fn GetPatternProvider(&self, patternid: UIA_PATTERN_ID) -> windows::core::Result<IUnknown> {
+        if self.invoke_command && patternid == UIA_InvokePatternId {
+            let provider: IInvokeProvider = UiaProvider::new(
+                self.hwnd,
+                automation_from_str(self.automation_id),
+                self.name,
+                self.control_type,
+            )
+            .into();
+            return Ok(provider.into());
+        }
         Err(windows::core::Error::empty())
     }
 
@@ -56,6 +92,50 @@ impl IRawElementProviderSimple_Impl for UiaProvider_Impl {
     }
 }
 
+impl IInvokeProvider_Impl for UiaProvider_Impl {
+    fn Invoke(&self) -> windows::core::Result<()> {
+        unsafe {
+            let parent = GetParent(self.hwnd).unwrap_or_default();
+            if parent.0.is_null() {
+                return Ok(());
+            }
+            let id = GetDlgCtrlID(self.hwnd) as u32;
+            let wparam = WPARAM((id & 0xFFFF) as usize | ((BN_CLICKED as usize) << 16));
+            let _ = PostMessageW(parent, WM_COMMAND, wparam, LPARAM(self.hwnd.0 as isize));
+        }
+        Ok(())
+    }
+}
+
+fn automation_from_str(id: &str) -> AutomationId {
+    AutomationId::ALL
+        .iter()
+        .copied()
+        .find(|candidate| candidate.as_str() == id)
+        .unwrap_or(AutomationId::FeedbackButton)
+}
+
+fn control_type_for(id: AutomationId) -> i32 {
+    match id {
+        AutomationId::OmnibarInput | AutomationId::AskGorkInput => UIA_EditControlTypeId.0,
+        AutomationId::FeedbackModal
+        | AutomationId::CrashRecoveryBanner
+        | AutomationId::AskGorkDropdown
+        | AutomationId::PasswordsDropdown => UIA_WindowControlTypeId.0,
+        AutomationId::FeedbackButton
+        | AutomationId::FeedbackSendButton
+        | AutomationId::CrashReportReviewButton
+        | AutomationId::NewTabButton
+        | AutomationId::TabLayoutToggle => UIA_ButtonControlTypeId.0,
+        AutomationId::VerticalTabStrip
+        | AutomationId::HorizontalTabStrip
+        | AutomationId::FloatingOmnibarModal
+        | AutomationId::EssentialsGrid
+        | AutomationId::GlassClaritySlider
+        | AutomationId::AskGorkSignInButton => UIA_PaneControlTypeId.0,
+    }
+}
+
 pub fn handle_getobject(
     hwnd: HWND,
     wparam: WPARAM,
@@ -66,14 +146,115 @@ pub fn handle_getobject(
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
-    let control_type = match id {
-        AutomationId::OmnibarInput | AutomationId::AskGorkInput => UIA_EditControlTypeId.0,
-        AutomationId::FeedbackModal
-        | AutomationId::CrashRecoveryBanner
-        | AutomationId::AskGorkDropdown
-        | AutomationId::PasswordsDropdown => UIA_WindowControlTypeId.0,
-        _ => UIA_PaneControlTypeId.0,
-    };
-    let provider: IRawElementProviderSimple = UiaProvider::new(hwnd, id, name, control_type).into();
+    let provider: IRawElementProviderSimple =
+        UiaProvider::new(hwnd, id, name, control_type_for(id)).into();
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+}
+
+pub fn attach_automation_id(hwnd: HWND, id: AutomationId) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        {
+            let mut map = UIA_IDS.lock().unwrap_or_else(|e| e.into_inner());
+            map.get_or_insert_with(HashMap::new)
+                .insert(hwnd.0 as isize, id);
+        }
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, uia_subclass_proc as *const () as isize);
+        let mut procs = PREV_PROCS.lock().unwrap_or_else(|e| e.into_inner());
+        procs
+            .get_or_insert_with(HashMap::new)
+            .insert(hwnd.0 as isize, prev);
+    }
+}
+
+pub unsafe fn register_feedback_button_class() {
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(feedback_button_proc),
+        hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
+        lpszClassName: FEEDBACK_BUTTON_CLASS,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&class);
+}
+
+pub unsafe fn create_feedback_button(parent: HWND, id: i32) -> windows::core::Result<HWND> {
+    register_feedback_button_class();
+    CreateWindowExW(
+        WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        FEEDBACK_BUTTON_CLASS,
+        w!("Feedback"),
+        WS_CHILD | WS_VISIBLE,
+        0,
+        0,
+        24,
+        24,
+        parent,
+        HMENU(id as isize as *mut core::ffi::c_void),
+        None,
+        None,
+    )
+}
+
+unsafe extern "system" fn feedback_button_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        if let Some(result) = handle_getobject(
+            hwnd,
+            wparam,
+            lparam,
+            AutomationId::FeedbackButton,
+            "Feedback",
+        ) {
+            return result;
+        }
+    }
+    if msg == WM_LBUTTONUP {
+        if let Ok(parent) = GetParent(hwnd) {
+            let id = GetDlgCtrlID(hwnd) as u32;
+            let wparam = WPARAM((id & 0xFFFF) as usize | ((BN_CLICKED as usize) << 16));
+            let _ = PostMessageW(parent, WM_COMMAND, wparam, LPARAM(hwnd.0 as isize));
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn uia_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        let id = UIA_IDS.lock().ok().and_then(|map| {
+            map.as_ref()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        });
+        if let Some(id) = id {
+            if let Some(result) = handle_getobject(hwnd, wparam, lparam, id, id.as_str()) {
+                return result;
+            }
+        }
+    }
+    let prev = PREV_PROCS
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.as_ref()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        })
+        .unwrap_or(0);
+    if prev != 0 {
+        let proc: WNDPROC = std::mem::transmute(prev);
+        CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 }

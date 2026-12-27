@@ -11,9 +11,13 @@ use gork_core_types::{BrowserSession, TabId};
 fn essentials_grid_covers_both_tile_rows_without_offset() {
     let layout = ChromeLayout::default();
     let grid = layout.essentials_grid_rect();
-    let expected_y = SIDEBAR_NAV_ROW_DIP + 6 + SIDEBAR_OMNIBAR_HEIGHT_DIP + 8;
+    let expected_y = layout.essentials_origin_y();
     assert_eq!(grid.y, expected_y);
-    assert_eq!(grid.height, ESSENTIAL_TILE_H_DIP * 2 + 6);
+    assert_eq!(
+        grid.height,
+        ESSENTIAL_TILE_H_DIP * 2 + gork_core_types::layout::ESSENTIAL_GAP_DIP
+    );
+    let _ = (SIDEBAR_NAV_ROW_DIP, SIDEBAR_OMNIBAR_HEIGHT_DIP);
 
     for index in 0..6 {
         let tile = layout.essential_tile_rect(index);

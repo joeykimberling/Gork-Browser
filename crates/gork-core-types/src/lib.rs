@@ -54,7 +54,10 @@ pub use session_store::{
     SessionSplitRecord, SessionTabRecord,
 };
 pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
-pub use sidebar::{hit_test_sidebar, sidebar_rows, SidebarHit, SidebarRow};
+pub use sidebar::{
+    action_slot_centers, clamp_tab_scroll, hit_test_liquid_sidebar, hit_test_sidebar,
+    rail_icon_layout, sidebar_rows, tab_list_max_scroll, LiquidSidebarHit, SidebarHit, SidebarRow,
+};
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
     should_sync_omnibar, BrowserSession, Essential, GlancePreview, LiveNavUpdate, SplitPair,

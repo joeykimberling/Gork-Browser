@@ -1,4 +1,6 @@
-use crate::layout::{ChromeLayout, ContentRect, SIDEBAR_FOLDER_INDENT_DIP};
+use crate::layout::{
+    rect_contains, ChromeLayout, ContentRect, SidebarMode, WindowMetrics, SIDEBAR_FOLDER_INDENT_DIP,
+};
 use crate::tabs::{BrowserSession, TabFolder, TabId};
 
 /// One painted / hit-tested row in the vertical workspace sidebar.
@@ -96,6 +98,198 @@ pub fn hit_test_sidebar(session: &BrowserSession, x: i32, y: i32) -> Option<Side
                 SidebarRow::Tab { tab_id, .. } => SidebarHit::Tab(tab_id),
             });
         }
+    }
+    None
+}
+
+/// Liquid Glass chrome hit, including rail, scrolled tabs, and footer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiquidSidebarHit {
+    Back,
+    Forward,
+    Reload,
+    SidebarToggle,
+    Split,
+    Menu,
+    Omnibar,
+    Essential(usize),
+    Folder(u64),
+    Tab { index: usize, id: TabId },
+    TabClose { index: usize, id: TabId },
+    NewTab,
+    Settings,
+    AskGork,
+    Feedback,
+    Workspace,
+}
+
+const PAINTED_ESSENTIALS: bool = true;
+const TAB_CLOSE_HIT_DIP: i32 = 26;
+
+pub fn action_slot_centers(pill: ContentRect) -> [(i32, i32); 6] {
+    let cy = pill.y + pill.height / 2;
+    let left = [pill.x + 18, pill.x + 46, pill.x + 74];
+    let right_origin = pill.x + pill.width / 2 + 10;
+    [
+        (left[0], cy),
+        (left[1], cy),
+        (left[2], cy),
+        (right_origin + 14, cy),
+        (right_origin + 42, cy),
+        (right_origin + 70, cy),
+    ]
+}
+
+pub fn rail_icon_layout(
+    chrome: ChromeLayout,
+    metrics: WindowMetrics,
+) -> [(LiquidSidebarHit, ContentRect); 7] {
+    let card = chrome.sidebar_card_rect(metrics);
+    let rim = chrome.glass_rim_dip();
+    let icons = [
+        (LiquidSidebarHit::SidebarToggle, 40),
+        (LiquidSidebarHit::Back, 76),
+        (LiquidSidebarHit::Forward, 108),
+        (LiquidSidebarHit::Reload, 140),
+        (LiquidSidebarHit::NewTab, 180),
+        (LiquidSidebarHit::Settings, metrics.height_dip - rim - 80),
+        (LiquidSidebarHit::AskGork, metrics.height_dip - rim - 48),
+    ];
+    icons.map(|(hit, y)| {
+        (
+            hit,
+            ContentRect {
+                x: card.x + 8,
+                y,
+                width: 32,
+                height: 28,
+            },
+        )
+    })
+}
+
+pub fn tab_list_max_scroll(session: &BrowserSession, metrics: WindowMetrics) -> i32 {
+    let rows = sidebar_rows(session);
+    let content_bottom = session
+        .chrome
+        .new_tab_row_rect(rows.len(), PAINTED_ESSENTIALS)
+        .bottom();
+    let footer_top = session.chrome.footer_rect(metrics).y;
+    (content_bottom - footer_top).max(0)
+}
+
+pub fn clamp_tab_scroll(scroll: i32, session: &BrowserSession, metrics: WindowMetrics) -> i32 {
+    scroll.clamp(0, tab_list_max_scroll(session, metrics))
+}
+
+fn scrolled_row_rect(
+    chrome: ChromeLayout,
+    index: usize,
+    indent_dip: i32,
+    tab_scroll: i32,
+) -> ContentRect {
+    let mut row = chrome.sidebar_row_rect(index, PAINTED_ESSENTIALS, indent_dip);
+    row.y -= tab_scroll;
+    row
+}
+
+fn row_visible_above_footer(row: ContentRect, strip_y: i32, footer_top: i32) -> bool {
+    row.bottom() > strip_y && row.y < footer_top
+}
+
+/// DIP hit-test for the Liquid Glass sidebar, including scroll and rail mode.
+pub fn hit_test_liquid_sidebar(
+    session: &BrowserSession,
+    x: i32,
+    y: i32,
+    metrics: WindowMetrics,
+    tab_scroll: i32,
+) -> Option<LiquidSidebarHit> {
+    let chrome = session.chrome;
+    let sidebar = chrome.sidebar_card_rect(metrics);
+    if sidebar.width <= 0 || x > sidebar.right() {
+        return None;
+    }
+    if chrome.sidebar == SidebarMode::Rail {
+        for (hit, rect) in rail_icon_layout(chrome, metrics) {
+            if rect_contains(rect, x, y) {
+                return Some(hit);
+            }
+        }
+        return None;
+    }
+
+    let pill = chrome.action_pill_rect(metrics);
+    if rect_contains(pill, x, y) {
+        let slots = action_slot_centers(pill);
+        let mut best = 0usize;
+        let mut best_d = i32::MAX;
+        for (i, (cx, cy)) in slots.iter().enumerate() {
+            let d = (x - cx).abs() + (y - cy).abs();
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        return Some(match best {
+            0 => LiquidSidebarHit::Back,
+            1 => LiquidSidebarHit::Forward,
+            2 => LiquidSidebarHit::Reload,
+            3 => LiquidSidebarHit::SidebarToggle,
+            4 => LiquidSidebarHit::Split,
+            _ => LiquidSidebarHit::Menu,
+        });
+    }
+    if rect_contains(chrome.omnibar_rect(metrics), x, y) {
+        return Some(LiquidSidebarHit::Omnibar);
+    }
+    for i in 0..6 {
+        if rect_contains(chrome.essential_tile_rect(i), x, y) {
+            return Some(LiquidSidebarHit::Essential(i));
+        }
+    }
+
+    let footer = chrome.footer_rect(metrics);
+    if y >= footer.y {
+        if x <= footer.x + 46 {
+            return Some(LiquidSidebarHit::Settings);
+        }
+        if x <= footer.x + 82 {
+            return Some(LiquidSidebarHit::AskGork);
+        }
+        if x >= footer.right() - 46 {
+            return Some(LiquidSidebarHit::Feedback);
+        }
+        return Some(LiquidSidebarHit::Workspace);
+    }
+
+    let tab_scroll = clamp_tab_scroll(tab_scroll, session, metrics);
+    let strip_y = chrome.vertical_tab_strip_y(PAINTED_ESSENTIALS);
+    let rows = sidebar_rows(session);
+    for (index, row) in rows.iter().enumerate() {
+        let rect = scrolled_row_rect(chrome, index, row.indent_dip(), tab_scroll);
+        if !row_visible_above_footer(rect, strip_y, footer.y) {
+            continue;
+        }
+        if y >= footer.y || !rect_contains(rect, x, y) {
+            continue;
+        }
+        return Some(match row {
+            SidebarRow::Folder { folder_id, .. } => LiquidSidebarHit::Folder(*folder_id),
+            SidebarRow::Tab { tab_id, .. } => {
+                if x >= rect.right() - TAB_CLOSE_HIT_DIP {
+                    LiquidSidebarHit::TabClose { index, id: *tab_id }
+                } else {
+                    LiquidSidebarHit::Tab { index, id: *tab_id }
+                }
+            }
+        });
+    }
+
+    let mut new_tab = chrome.new_tab_row_rect(rows.len(), PAINTED_ESSENTIALS);
+    new_tab.y -= tab_scroll;
+    if row_visible_above_footer(new_tab, strip_y, footer.y) && rect_contains(new_tab, x, y) {
+        return Some(LiquidSidebarHit::NewTab);
     }
     None
 }

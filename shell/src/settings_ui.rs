@@ -6,8 +6,11 @@ use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SetBkMode,
+    SetTextColor, HBRUSH, HFONT, PAINTSTRUCT, TRANSPARENT,
+};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -16,8 +19,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_HSCROLL, WM_PAINT, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WNDCLASSW,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
@@ -49,6 +54,8 @@ pub struct SettingsWindow {
 struct SettingsState {
     user_data_dir: PathBuf,
     settings: BrowserSettings,
+    bg_brush: HBRUSH,
+    font: HFONT,
 }
 
 impl SettingsWindow {
@@ -64,11 +71,16 @@ impl SettingsWindow {
                 WINDOW_EX_STYLE::default(),
                 CLASS,
                 w!("Gork Browser Settings"),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN,
+                WS_OVERLAPPED
+                    | WS_CAPTION
+                    | WS_SYSMENU
+                    | WS_VISIBLE
+                    | WS_CLIPCHILDREN
+                    | WS_CLIPSIBLINGS,
                 220,
                 140,
-                480,
-                780,
+                460,
+                820,
                 parent,
                 HMENU::default(),
                 None,
@@ -93,6 +105,8 @@ impl SettingsWindow {
                 Box::into_raw(Box::new(SettingsState {
                     user_data_dir,
                     settings,
+                    bg_brush: CreateSolidBrush(COLORREF(0x00221C1A)),
+                    font: HFONT::default(),
                 })) as isize,
             );
             create_children(
@@ -133,12 +147,12 @@ unsafe fn create_children(
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("STATIC"),
-        w!("Zero Telemetry Active — reports leave this PC only when you click Send."),
+        w!("Zero Telemetry Active"),
         crate::winutil::child_style(0),
-        44,
-        16,
-        410,
-        32,
+        52,
+        18,
+        380,
+        22,
         hwnd,
         HMENU::default(),
         None,
@@ -147,12 +161,12 @@ unsafe fn create_children(
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("STATIC"),
-        w!("Feedback webhook URL (local only)"),
+        w!("Privacy  ·  Feedback webhook URL (local only)"),
         crate::winutil::child_style(0),
         16,
-        60,
-        300,
-        18,
+        64,
+        412,
+        20,
         hwnd,
         HMENU::default(),
         None,
@@ -162,10 +176,10 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style((WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32),
+        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
         16,
-        80,
-        430,
+        88,
+        412,
         26,
         hwnd,
         crate::winutil::ctrl_id(ID_URL),
@@ -181,9 +195,9 @@ unsafe fn create_children(
         w!("Feedback webhook token (masked, stored locally)"),
         crate::winutil::child_style(0),
         16,
-        116,
-        360,
-        18,
+        124,
+        412,
+        20,
         hwnd,
         HMENU::default(),
         None,
@@ -193,12 +207,10 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style(
-            (WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32,
-        ),
+        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32),
         16,
-        136,
-        430,
+        148,
+        412,
         26,
         hwnd,
         crate::winutil::ctrl_id(ID_TOKEN),
@@ -211,12 +223,12 @@ unsafe fn create_children(
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("STATIC"),
-        w!("Glass Clarity  Clear ↔ Frosted"),
+        w!("Appearance  ·  Glass Clarity  Clear ↔ Frosted"),
         crate::winutil::child_style(0),
         16,
-        176,
-        300,
-        18,
+        188,
+        412,
+        20,
         hwnd,
         HMENU::default(),
         None,
@@ -228,8 +240,8 @@ unsafe fn create_children(
         w!("GlassClaritySlider"),
         crate::winutil::child_style(WS_TABSTOP.0 | TBS_AUTOTICKS),
         16,
-        198,
-        430,
+        214,
+        412,
         32,
         hwnd,
         crate::winutil::ctrl_id(control_id::GLASS_CLARITY),
@@ -246,7 +258,7 @@ unsafe fn create_children(
         w!("About Gork Browser"),
         crate::winutil::child_style(WS_TABSTOP.0),
         16,
-        240,
+        256,
         180,
         28,
         hwnd,
@@ -258,10 +270,10 @@ unsafe fn create_children(
     let toggle = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
-        w!("Built-in Adblocker"),
+        w!("Adblocker  ·  Built-in Adblocker"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32),
         16,
-        284,
+        304,
         220,
         24,
         hwnd,
@@ -283,9 +295,9 @@ unsafe fn create_children(
         w!("Adblock list URL (fetched only when you click Refresh)"),
         crate::winutil::child_style(0),
         16,
-        316,
-        430,
-        18,
+        336,
+        412,
+        20,
         hwnd,
         HMENU::default(),
         None,
@@ -295,10 +307,10 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style((WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32),
+        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
         16,
-        336,
-        430,
+        360,
+        412,
         26,
         hwnd,
         crate::winutil::ctrl_id(control_id::ADBLOCK_LIST_URL),
@@ -314,7 +326,7 @@ unsafe fn create_children(
         w!("Refresh Adblock List"),
         crate::winutil::child_style(WS_TABSTOP.0),
         16,
-        372,
+        396,
         180,
         28,
         hwnd,
@@ -329,9 +341,9 @@ unsafe fn create_children(
         w!(""),
         crate::winutil::child_style(0),
         16,
-        408,
-        430,
-        36,
+        432,
+        412,
+        40,
         hwnd,
         crate::winutil::ctrl_id(control_id::ADBLOCK_STATUS),
         None,
@@ -342,14 +354,19 @@ unsafe fn create_children(
         status,
         &format!("Local list loaded ({rule_count} domains). No network until Refresh."),
     );
+    let font = apply_dialog_font(hwnd);
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if !ptr.is_null() {
+        (*ptr).font = font;
+    }
 
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Save"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
-        330,
-        690,
+        312,
+        748,
         116,
         32,
         hwnd,
@@ -361,12 +378,12 @@ unsafe fn create_children(
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("STATIC"),
-        w!("Apple Passwords"),
+        w!("Passwords  ·  Apple Passwords"),
         crate::winutil::child_style(0),
         16,
-        456,
-        430,
-        18,
+        492,
+        412,
+        20,
         hwnd,
         HMENU::default(),
         None,
@@ -378,9 +395,9 @@ unsafe fn create_children(
         w!(""),
         crate::winutil::child_style(0),
         16,
-        476,
-        430,
-        36,
+        516,
+        412,
+        40,
         hwnd,
         crate::winutil::ctrl_id(control_id::PASSWORDS_STATUS),
         None,
@@ -395,7 +412,7 @@ unsafe fn create_children(
         w!("Import Apple Passwords CSV..."),
         crate::winutil::child_style(WS_TABSTOP.0),
         16,
-        518,
+        564,
         240,
         28,
         hwnd,
@@ -409,8 +426,8 @@ unsafe fn create_children(
         w!("Clear Saved Passwords"),
         crate::winutil::child_style(WS_TABSTOP.0),
         264,
-        518,
-        182,
+        564,
+        164,
         28,
         hwnd,
         crate::winutil::ctrl_id(control_id::PASSWORDS_CLEAR),
@@ -433,10 +450,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_ERASEBKGND => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let mut client = windows::Win32::Foundation::RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+            let brush = CreateSolidBrush(COLORREF(0x00221C1A));
+            let _ = FillRect(hdc, &client, brush);
+            let _ = DeleteObject(brush);
+            LRESULT(1)
+        }
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT((*ptr).bg_brush.0 as isize)
+            }
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
             draw_brand_mark(hdc, 16, 16, 20);
+            let pill = windows::Win32::Foundation::RECT {
+                left: 48,
+                top: 14,
+                right: 250,
+                bottom: 40,
+            };
+            let brush = CreateSolidBrush(COLORREF(0x006ACE10));
+            let _ = FillRect(hdc, &pill, brush);
+            let _ = DeleteObject(brush);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -463,16 +509,64 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_DESTROY => {
+        WM_DESTROY => LRESULT(0),
+        WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             if !ptr.is_null() {
+                if !(*ptr).bg_brush.0.is_null() {
+                    let _ = DeleteObject((*ptr).bg_brush);
+                }
+                if !(*ptr).font.0.is_null() {
+                    let _ = DeleteObject((*ptr).font);
+                }
                 drop(Box::from_raw(ptr));
                 let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             }
-            LRESULT(0)
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn apply_dialog_font(hwnd: HWND) -> HFONT {
+    let font: HFONT = CreateFontW(
+        -15,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        5,
+        0,
+        w!("Segoe UI Variable Text"),
+    );
+    let font = if font.0.is_null() {
+        CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"))
+    } else {
+        font
+    };
+    if font.0.is_null() {
+        return font;
+    }
+    let _ = windows::Win32::UI::WindowsAndMessaging::EnumChildWindows(
+        hwnd,
+        Some(enum_set_font),
+        LPARAM(font.0 as isize),
+    );
+    font
+}
+
+unsafe extern "system" fn enum_set_font(
+    child: HWND,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    let _ = SendMessageW(child, WM_SETFONT, WPARAM(lparam.0 as usize), LPARAM(1));
+    true.into()
 }
 
 unsafe fn notify_parent(hwnd: HWND, msg: u32) {

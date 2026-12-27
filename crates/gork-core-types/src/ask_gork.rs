@@ -429,22 +429,22 @@ pub fn ask_gork_button_rects(
     show_session: bool,
 ) -> AskGorkButtonRects {
     let summarize = if signed_in && mode == AskGorkMode::ThisPage {
-        Some(dip_rect(16, 78, 160, 28))
+        Some(dip_rect(16, 78, 150, 28))
     } else {
         None
     };
     let sign_in = if !signed_in && !show_session {
-        Some(dip_rect(16, 78, 180, 28))
+        Some(dip_rect(16, 78, 168, 28))
     } else {
         None
     };
     let confirm_sign_in = if !signed_in && show_session {
-        Some(dip_rect(16, 78, 160, 28))
+        Some(dip_rect(16, 78, 150, 28))
     } else {
         None
     };
     let submit = if signed_in {
-        Some(dip_rect(328, 146, 96, 28))
+        Some(dip_rect(268, 146, 96, 28))
     } else {
         None
     };

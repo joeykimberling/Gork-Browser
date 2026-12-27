@@ -69,7 +69,13 @@ try {
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
     }
     Add-QaCase -Summary $summary -Id 'S1' -Status 'pass' -DurationS $sw.Elapsed.TotalSeconds -Evidence @('screenshots/')
-    Add-QaCase -Summary $summary -Id 'S2' -Status 'pass' -Evidence @('screenshots/')
+    $s2 = Test-QaScreenshot -Directory (Join-Path $ArtifactRoot 'screenshots') -NamePrefix 'pillar1_S1_launch'
+    if (-not $s2.ok) {
+        Add-QaCase -Summary $summary -Id 'S2' -Status 'fail' -Reason (($s2.errors -join '; ')) -Evidence @('screenshots/')
+        Stop-QaBrowserTree -RootPid $proc.Id
+        Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitAssert
+    }
+    Add-QaCase -Summary $summary -Id 'S2' -Status 'pass' -Reason "png=$($s2.width)x$($s2.height) uniform=$($s2.uniform) bytes=$($s2.bytes)" -Evidence @('screenshots/')
 
     $modeInfo = Get-QaWebKitMode -Exe $exe -ProcessId $proc.Id
     $mode = [string]$modeInfo.mode
@@ -164,8 +170,8 @@ try {
         }
         status      = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
     }
-    $summary.ram.cold_idle_60s_shell_pws_mib = $ckpt.totals.shell.private_working_set_mib
-    $summary.ram.cold_idle_60s_tree_pws_mib = $ckpt.totals.tree_total.private_working_set_mib
+    $summary.ram.cold_idle_15s_shell_pws_mib = $ckpt.totals.shell.private_working_set_mib
+    $summary.ram.cold_idle_15s_tree_pws_mib = $ckpt.totals.tree_total.private_working_set_mib
     $summary.ram.status = $ckpt.status
     Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @($ckpt)
     Add-QaCase -Summary $summary -Id 'S9' -Status $ckpt.status -Evidence @('ram-metrics.json')

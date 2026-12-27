@@ -30,6 +30,8 @@ function New-QaSummary {
         exit_code      = 0
         package_root   = $PackageRoot
         ram            = @{
+            cold_idle_15s_shell_pws_mib = $null
+            cold_idle_15s_tree_pws_mib  = $null
             cold_idle_60s_shell_pws_mib = $null
             cold_idle_60s_tree_pws_mib  = $null
             single_tab_tree_pws_mib     = $null
@@ -223,6 +225,8 @@ using System.Runtime.InteropServices;
 public static class GorkQaWin {
     public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hWndParent, EnumProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -235,13 +239,22 @@ public static class GorkQaWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, System.Text.StringBuilder lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetWindowText(IntPtr hWnd, string lpString);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_NULL = 0x0000;
+    public const uint WM_SETTEXT = 0x000C;
+    public const uint WM_GETTEXT = 0x000D;
+    public const uint WM_GETTEXTLENGTH = 0x000E;
+    public const uint WM_COMMAND = 0x0111;
     public const uint BM_CLICK = 0x00F5;
+    public const int BN_CLICKED = 0;
     public const int SW_RESTORE = 9;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const byte VK_SHIFT = 0x10;
@@ -315,8 +328,8 @@ function Start-QaBrowser {
     }
     if ($args.Count -gt 0) { $start.ArgumentList = $args }
     if ($LogPath) {
-        $start.RedirectStandardError = $true
-        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = "$LogPath.stderr.txt"
+        $start.RedirectStandardOutput = "$LogPath.stdout.txt"
         $start.NoNewWindow = $false
     }
     return Start-Process @start
@@ -490,7 +503,152 @@ function Set-QaControlText {
     )
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    return [GorkQaWin]::SetWindowText($child, $Text)
+    # SetWindowText cannot change an EDIT buffer in another process; WM_SETTEXT can.
+    $set = [GorkQaWin]::SendMessage($child, [GorkQaWin]::WM_SETTEXT, [IntPtr]::Zero, $Text)
+    if ($set -eq [IntPtr]::Zero) { return $false }
+    $actual = Get-QaControlText -ParentHwnd $ParentHwnd -ControlId $ControlId
+    if ($null -eq $actual) { return $false }
+    $normActual = ([string]$actual) -replace "`r`n", "`n"
+    $normExpected = ([string]$Text) -replace "`r`n", "`n"
+    return ($normActual -eq $normExpected)
+}
+
+function Get-QaControlText {
+    param(
+        [long]$ParentHwnd,
+        [int]$ControlId
+    )
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
+    if ($child -eq [IntPtr]::Zero) { return $null }
+    return (Get-QaHwndText -Hwnd $child)
+}
+
+function Get-QaHwndText {
+    param([IntPtr]$Hwnd)
+    if ($Hwnd -eq [IntPtr]::Zero) { return $null }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    # GetWindowText cannot read an EDIT buffer in another process; WM_GETTEXT can.
+    $len = [int][GorkQaWin]::SendMessage($Hwnd, [GorkQaWin]::WM_GETTEXTLENGTH, [IntPtr]::Zero, [IntPtr]::Zero)
+    $cap = [Math]::Max(1, $len + 1)
+    $sb = New-Object System.Text.StringBuilder $cap
+    [void][GorkQaWin]::SendMessage($Hwnd, [GorkQaWin]::WM_GETTEXT, [IntPtr]$cap, $sb)
+    return $sb.ToString()
+}
+
+function Set-QaFeedbackToken {
+    param(
+        [Parameter(Mandatory = $true)][string]$UserDataDir,
+        [Parameter(Mandatory = $true)][string]$Token
+    )
+    # The shell has no CLI/env flag for the webhook bearer token. It loads
+    # Windows Credential Manager target GorkBrowser/feedback_webhook_token
+    # first, then falls back to <user-data-dir>/feedback_webhook_token.local.
+    # cmdkey /pass stores a UTF-16LE blob; credentials.rs decodes that blob as
+    # UTF-8, which embeds NULs and makes WinHttpSendRequest fail. Delete any
+    # stale CredMan entry so load_token() reads the UTF-8 file instead.
+    New-Item -ItemType Directory -Force -Path $UserDataDir | Out-Null
+    $secretPath = Join-Path $UserDataDir 'feedback_webhook_token.local'
+    [IO.File]::WriteAllText($secretPath, $Token, [Text.UTF8Encoding]::new($false))
+    $cmdkey = Get-Command cmdkey.exe -ErrorAction SilentlyContinue
+    if ($cmdkey) {
+        & cmdkey.exe /delete:GorkBrowser/feedback_webhook_token 2>$null | Out-Null
+    }
+}
+
+function Test-QaScreenshot {
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string]$NamePrefix
+    )
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $files = @()
+    if (Test-Path -LiteralPath $Directory) {
+        $files = @(Get-ChildItem -LiteralPath $Directory -Filter ($NamePrefix + '*.png') -File -ErrorAction SilentlyContinue)
+    }
+    if ($files.Count -eq 0) {
+        $errors.Add("no PNG matching $NamePrefix*.png in $Directory") | Out-Null
+        return [pscustomobject]@{ ok = $false; errors = @($errors.ToArray()); path = $null; width = 0; height = 0; uniform = $true }
+    }
+    $file = $files | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $bytes = [IO.File]::ReadAllBytes($file.FullName)
+    if ($bytes.Length -lt 24) {
+        $errors.Add("PNG too small: $($bytes.Length) bytes") | Out-Null
+    }
+    $pngMagic = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+    $headerOk = $bytes.Length -ge 8
+    if ($headerOk) {
+        for ($i = 0; $i -lt 8; $i++) {
+            if ($bytes[$i] -ne $pngMagic[$i]) { $headerOk = $false; break }
+        }
+    }
+    if (-not $headerOk) {
+        $errors.Add('missing PNG header') | Out-Null
+    }
+    $width = 0
+    $height = 0
+    $uniform = $true
+    try {
+        Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+        $bmp = [System.Drawing.Bitmap]::FromFile($file.FullName)
+        try {
+            $width = $bmp.Width
+            $height = $bmp.Height
+            if ($width -le 0 -or $height -le 0) {
+                $errors.Add("non-positive dimensions ${width}x${height}") | Out-Null
+            }
+            else {
+                $stepX = [Math]::Max(1, [int]($width / 64))
+                $stepY = [Math]::Max(1, [int]($height / 64))
+                $counts = @{}
+                $total = 0
+                for ($y = 0; $y -lt $height; $y += $stepY) {
+                    for ($x = 0; $x -lt $width; $x += $stepX) {
+                        $c = $bmp.GetPixel($x, $y)
+                        $key = '{0:X2}{1:X2}{2:X2}' -f $c.R, $c.G, $c.B
+                        if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
+                        $total++
+                    }
+                }
+                if ($total -gt 0) {
+                    $max = ($counts.Values | Measure-Object -Maximum).Maximum
+                    $ratio = [double]$max / [double]$total
+                    $uniform = ($ratio -ge 0.99)
+                }
+            }
+        }
+        finally {
+            $bmp.Dispose()
+        }
+    }
+    catch {
+        $errors.Add("unable to decode PNG: $($_.Exception.Message)") | Out-Null
+    }
+    if ($uniform) {
+        $errors.Add('uniform=True') | Out-Null
+    }
+    return [pscustomobject]@{
+        ok      = ($errors.Count -eq 0)
+        errors  = @($errors.ToArray())
+        path    = $file.FullName
+        width   = $width
+        height  = $height
+        uniform = $uniform
+        bytes   = $bytes.Length
+    }
+}
+
+function Test-QaWindowExists {
+    param([long]$Hwnd)
+    if ($Hwnd -le 0) { return $false }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    return [GorkQaWin]::IsWindow([IntPtr]$Hwnd)
 }
 
 function Invoke-QaClickControl {
@@ -498,12 +656,46 @@ function Invoke-QaClickControl {
         [long]$ParentHwnd,
         [int]$ControlId
     )
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    # PostMessage so the click handler can POST without deadlocking the harness
-    # HttpListener, which is pumped on this same thread.
-    [void][GorkQaWin]::PostMessage($child, [GorkQaWin]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
-    return $true
+    # feedback_ui.rs / crash_ui.rs dispatch WM_COMMAND by LOWORD(wParam) only.
+    # PostMessage so send() can WinHttp POST while this harness pumps the mock listener.
+    Invoke-QaFocusWindow -Hwnd $ParentHwnd
+    $wparam = [IntPtr](($ControlId -band 0xFFFF) -bor (([GorkQaWin]::BN_CLICKED -band 0xFFFF) -shl 16))
+    return [GorkQaWin]::PostMessage([IntPtr]$ParentHwnd, [GorkQaWin]::WM_COMMAND, $wparam, $child)
+}
+
+function Get-QaChildDump {
+    param([long]$ParentHwnd)
+    if ($ParentHwnd -le 0) { return @() }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    $script:qaChildDump = New-Object System.Collections.Generic.List[object]
+    $callback = [GorkQaWin+EnumProc]{
+        param([IntPtr]$hWnd, [IntPtr]$lParam)
+        $id = [GorkQaWin]::GetDlgCtrlID($hWnd)
+        $cls = New-Object System.Text.StringBuilder 128
+        [void][GorkQaWin]::GetClassName($hWnd, $cls, $cls.Capacity)
+        $len = [int][GorkQaWin]::SendMessage($hWnd, [GorkQaWin]::WM_GETTEXTLENGTH, [IntPtr]::Zero, [IntPtr]::Zero)
+        $cap = [Math]::Max(1, $len + 1)
+        $sb = New-Object System.Text.StringBuilder $cap
+        [void][GorkQaWin]::SendMessage($hWnd, [GorkQaWin]::WM_GETTEXT, [IntPtr]$cap, $sb)
+        $text = $sb.ToString()
+        if ($text.Length -gt 120) { $text = $text.Substring(0, 120) }
+        $script:qaChildDump.Add(@{
+                id    = $id
+                class = $cls.ToString()
+                text  = $text
+                hwnd  = [int64]$hWnd
+            }) | Out-Null
+        return $true
+    }
+    [void][GorkQaWin]::EnumChildWindows([IntPtr]$ParentHwnd, $callback, [IntPtr]::Zero)
+    return @($script:qaChildDump.ToArray())
 }
 
 function Test-QaWindowResponding {
@@ -525,7 +717,10 @@ function Test-QaWindowResponding {
 function Test-QaFeedbackPayload {
     param(
         [Parameter(Mandatory = $true)]$Request,
-        [string]$ExpectedReportType = 'feedback'
+        [string]$ExpectedReportType = 'feedback',
+        [string]$ExpectedToken = '',
+        [string]$ExpectedSummary = '',
+        [string]$ExpectedDetails = ''
     )
     $errors = [System.Collections.Generic.List[string]]::new()
     $headers = $Request.headers
@@ -559,8 +754,49 @@ function Test-QaFeedbackPayload {
         if ($payload.active_url) {
             $errors.Add('active_url present without opt-in') | Out-Null
         }
+        if ($ExpectedSummary -and [string]$payload.summary -ne $ExpectedSummary) {
+            $errors.Add("summary mismatch") | Out-Null
+        }
+        if ($ExpectedDetails -and [string]$payload.details -ne $ExpectedDetails) {
+            $errors.Add("details mismatch") | Out-Null
+        }
+        if ($ExpectedReportType -eq 'feedback') {
+            if ([string]$payload.summary -notmatch '\[redacted\]') {
+                $errors.Add('feedback summary missing redaction markers') | Out-Null
+            }
+            if ([string]$payload.details -notmatch 'password=\[redacted\]') {
+                $errors.Add('feedback details missing password redaction') | Out-Null
+            }
+            if ([string]$payload.details -notmatch 'Authorization: \[redacted\]') {
+                $errors.Add('feedback details missing Authorization redaction') | Out-Null
+            }
+        }
+        if ($ExpectedReportType -eq 'crash') {
+            if ([string]::IsNullOrWhiteSpace([string]$payload.crash_timestamp)) {
+                $errors.Add('crash_timestamp missing') | Out-Null
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$payload.faulting_module)) {
+                $errors.Add('faulting_module missing') | Out-Null
+            }
+            if ($null -eq $payload.stack_summary) {
+                $errors.Add('stack_summary missing') | Out-Null
+            }
+            if ([string]$payload.summary -ne 'Gork Browser closed unexpectedly.') {
+                $errors.Add("crash summary=$($payload.summary)") | Out-Null
+            }
+        }
     }
     $bearerOk = $auth -match '^Bearer\s+\S+'
+    if ($ExpectedToken) {
+        $expectedAuth = "Bearer $ExpectedToken"
+        if ($auth -ne $expectedAuth) {
+            $errors.Add('Authorization Bearer token mismatch') | Out-Null
+            $bearerOk = $false
+        }
+    }
+    elseif (-not $bearerOk) {
+        $errors.Add('Authorization Bearer header missing') | Out-Null
+    }
     return [pscustomobject]@{
         ok            = ($errors.Count -eq 0)
         errors        = @($errors.ToArray())
@@ -609,11 +845,15 @@ function Get-QaProcessNetworkSnapshot {
         $tcp = @(Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $Pids -contains $_.OwningProcess })
         foreach ($c in $tcp) {
             $rows += @{
-                proto  = 'tcp'
-                pid    = $c.OwningProcess
-                local  = "$($c.LocalAddress):$($c.LocalPort)"
-                remote = "$($c.RemoteAddress):$($c.RemotePort)"
-                state  = "$($c.State)"
+                proto          = 'tcp'
+                pid            = $c.OwningProcess
+                local          = "$($c.LocalAddress):$($c.LocalPort)"
+                remote         = "$($c.RemoteAddress):$($c.RemotePort)"
+                local_address  = [string]$c.LocalAddress
+                local_port     = [int]$c.LocalPort
+                remote_address = [string]$c.RemoteAddress
+                remote_port    = [int]$c.RemotePort
+                state          = "$($c.State)"
             }
         }
     }
@@ -622,11 +862,15 @@ function Get-QaProcessNetworkSnapshot {
         $udp = @(Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Where-Object { $Pids -contains $_.OwningProcess })
         foreach ($u in $udp) {
             $rows += @{
-                proto  = 'udp'
-                pid    = $u.OwningProcess
-                local  = "$($u.LocalAddress):$($u.LocalPort)"
-                remote = ''
-                state  = 'Bound'
+                proto          = 'udp'
+                pid            = $u.OwningProcess
+                local          = "$($u.LocalAddress):$($u.LocalPort)"
+                remote         = ''
+                local_address  = [string]$u.LocalAddress
+                local_port     = [int]$u.LocalPort
+                remote_address = ''
+                remote_port    = 0
+                state          = 'Bound'
             }
         }
     }
@@ -634,20 +878,59 @@ function Get-QaProcessNetworkSnapshot {
     return @($rows)
 }
 
+function Get-QaRowValue {
+    param($Row, [string]$Name)
+    if ($null -eq $Row -or [string]::IsNullOrWhiteSpace($Name)) { return $null }
+    if ($Row -is [System.Collections.IDictionary]) {
+        if ($Row.Contains($Name)) { return $Row[$Name] }
+        return $null
+    }
+    $prop = $Row.PSObject.Properties[$Name]
+    if ($prop) { return $prop.Value }
+    return $null
+}
+
+function Test-QaLocalEndpointMatch {
+    param(
+        [string]$Address,
+        [int]$Port,
+        [object[]]$Endpoints
+    )
+    foreach ($ep in @($Endpoints)) {
+        $localPort = 0
+        $localPortValue = Get-QaRowValue -Row $ep -Name 'local_port'
+        $localValue = Get-QaRowValue -Row $ep -Name 'local'
+        if ($null -ne $localPortValue -and "$localPortValue" -ne '') { $localPort = [int]$localPortValue }
+        elseif ($localValue) { [void][int]::TryParse((([string]$localValue).Split(':')[-1]), [ref]$localPort) }
+        if ($localPort -ne $Port) { continue }
+        $localAddr = [string](Get-QaRowValue -Row $ep -Name 'local_address')
+        if (-not $localAddr -and $localValue) {
+            $localAddr = ([string]$localValue) -replace ':\d+$', ''
+        }
+        if ([string]::IsNullOrWhiteSpace($localAddr) -or $localAddr -in @('0.0.0.0', '::', '*') -or $localAddr -eq $Address) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Get-QaPktmonFindings {
     param(
         [Parameter(Mandatory = $true)][string]$TextPath,
-        [int[]]$Pids = @()
+        [int[]]$Pids = @(),
+        [object[]]$Endpoints = @()
     )
     $findings = @{
-        parsed            = $false
-        line_count        = 0
-        udp_lines         = 0
-        dns_lines         = 0
-        pid_mentions      = 0
-        outbound_samples  = @()
-        dns_samples       = @()
-        process_attributed = @()
+        parsed                 = $false
+        line_count             = 0
+        udp_lines              = 0
+        dns_lines              = 0
+        pid_mentions           = 0
+        outbound_samples       = @()
+        dns_samples            = @()
+        process_attributed     = @()
+        attributed_dns         = @()
+        attributed_nonloopback = @()
     }
     if (-not (Test-Path -LiteralPath $TextPath)) {
         return [pscustomobject]$findings
@@ -658,12 +941,9 @@ function Get-QaPktmonFindings {
     $pidNeedles = @($Pids | ForEach-Object { "$_" })
     foreach ($line in $lines) {
         $isUdp = $line -match '\bUDP\b'
-        $isDns = $isUdp -and ($line -match '[\.\:]53\b' -or $line -match '\bDNS\b')
+        $isTcp = $line -match '\bTCP\b'
+        $isDnsHint = ($line -match '[\.\:]53\b' -or $line -match '\bDNS\b')
         if ($isUdp) { $findings.udp_lines++ }
-        if ($isDns) {
-            $findings.dns_lines++
-            if ($findings.dns_samples.Count -lt 20) { $findings.dns_samples += $line.Trim() }
-        }
         $mentionsPid = $false
         foreach ($needle in $pidNeedles) {
             if ($needle -and $line -match ("\b" + [regex]::Escape($needle) + "\b")) {
@@ -672,24 +952,141 @@ function Get-QaPktmonFindings {
             }
         }
         if ($mentionsPid) { $findings.pid_mentions++ }
-        $remote = $null
+
+        $src = $null
+        $sport = 0
+        $dst = $null
+        $dport = 0
         if ($line -match '(?<src>\d{1,3}(?:\.\d{1,3}){3})\.(?<sport>\d+)\s*>\s*(?<dst>\d{1,3}(?:\.\d{1,3}){3})\.(?<dport>\d+)') {
+            $src = $Matches['src']
+            $sport = [int]$Matches['sport']
             $dst = $Matches['dst']
-            if (-not (Test-QaLoopbackAddress $dst) -and $dst -notmatch '^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|169\.254\.)') {
-                $remote = "$dst`:$($Matches['dport'])"
-            }
-            elseif (-not (Test-QaLoopbackAddress $dst) -and ($Matches['dport'] -eq '53' -or $isDns)) {
-                $remote = "$dst`:$($Matches['dport'])"
-            }
+            $dport = [int]$Matches['dport']
         }
-        if ($remote) {
+        $isDns = ($dport -eq 53 -or $sport -eq 53 -or (($isUdp -or $isTcp) -and $isDnsHint))
+        if ($isDns) {
+            $findings.dns_lines++
+            if ($findings.dns_samples.Count -lt 20) { $findings.dns_samples += $line.Trim() }
+        }
+        if (-not $src) { continue }
+
+        $srcOwned = Test-QaLocalEndpointMatch -Address $src -Port $sport -Endpoints $Endpoints
+        $dstOwned = Test-QaLocalEndpointMatch -Address $dst -Port $dport -Endpoints $Endpoints
+        $attributed = $srcOwned -or $dstOwned -or $mentionsPid
+        $outboundNonLoopback = $srcOwned -and -not (Test-QaLoopbackAddress $dst)
+        $dnsFromBrowser = $srcOwned -and ($dport -eq 53 -or $sport -eq 53 -or $isDns)
+
+        if ($outboundNonLoopback -or $dnsFromBrowser) {
             if ($findings.outbound_samples.Count -lt 40) { $findings.outbound_samples += $line.Trim() }
-            if ($mentionsPid -and $findings.process_attributed.Count -lt 40) {
-                $findings.process_attributed += $line.Trim()
-            }
+        }
+        if ($attributed -and ($outboundNonLoopback -or $dnsFromBrowser -or ($srcOwned -and $dport -eq 443 -and -not (Test-QaLoopbackAddress $dst)))) {
+            if ($findings.process_attributed.Count -lt 40) { $findings.process_attributed += $line.Trim() }
+        }
+        if ($dnsFromBrowser -and $findings.attributed_dns.Count -lt 40) {
+            $findings.attributed_dns += $line.Trim()
+        }
+        if ($outboundNonLoopback -and $findings.attributed_nonloopback.Count -lt 40) {
+            $findings.attributed_nonloopback += $line.Trim()
         }
     }
     return [pscustomobject]$findings
+}
+
+function Test-QaNetworkRowViolation {
+    param($Row)
+    if (-not $Row) { return $false }
+    $proto = [string](Get-QaRowValue -Row $Row -Name 'proto')
+    $remoteHost = [string](Get-QaRowValue -Row $Row -Name 'remote_address')
+    $remotePort = 0
+    $remotePortValue = Get-QaRowValue -Row $Row -Name 'remote_port'
+    $remoteValue = Get-QaRowValue -Row $Row -Name 'remote'
+    if ($null -ne $remotePortValue -and "$remotePortValue" -ne '') { $remotePort = [int]$remotePortValue }
+    if (-not $remoteHost -and $remoteValue) {
+        $remoteHost = ([string]$remoteValue).Split(':')[0]
+        [void][int]::TryParse((([string]$remoteValue).Split(':')[-1]), [ref]$remotePort)
+    }
+    if ($proto -eq 'tcp') {
+        if ($remotePort -eq 53) { return $true }
+        if ($remoteHost -and -not (Test-QaLoopbackAddress $remoteHost) -and $remotePort -ne 0) { return $true }
+    }
+    elseif ($proto -eq 'udp') {
+        $localPort = 0
+        $localPortValue = Get-QaRowValue -Row $Row -Name 'local_port'
+        $localValue = Get-QaRowValue -Row $Row -Name 'local'
+        if ($null -ne $localPortValue -and "$localPortValue" -ne '') { $localPort = [int]$localPortValue }
+        elseif ($localValue) { [void][int]::TryParse((([string]$localValue).Split(':')[-1]), [ref]$localPort) }
+        if ($localPort -eq 53) { return $true }
+    }
+    return $false
+}
+
+function Protect-QaAuthorizationText {
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $redacted = [regex]::Replace($Text, '(?i)(Bearer\s+)[^\s"\\]+', '${1}[REDACTED]')
+    $redacted = [regex]::Replace($redacted, '(?i)("Authorization"\s*:\s*")[^"]+(")', '${1}Bearer [REDACTED]${2}')
+    return $redacted
+}
+
+function Read-QaJsonFile {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $null }
+    try {
+        return (Get-Content -Raw -LiteralPath $Path)
+    }
+    catch {
+        return $null
+    }
+}
+
+function Write-QaAuditSummaries {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Summary,
+        [Parameter(Mandatory = $true)][string]$ArtifactRoot
+    )
+    $files = @(
+        @{ name = 'summary.json'; path = (Join-Path $ArtifactRoot 'summary.json'); redact = $false },
+        @{ name = 'ram-metrics.json'; path = (Join-Path $ArtifactRoot 'ram-metrics.json'); redact = $false },
+        @{ name = 'static-scan.json'; path = (Join-Path $ArtifactRoot 'network-audit\static-scan.json'); redact = $false },
+        @{ name = 'requests.json'; path = (Join-Path $ArtifactRoot 'feedback-mock\requests.json'); redact = $true }
+    )
+    $md = New-Object System.Text.StringBuilder
+    [void]$md.AppendLine("## $($Summary.job) QA summary")
+    [void]$md.AppendLine("")
+    [void]$md.AppendLine(('exit_code={0}' -f $Summary.exit_code))
+    [void]$md.AppendLine("")
+    foreach ($file in $files) {
+        $raw = Read-QaJsonFile -Path $file.path
+        if ($null -eq $raw) { continue }
+        $text = $raw.Trim()
+        if ([string]::IsNullOrWhiteSpace($text)) { $text = '[]' }
+        if ($file.redact) { $text = Protect-QaAuthorizationText -Text $text }
+        $compact = $text
+        try {
+            $parsed = $text | ConvertFrom-Json
+            if ($null -eq $parsed) {
+                $compact = '[]'
+            }
+            else {
+                $compact = ($parsed | ConvertTo-Json -Compress -Depth 8)
+                if ([string]::IsNullOrWhiteSpace([string]$compact)) { $compact = $text }
+            }
+            if ($file.redact) { $compact = Protect-QaAuthorizationText -Text $compact }
+        }
+        catch { }
+        if ([string]::IsNullOrWhiteSpace([string]$compact)) { $compact = '[]' }
+        Write-Host ("QA_JSON {0} {1}" -f $file.name, $compact)
+        [void]$md.AppendLine(('### {0}' -f $file.name))
+        [void]$md.AppendLine("")
+        [void]$md.AppendLine('```json')
+        [void]$md.AppendLine($compact)
+        [void]$md.AppendLine('```')
+        [void]$md.AppendLine("")
+    }
+    $markdown = $md.ToString()
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $markdown -Encoding utf8
+    }
 }
 
 function Complete-QaJob {
@@ -702,6 +1099,7 @@ function Complete-QaJob {
     $Summary.finished_at = Get-QaNow
     Write-GorkQaSummary -ArtifactRoot $ArtifactRoot -Summary $Summary
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "job $($Summary.job) exit $ExitCode"
+    Write-QaAuditSummaries -Summary $Summary -ArtifactRoot $ArtifactRoot
     exit $ExitCode
 }
 

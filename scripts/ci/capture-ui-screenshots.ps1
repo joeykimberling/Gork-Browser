@@ -9,8 +9,15 @@
     Settings     SETTINGS_BUTTON=1018  class GorkSettingsWindow (no accelerator)
     Split View   Ctrl+Alt+S            ACCEL_SPLIT=2018
     Passwords    Ctrl+Shift+P          ACCEL_PASSWORDS=2010  class GorkPasswordsDropdown
+    Compact Mode Ctrl+Alt+C            ACCEL_COMPACT=2013    menu 5107
     New tab      Ctrl+T                ACCEL_NEW_TAB=2002    button 1004
     Dismiss      Esc
+  Compact Mode hover reveal samples GetCursorPos on a 40ms COMPACT_TIMER.
+  The 4 DIP left-edge sensor is class GorkCompactEdgeSensor; the floating
+  Liquid Glass sidebar is class GorkCompactSidebar. Toggle-on suppresses the
+  first edge hover until the cursor leaves that zone, so capture parks the
+  pointer in the window center before 06-compact-mode.png.
+  --qa-mode writes Split View HWND diagnostics to stderr as qa-split lines.
   Passwords rows require an HTTPS tab URL plus vault entries for that origin.
   Screenshots sit on a locally generated vibrant wallpaper plus a fullscreen
   WinForms backdrop so DWM Acrylic / Liquid Glass translucency is visible.
@@ -65,6 +72,7 @@ public static class GorkUiShotNative {
     public const uint WM_CLOSE = 0x0010;
     public const uint WM_COMMAND = 0x0111;
     public const uint WM_KEYDOWN = 0x0100;
+    public const uint WM_MOUSEMOVE = 0x0200;
     public const uint WM_SETTEXT = 0x000C;
     public const uint WM_GETTEXT = 0x000D;
     public const uint WM_GETTEXTLENGTH = 0x000E;
@@ -81,9 +89,11 @@ public static class GorkUiShotNative {
     public const byte VK_ESCAPE = 0x1B;
     public const byte VK_RETURN = 0x0D;
     public const byte VK_A = 0x41;
+    public const byte VK_C = 0x43;
     public const byte VK_P = 0x50;
     public const byte VK_S = 0x53;
     public const byte VK_T = 0x54;
+    public const uint MOUSEEVENTF_MOVE = 0x0001;
     public const int SM_XVIRTUALSCREEN = 76;
     public const int SM_YVIRTUALSCREEN = 77;
     public const int SM_CXVIRTUALSCREEN = 78;
@@ -96,6 +106,10 @@ public static class GorkUiShotNative {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
@@ -278,6 +292,8 @@ $script:HttpPowerShell = $null
 $script:HttpHandle = $null
 $script:HttpStopFlag = $null
 $script:BrowserProc = $null
+$script:BrowserStdoutLog = $null
+$script:BrowserStderrLog = $null
 $script:MainHwnd = [int64]0
 $script:BackdropForm = $null
 $script:BackdropHwnd = [IntPtr]::Zero
@@ -1913,6 +1929,163 @@ function Open-NewTab {
     Start-Sleep -Milliseconds 350
 }
 
+function Get-MouseLParam {
+    param([int]$X, [int]$Y)
+    $packed = ((($Y -band 0xFFFF) -shl 16) -bor ($X -band 0xFFFF))
+    return [IntPtr]$packed
+}
+
+function Send-WindowMouseMove {
+    param([long]$Hwnd, [int]$ScreenX, [int]$ScreenY)
+    if ($Hwnd -le 0) { return }
+    $pt = New-Object GorkUiShotNative+POINT
+    $pt.X = $ScreenX
+    $pt.Y = $ScreenY
+    if (-not [GorkUiShotNative]::ScreenToClient([IntPtr]$Hwnd, [ref]$pt)) {
+        return
+    }
+    $lparam = Get-MouseLParam -X $pt.X -Y $pt.Y
+    [void][GorkUiShotNative]::PostMessage([IntPtr]$Hwnd, [GorkUiShotNative]::WM_MOUSEMOVE, [IntPtr]::Zero, $lparam)
+}
+
+function Move-CiCursor {
+    param(
+        [long]$Hwnd,
+        [int]$ScreenX,
+        [int]$ScreenY,
+        [int]$ProcessId = 0
+    )
+    [void][GorkUiShotNative]::SetCursorPos($ScreenX, $ScreenY)
+    # Relative nudges make Win32 emit WM_MOUSEMOVE even when no physical mouse is present.
+    [GorkUiShotNative]::mouse_event([GorkUiShotNative]::MOUSEEVENTF_MOVE, 1, 0, 0, [UIntPtr]::Zero)
+    [GorkUiShotNative]::mouse_event([GorkUiShotNative]::MOUSEEVENTF_MOVE, [uint32]4294967295, 0, 0, [UIntPtr]::Zero)
+    [void][GorkUiShotNative]::SetCursorPos($ScreenX, $ScreenY)
+    Send-WindowMouseMove -Hwnd $Hwnd -ScreenX $ScreenX -ScreenY $ScreenY
+    if ($ProcessId -gt 0) {
+        foreach ($win in (Get-VisibleProcessWindows -ProcessId $ProcessId)) {
+            if ($win.Class -eq 'GorkCompactEdgeSensor' -or $win.Class -eq 'GorkCompactSidebar') {
+                Send-WindowMouseMove -Hwnd ([int64]$win.Hwnd) -ScreenX $ScreenX -ScreenY $ScreenY
+            }
+        }
+    }
+    $cursor = New-Object GorkUiShotNative+POINT
+    if ([GorkUiShotNative]::GetCursorPos([ref]$cursor)) {
+        Write-CaptureLog ("cursor at {0},{1} requested {2},{3}" -f $cursor.X, $cursor.Y, $ScreenX, $ScreenY)
+    }
+}
+
+function Move-CiCursorToWindowCenter {
+    param([long]$Hwnd, [int]$ProcessId = 0)
+    $rect = Get-HwndRect -Hwnd ([IntPtr]$Hwnd)
+    if (-not $rect) { return }
+    $cx = [int][Math]::Floor(($rect.Left + $rect.Right) / 2.0)
+    $cy = [int][Math]::Floor(($rect.Top + $rect.Bottom) / 2.0)
+    Move-CiCursor -Hwnd $Hwnd -ScreenX $cx -ScreenY $cy -ProcessId $ProcessId
+}
+
+function Move-CiCursorToCompactEdge {
+    param([long]$Hwnd, [int]$ProcessId = 0)
+    $rect = Get-HwndRect -Hwnd ([IntPtr]$Hwnd)
+    if (-not $rect) { throw "GetWindowRect failed before Compact Mode hover" }
+    $screenX = [int]$rect.Left + 3
+    $screenY = [int]$rect.Top + 200
+    if ($screenY -ge $rect.Bottom) {
+        $screenY = [int][Math]::Floor(($rect.Top + $rect.Bottom) / 2.0)
+    }
+    Move-CiCursor -Hwnd $Hwnd -ScreenX $screenX -ScreenY $screenY -ProcessId $ProcessId
+}
+
+function Toggle-CompactMode {
+    param([long]$Hwnd)
+    Invoke-FocusWindow -Hwnd $Hwnd
+    # ACCEL_COMPACT=2013 is the same command Ctrl+Alt+C raises through TranslateAccelerator.
+    Send-AccelCommand -Hwnd $Hwnd -AccelId 2013
+    Start-Sleep -Milliseconds 400
+}
+
+function Open-CompactMode {
+    param([long]$Hwnd, [int]$ProcessId)
+    Toggle-CompactMode -Hwnd $Hwnd
+    $sensor = Wait-WindowClass -ClassName 'GorkCompactEdgeSensor' -ProcessId $ProcessId -TimeoutSec 3
+    if (-not $sensor) {
+        Invoke-FocusWindow -Hwnd $Hwnd
+        Send-KeyChord -Modifiers @([GorkUiShotNative]::VK_CONTROL, [GorkUiShotNative]::VK_MENU) -Vk ([GorkUiShotNative]::VK_C)
+        $sensor = Wait-WindowClass -ClassName 'GorkCompactEdgeSensor' -ProcessId $ProcessId -TimeoutSec 3
+    }
+    if (-not $sensor) {
+        Invoke-FocusWindow -Hwnd $Hwnd
+        Send-AccelCommand -Hwnd $Hwnd -AccelId 5107
+        $sensor = Wait-WindowClass -ClassName 'GorkCompactEdgeSensor' -ProcessId $ProcessId -TimeoutSec 3
+    }
+    return $sensor
+}
+
+function Close-CompactMode {
+    param([long]$Hwnd, [int]$ProcessId)
+    $sensor = Find-ProcessWindowByClass -ClassName 'GorkCompactEdgeSensor' -ProcessId $ProcessId -TimeoutSec 1
+    if (-not $sensor) { return }
+    Toggle-CompactMode -Hwnd $Hwnd
+    Start-Sleep -Milliseconds 300
+    if (Find-ProcessWindowByClass -ClassName 'GorkCompactEdgeSensor' -ProcessId $ProcessId -TimeoutSec 1) {
+        Invoke-FocusWindow -Hwnd $Hwnd
+        Send-KeyChord -Modifiers @([GorkUiShotNative]::VK_CONTROL, [GorkUiShotNative]::VK_MENU) -Vk ([GorkUiShotNative]::VK_C)
+        Start-Sleep -Milliseconds 300
+    }
+}
+
+function Restore-ShowcaseMainPage {
+    param(
+        [long]$Hwnd,
+        [int]$ProcessId,
+        [string]$MainUrl
+    )
+    Write-CaptureLog "restoring local showcase page before Compact Mode captures"
+    Send-Escape -Hwnd $Hwnd
+    Start-Sleep -Milliseconds 250
+    if (Find-ProcessWindowByClass -ClassName 'GorkPasswordsDropdown' -ProcessId $ProcessId -TimeoutSec 1) {
+        Send-Escape -Hwnd $Hwnd
+    }
+    if (Find-ProcessWindowByClass -ClassName 'GorkAskGorkDropdown' -ProcessId $ProcessId -TimeoutSec 1) {
+        Send-Escape -Hwnd $Hwnd
+    }
+    Close-SettingsWindow -ProcessId $ProcessId -MainHwnd $Hwnd
+    Close-CompactMode -Hwnd $Hwnd -ProcessId $ProcessId
+    if (-not (Set-OmnibarUrl -Hwnd $Hwnd -Url $MainUrl)) {
+        throw "Could not navigate back to the local showcase page $MainUrl"
+    }
+    Start-Sleep -Seconds 4
+    Invoke-FocusWindow -Hwnd $Hwnd
+    Move-CiCursorToWindowCenter -Hwnd $Hwnd -ProcessId $ProcessId
+    Start-Sleep -Milliseconds 200
+}
+
+function Read-BrowserLogLines {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    try {
+        return @(Get-Content -LiteralPath $Path -ErrorAction Stop)
+    }
+    catch {
+        Start-Sleep -Milliseconds 200
+        try { return @(Get-Content -LiteralPath $Path -ErrorAction Stop) }
+        catch { return @() }
+    }
+}
+
+function Write-SplitViewDiagLogs {
+    $lines = @()
+    $lines += @(Read-BrowserLogLines -Path $script:BrowserStderrLog)
+    $lines += @(Read-BrowserLogLines -Path $script:BrowserStdoutLog)
+    $diag = @($lines | Where-Object { $_ -match 'qa-split' })
+    if ($diag.Count -eq 0) {
+        Write-CaptureLog "split-view-diag: no qa-split HWND diagnostic lines yet"
+        return
+    }
+    foreach ($line in $diag) {
+        Write-CaptureLog ("split-view-diag: {0}" -f $line.Trim())
+    }
+}
+
 function Protect-DpapiBytes {
     param([byte[]]$Plain)
     return [System.Security.Cryptography.ProtectedData]::Protect(
@@ -2043,6 +2216,7 @@ $manifest = [ordered]@{
         settings  = 'WM_COMMAND SETTINGS_BUTTON=1018; class GorkSettingsWindow (no accelerator in shell/src/app.rs)'
         split     = 'Ctrl+Alt+S / WM_COMMAND ACCEL_SPLIT=2018; toggle_split_view creates a partner tab if needed'
         passwords = 'Ctrl+Shift+P / WM_COMMAND ACCEL_PASSWORDS=2010; class GorkPasswordsDropdown; rows require HTTPS + vault match'
+        compact   = 'Ctrl+Alt+C / WM_COMMAND ACCEL_COMPACT=2013, fallback menu 5107; hover uses SetCursorPos + WM_MOUSEMOVE; classes GorkCompactEdgeSensor / GorkCompactSidebar'
         dismiss   = 'Esc for Ask Gork / Passwords; WM_CLOSE for Settings'
         navigate  = 'omnibar control 1001 WM_SETTEXT + VK_RETURN'
         new_tab   = 'Ctrl+T / NEW_TAB_BUTTON=1004'
@@ -2077,12 +2251,17 @@ try {
     Start-ShowcaseServer -Port $port
 
     Write-CaptureLog "launching browser $mainUrl"
+    $script:BrowserStdoutLog = Join-Path $env:TEMP ("gork-ui-stdout-" + [guid]::NewGuid().ToString('N') + ".log")
+    $script:BrowserStderrLog = Join-Path $env:TEMP ("gork-ui-stderr-" + [guid]::NewGuid().ToString('N') + ".log")
+    # WindowStyle cannot be combined with stdout/stderr redirection on Windows PowerShell 5.1.
+    # --qa-mode writes qa-split HWND diagnostics to stderr; capture them for the CI job log.
     $start = @{
-        FilePath         = $Exe
-        WorkingDirectory = (Split-Path -Parent $Exe)
-        ArgumentList     = @('--qa-mode', "--user-data-dir=$profile", $mainUrl)
-        PassThru         = $true
-        WindowStyle      = 'Normal'
+        FilePath               = $Exe
+        WorkingDirectory       = (Split-Path -Parent $Exe)
+        ArgumentList           = @('--qa-mode', "--user-data-dir=$profile", $mainUrl)
+        PassThru               = $true
+        RedirectStandardOutput = $script:BrowserStdoutLog
+        RedirectStandardError  = $script:BrowserStderrLog
     }
     $script:BrowserProc = Start-Process @start
     try { $null = $script:BrowserProc.Handle } catch { }
@@ -2149,6 +2328,7 @@ try {
     Start-Sleep -Seconds 4
     Open-SplitView -Hwnd $hwnd
     Start-Sleep -Seconds 5
+    Write-SplitViewDiagLogs
     $splitPng = Join-Path $OutDir '04-split-view.png'
     $shot4 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath $splitPng -View 'split-view'
     $shot4.split_panes = Measure-SplitViewPanes -MainHwnd $hwnd -PngPath $splitPng -ShotRecord $shot4
@@ -2159,6 +2339,7 @@ try {
         }
     }
     [void]$manifest.shots.Add($shot4)
+    Write-SplitViewDiagLogs
     Open-SplitView -Hwnd $hwnd
     Start-Sleep -Milliseconds 400
     Write-CaptureLog "view 04-split-view end"
@@ -2187,6 +2368,38 @@ try {
     [void]$manifest.shots.Add($shot5)
     Send-Escape -Hwnd $hwnd
     Write-CaptureLog "view 05-passwords end"
+
+    Restore-ShowcaseMainPage -Hwnd $hwnd -ProcessId $script:BrowserProc.Id -MainUrl $mainUrl
+
+    Write-CaptureLog "view 06-compact-mode begin"
+    $compact = Open-CompactMode -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+    if (-not $compact) { throw "Compact Mode edge sensor (GorkCompactEdgeSensor) did not appear via Ctrl+Alt+C / WM_COMMAND 2013" }
+    # Park the cursor away from the 4 DIP edge so suppress_initial_hover clears
+    # and 06-compact-mode.png shows Compact Mode with the sidebar hidden.
+    Move-CiCursorToWindowCenter -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+    Start-Sleep -Milliseconds 500
+    Set-CiCaptureStack -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id
+    $shot6 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '06-compact-mode.png') -View 'compact-mode'
+    [void]$manifest.shots.Add($shot6)
+    Write-CaptureLog "view 06-compact-mode end"
+
+    Write-CaptureLog "view 07-compact-hover begin"
+    Invoke-FocusWindow -Hwnd $hwnd
+    Move-CiCursorToCompactEdge -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+    Start-Sleep -Milliseconds 500
+    $hoverSidebar = Wait-WindowClass -ClassName 'GorkCompactSidebar' -ProcessId $script:BrowserProc.Id -TimeoutSec 3
+    if (-not $hoverSidebar) {
+        Move-CiCursorToCompactEdge -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+        Start-Sleep -Milliseconds 500
+        $hoverSidebar = Wait-WindowClass -ClassName 'GorkCompactSidebar' -ProcessId $script:BrowserProc.Id -TimeoutSec 3
+    }
+    if (-not $hoverSidebar) { throw "Compact Mode floating sidebar (GorkCompactSidebar) did not appear after left-edge hover" }
+    $shot7 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '07-compact-hover.png') -View 'compact-hover'
+    [void]$manifest.shots.Add($shot7)
+    Move-CiCursorToWindowCenter -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+    Start-Sleep -Milliseconds 300
+    Close-CompactMode -Hwnd $hwnd -ProcessId $script:BrowserProc.Id
+    Write-CaptureLog "view 07-compact-hover end"
 
     $manifest.ok = $true
     $manifest.shots = @($manifest.shots.ToArray())
@@ -2223,6 +2436,13 @@ finally {
         try { $rootPid = [int]$script:BrowserProc.Id } catch { }
     }
     Stop-BrowserTree -RootPid $rootPid
+    foreach ($logPath in @($script:BrowserStdoutLog, $script:BrowserStderrLog)) {
+        if ($logPath -and (Test-Path -LiteralPath $logPath)) {
+            Remove-Item -Force -LiteralPath $logPath -ErrorAction SilentlyContinue
+        }
+    }
+    $script:BrowserStdoutLog = $null
+    $script:BrowserStderrLog = $null
     Stop-ShowcaseServer
     Stop-CiBackdrop
     Restore-CiDwmAcrylic

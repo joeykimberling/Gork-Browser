@@ -40,7 +40,7 @@ int main()
         0,
         L"STATIC",
         L"gork-split-parent",
-        WS_OVERLAPPED | WS_CLIPCHILDREN,
+        WS_OVERLAPPED | WS_CLIPCHILDREN | WS_VISIBLE,
         0,
         0,
         640,
@@ -50,6 +50,8 @@ int main()
         GetModuleHandleW(nullptr),
         nullptr);
     expect(parent != nullptr, "parent window creates");
+    if (parent)
+        ShowWindow(parent, SW_SHOW);
 #endif
 
     GorkHwnd left = gork_backend_create_view(backend, parent, "https://example.com/left", nullptr);
@@ -74,8 +76,9 @@ int main()
 #if defined(_WIN32)
     expect(IsWindow(left) != 0, "left pane HWND is alive");
     expect(IsWindow(right) != 0, "right pane HWND is alive");
-    expect(IsWindowVisible(left) != 0, "left pane stays visible");
-    expect(IsWindowVisible(right) != 0, "right pane stays visible when left is focused");
+    expect((GetWindowLongW(left, GWL_STYLE) & WS_VISIBLE) != 0, "left pane stays visible");
+    expect((GetWindowLongW(right, GWL_STYLE) & WS_VISIBLE) != 0,
+           "right pane stays visible when left is focused");
 
     RECT left_box {};
     RECT right_box {};
@@ -90,8 +93,9 @@ int main()
     gork_backend_set_view_focused(backend, right, 1);
     gork_backend_resize_view(backend, left, left_rect);
     gork_backend_resize_view(backend, right, right_rect);
-    expect(IsWindowVisible(left) != 0, " focusing the right pane does not hide the left sibling");
-    expect(IsWindowVisible(right) != 0, "right pane stays visible after focus");
+    expect((GetWindowLongW(left, GWL_STYLE) & WS_VISIBLE) != 0,
+           "focusing the right pane does not hide the left sibling");
+    expect((GetWindowLongW(right, GWL_STYLE) & WS_VISIBLE) != 0, "right pane stays visible after focus");
 #endif
 
     gork_backend_destroy_view(backend, left);

@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +12,7 @@ use thiserror::Error;
 use crate::cipher::{default_cipher, CipherError, VaultCipher};
 use crate::csv::parse_apple_passwords_csv;
 use crate::origin::{https_origin, origins_match};
+use crate::zeroize::{zeroize_string, zeroize_vec};
 
 pub const VAULT_FILE_NAME: &str = "passwords.vault.bin";
 pub const VAULT_MAGIC: &[u8; 6] = b"GORKPW";
@@ -49,6 +51,14 @@ impl fmt::Debug for Credential {
             .field("notes", &redact_secret(&self.notes))
             .field("otp_auth", &redact_secret(&self.otp_auth))
             .finish()
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        zeroize_string(&mut self.password);
+        zeroize_string(&mut self.notes);
+        zeroize_string(&mut self.otp_auth);
     }
 }
 
@@ -164,8 +174,11 @@ impl PasswordVault {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let payload = serde_json::to_vec(&self.entries).map_err(|_| VaultError::InvalidPayload)?;
-        let encrypted = self.cipher.encrypt(&payload)?;
+        let mut payload =
+            serde_json::to_vec(&self.entries).map_err(|_| VaultError::InvalidPayload)?;
+        let encrypted = self.cipher.encrypt(&payload);
+        zeroize_vec(&mut payload);
+        let encrypted = encrypted?;
         let mut blob = Vec::with_capacity(VAULT_MAGIC.len() + 1 + encrypted.len());
         blob.extend_from_slice(VAULT_MAGIC);
         blob.push(VAULT_VERSION);
@@ -175,7 +188,7 @@ impl PasswordVault {
     }
 }
 
-fn remove_vault_file_at(path: &Path) -> Result<(), VaultError> {
+fn remove_if_present(path: &Path) -> Result<(), VaultError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -183,26 +196,62 @@ fn remove_vault_file_at(path: &Path) -> Result<(), VaultError> {
     }
 }
 
+fn remove_vault_file_at(path: &Path) -> Result<(), VaultError> {
+    remove_if_present(path)?;
+    remove_if_present(&sibling_with_suffix(path, ".bak"))?;
+    remove_if_present(&sibling_with_suffix(path, ".tmp"))?;
+    Ok(())
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
     let tmp = sibling_with_suffix(path, ".tmp");
-    let bak = sibling_with_suffix(path, ".bak");
-    fs::write(&tmp, bytes)?;
-    if path.exists() {
-        let _ = fs::remove_file(&bak);
-        fs::rename(path, &bak)?;
+    let write_result = (|| -> Result<(), VaultError> {
+        {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
+        replace_file(&tmp, path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp);
     }
-    match fs::rename(&tmp, path) {
-        Ok(()) => {
-            let _ = fs::remove_file(&bak);
-            Ok(())
+    write_result
+}
+
+fn replace_file(tmp: &Path, target: &Path) -> Result<(), VaultError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        fn wide(path: &Path) -> Vec<u16> {
+            path.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
         }
-        Err(err) => {
-            if bak.exists() {
-                let _ = fs::rename(&bak, path);
-            }
-            let _ = fs::remove_file(&tmp);
-            Err(err.into())
+
+        let from = wide(tmp);
+        let to = wide(target);
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+            .map_err(|err| std::io::Error::other(err.to_string()))?;
         }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, target)?;
+        Ok(())
     }
 }
 
@@ -257,8 +306,10 @@ fn load_entries(path: &Path, cipher: &dyn VaultCipher) -> Result<Vec<Credential>
     if blob[VAULT_MAGIC.len()] != VAULT_VERSION {
         return Err(VaultError::Corrupt);
     }
-    let plain = cipher.decrypt(&blob[VAULT_MAGIC.len() + 1..])?;
-    serde_json::from_slice(&plain).map_err(|_| VaultError::InvalidPayload)
+    let mut plain = cipher.decrypt(&blob[VAULT_MAGIC.len() + 1..])?;
+    let parsed = serde_json::from_slice(&plain).map_err(|_| VaultError::InvalidPayload);
+    zeroize_vec(&mut plain);
+    parsed
 }
 
 #[cfg(test)]
@@ -375,6 +426,39 @@ Evil,https://evil-example.com,eve,pw2,,\n",
         vault.clear().unwrap();
         assert_eq!(vault.count(), 0);
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_vault_without_bak() {
+        let dir = temp_dir();
+        let mut vault = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
+        vault
+            .import_csv("Title,URL,Username,Password\nSite,https://example.com,ada,pw\n")
+            .unwrap();
+        vault
+            .import_csv("Title,URL,Username,Password\nSite,https://example.com,ada,pw2\n")
+            .unwrap();
+        let path = dir.join(VAULT_FILE_NAME);
+        assert!(path.exists());
+        assert!(!dir.join(format!("{VAULT_FILE_NAME}.bak")).exists());
+        assert!(!dir.join(format!("{VAULT_FILE_NAME}.tmp")).exists());
+        let reopened = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
+        assert_eq!(reopened.credential_at(0).unwrap().password, "pw2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_removes_stray_bak_and_tmp_without_opening_vault() {
+        let dir = temp_dir();
+        let path = dir.join(VAULT_FILE_NAME);
+        fs::write(&path, b"not-a-valid-vault").unwrap();
+        fs::write(dir.join(format!("{VAULT_FILE_NAME}.bak")), b"old-bak").unwrap();
+        fs::write(dir.join(format!("{VAULT_FILE_NAME}.tmp")), b"old-tmp").unwrap();
+        PasswordVault::remove_vault_file(&dir).unwrap();
+        assert!(!path.exists());
+        assert!(!dir.join(format!("{VAULT_FILE_NAME}.bak")).exists());
+        assert!(!dir.join(format!("{VAULT_FILE_NAME}.tmp")).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -106,6 +106,13 @@ target_link_libraries(gork_extract_page_context_tests PRIVATE gork_backend)
 add_executable(gork_autofill_tests tests/autofill_tests.cpp)
 target_include_directories(gork_autofill_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_autofill_tests PRIVATE gork_backend)
+
+add_executable(gork_navigation_callback_tests tests/navigation_callback_tests.cpp)
+target_include_directories(gork_navigation_callback_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_navigation_callback_tests PRIVATE gork_backend)
+
+add_executable(gork_security_polish_tests tests/security_polish_tests.cpp)
+target_include_directories(gork_security_polish_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_wk)
 if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
@@ -113,6 +120,7 @@ if(UNIX)
     target_link_libraries(gork_reload_callback_tests PRIVATE dl pthread)
     target_link_libraries(gork_extract_page_context_tests PRIVATE dl pthread)
     target_link_libraries(gork_autofill_tests PRIVATE dl pthread)
+    target_link_libraries(gork_navigation_callback_tests PRIVATE dl pthread)
 endif()
 
 enable_testing()
@@ -122,6 +130,8 @@ add_test(NAME gork_adblock_tests COMMAND gork_adblock_tests)
 add_test(NAME gork_reload_callback_tests COMMAND gork_reload_callback_tests)
 add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_tests)
 add_test(NAME gork_autofill_tests COMMAND gork_autofill_tests)
+add_test(NAME gork_navigation_callback_tests COMMAND gork_navigation_callback_tests)
+add_test(NAME gork_security_polish_tests COMMAND gork_security_polish_tests)
 set_tests_properties(gork_backend_lifecycle_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
@@ -135,6 +145,9 @@ set_tests_properties(gork_extract_page_context_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 set_tests_properties(gork_autofill_tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+set_tests_properties(gork_navigation_callback_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 

@@ -594,7 +594,10 @@ unsafe fn import_passwords_csv(hwnd: HWND) {
     };
     match PasswordVault::open(&state.user_data_dir) {
         Ok(mut vault) => match vault.import_csv(&csv) {
-            Ok(_) => set_passwords_status(hwnd),
+            Ok(_) => {
+                set_passwords_status(hwnd);
+                notify_parent(hwnd, WM_PASSWORDS_VAULT_CLEARED);
+            }
             Err(err) => set_passwords_status_message(hwnd, &format!("Import failed: {err}")),
         },
         Err(err) => set_passwords_status_message(hwnd, &format!("Vault error: {err}")),

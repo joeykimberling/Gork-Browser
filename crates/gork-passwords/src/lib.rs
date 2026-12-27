@@ -10,6 +10,7 @@ mod cipher;
 mod csv;
 mod origin;
 mod vault;
+mod zeroize;
 
 pub use apple::{detect_apple_passwords, ApplePasswordsStatus, APPLE_PASSWORD_MANAGER_HOST};
 pub use cipher::{default_cipher, TestCipher, VaultCipher};
@@ -19,3 +20,4 @@ pub use vault::{
     Credential, CredentialMatch, PasswordProvider, PasswordVault, VaultError, VAULT_FILE_NAME,
     VAULT_MAGIC, VAULT_VERSION,
 };
+pub use zeroize::{zeroize_bytes, zeroize_string, zeroize_vec};

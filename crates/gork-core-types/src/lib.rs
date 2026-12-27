@@ -46,7 +46,9 @@ pub use layout::{
     GlanceLayout, SidebarMode, SplitLayout, TabLayout, WindowMetrics,
 };
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
-pub use passwords::{url_is_https, PasswordDropdownRow, PasswordDropdownState};
+pub use passwords::{
+    redirect_origin_changed, url_is_https, PasswordDropdownRow, PasswordDropdownState,
+};
 pub use session_store::{
     clear_session, load_session, save_session, SessionFolderRecord, SessionSnapshot,
     SessionSplitRecord, SessionTabRecord,
@@ -55,7 +57,7 @@ pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSe
 pub use sidebar::{hit_test_sidebar, sidebar_rows, SidebarHit, SidebarRow};
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
-    BrowserSession, Essential, GlancePreview, SplitPair, SplitPane, Tab, TabFolder, TabId,
-    Workspace, GLANCE_CALLBACK_TAB_ID,
+    should_sync_omnibar, BrowserSession, Essential, GlancePreview, LiveNavUpdate, SplitPair,
+    SplitPane, Tab, TabFolder, TabId, Workspace, GLANCE_CALLBACK_TAB_ID,
 };
 pub use uia::{control_id, AutomationId};

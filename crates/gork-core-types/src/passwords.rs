@@ -76,6 +76,25 @@ pub fn url_is_https(url: &str) -> bool {
     url.trim().to_ascii_lowercase().starts_with("https://")
 }
 
+/// After a live redirect, origin matching must use the committed tab URL.
+pub fn redirect_origin_changed(previous_url: &str, committed_url: &str) -> bool {
+    previous_url.trim() != committed_url.trim()
+        && https_host_key(previous_url) != https_host_key(committed_url)
+}
+
+fn https_host_key(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://")?;
+    let authority_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let authority = rest.get(..authority_end)?;
+    if authority.is_empty() {
+        None
+    } else {
+        Some(authority.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "secure_zero.h"
+
 #include <cstdio>
 #include <string>
 
@@ -106,7 +108,7 @@ inline std::string gork_autofill_script(
     const std::string& expected_origin)
 {
     const std::string user = gork_json_escape(username);
-    const std::string pass = gork_json_escape(password);
+    std::string pass = gork_json_escape(password);
     const std::string origin = gork_json_escape(expected_origin);
     std::string script;
     script += "(function(){try{";
@@ -122,7 +124,13 @@ inline std::string gork_autofill_script(
     script += "function isVisible(el){if(!el||el.hidden)return false;";
     script += "var t=(el.type||'').toLowerCase();if(t==='hidden')return false;";
     script += "var s=window.getComputedStyle?window.getComputedStyle(el):null;";
-    script += "if(s&&(s.display==='none'||s.visibility==='hidden'))return false;return true;}";
+    script += "if(s&&(s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse'))return false;";
+    script += "if(el.offsetParent===null&&(!s||s.position!=='fixed'))return false;";
+    script += "var node=el;while(node&&node.nodeType===1){";
+    script += "if(node.hidden===true)return false;";
+    script += "var cs=window.getComputedStyle?window.getComputedStyle(node):null;";
+    script += "if(cs&&(cs.display==='none'||cs.visibility==='hidden'||cs.visibility==='collapse'))return false;";
+    script += "node=node.parentElement;}return true;}";
     script += "function setNative(el,v){if(!el)return;";
     script += "var proto=window.HTMLInputElement&&HTMLInputElement.prototype;";
     script += "var desc=proto&&Object.getOwnPropertyDescriptor(proto,'value');";
@@ -143,5 +151,6 @@ inline std::string gork_autofill_script(
     script += "while(prev){if(prev.tagName==='INPUT'&&isVisible(prev)){user=prev;break;}prev=prev.previousElementSibling;}}";
     script += "setNative(user,u);setNative(pw,p);";
     script += "}catch(e){}})();";
+    gork_secure_zero_string(pass);
     return script;
 }

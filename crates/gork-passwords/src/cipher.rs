@@ -2,6 +2,9 @@
 
 use thiserror::Error;
 
+#[cfg(windows)]
+use crate::zeroize::zeroize_bytes;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CipherError {
     #[error("vault encryption failed")]
@@ -121,6 +124,7 @@ fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, CipherError> {
             return Err(CipherError::EncryptFailed);
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        zeroize_dpapi_blob(output.pbData, output.cbData);
         let _ = LocalFree(HLOCAL(output.pbData as *mut _));
         Ok(bytes)
     }
@@ -153,8 +157,19 @@ fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, CipherError> {
             return Err(CipherError::DecryptFailed);
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        zeroize_dpapi_blob(output.pbData, output.cbData);
         let _ = LocalFree(HLOCAL(output.pbData as *mut _));
         Ok(bytes)
+    }
+}
+
+#[cfg(windows)]
+fn zeroize_dpapi_blob(ptr: *mut u8, len: u32) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    unsafe {
+        zeroize_bytes(std::slice::from_raw_parts_mut(ptr, len as usize));
     }
 }
 

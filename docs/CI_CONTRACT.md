@@ -10,6 +10,7 @@ those workflows should call. Do not assume extra flags.
 | `gork-browser.exe` | `cargo build -p gork-browser --release` |
 | `gork_backend.dll` | CMake target `gork_backend` |
 | `gork_engine_wk.dll` | CMake target `gork_engine_wk` |
+| `gork_engine_stub.dll` | Test-only CMake target `gork_engine_stub` (not packaged) |
 
 Place both DLLs next to `gork-browser.exe`. The shell loads them with
 `LoadLibrary`; it does not link them at compile time.

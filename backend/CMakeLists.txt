@@ -125,8 +125,30 @@ target_link_libraries(gork_navigation_callback_tests PRIVATE gork_backend)
 
 add_executable(gork_security_polish_tests tests/security_polish_tests.cpp)
 target_include_directories(gork_security_polish_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_wk)
+# Test-only stub plugin. Named gork_engine_stub so CI packaging cannot pick it
+# up as the production gork_engine_wk.dll.
+add_library(gork_engine_stub SHARED
+    engine_wk/engine_plugin.cpp
+    engine_wk/stub_webkit.cpp
+    core/adblock.cpp
+    core/memory_config.cpp
+)
+target_include_directories(gork_engine_stub
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/core
+        ${CMAKE_CURRENT_SOURCE_DIR}/engine_wk
+)
+target_compile_definitions(gork_engine_stub PRIVATE GORK_ENGINE_EXPORTS GORK_USE_STUB_WEBKIT=1)
+set_target_properties(gork_engine_stub PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests/stub_engine
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests/stub_engine
+    ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+)
+
 if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)
+    target_link_libraries(gork_engine_stub PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
     target_link_libraries(gork_adblock_tests PRIVATE dl pthread)
     target_link_libraries(gork_reload_callback_tests PRIVATE dl pthread)
@@ -144,24 +166,20 @@ add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_
 add_test(NAME gork_autofill_tests COMMAND gork_autofill_tests)
 add_test(NAME gork_navigation_callback_tests COMMAND gork_navigation_callback_tests)
 add_test(NAME gork_security_polish_tests COMMAND gork_security_polish_tests)
-set_tests_properties(gork_backend_lifecycle_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
-set_tests_properties(gork_adblock_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
-set_tests_properties(gork_reload_callback_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
-set_tests_properties(gork_extract_page_context_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
-set_tests_properties(gork_autofill_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
-set_tests_properties(gork_navigation_callback_tests PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
+set(GORK_STUB_ENGINE_TEST_ENV "GORK_ENGINE_DLL=$<TARGET_FILE:gork_engine_stub>")
+foreach(gork_engine_test
+        gork_backend_lifecycle_tests
+        gork_adblock_tests
+        gork_reload_callback_tests
+        gork_extract_page_context_tests
+        gork_autofill_tests
+        gork_navigation_callback_tests)
+    add_dependencies(${gork_engine_test} gork_engine_stub)
+    set_tests_properties(${gork_engine_test} PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+        ENVIRONMENT "${GORK_STUB_ENGINE_TEST_ENV}"
+    )
+endforeach()
 
 set_target_properties(gork_backend gork_engine_wk PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin

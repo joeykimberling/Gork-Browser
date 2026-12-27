@@ -1,6 +1,7 @@
 #include "gork_backend.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -28,10 +29,26 @@ void expect(bool cond, const char* msg)
 
 void* load_engine()
 {
+    if (const char* override_path = std::getenv("GORK_ENGINE_DLL")) {
+        if (override_path[0]) {
 #if defined(_WIN32)
-    return LoadLibraryW(L"gork_engine_wk.dll");
+            return LoadLibraryA(override_path);
 #else
-    void* module = dlopen("./libgork_engine_wk.so", RTLD_NOW);
+            return dlopen(override_path, RTLD_NOW);
+#endif
+        }
+    }
+#if defined(_WIN32)
+    void* module = LoadLibraryW(L"gork_engine_stub.dll");
+    if (!module)
+        module = LoadLibraryW(L"gork_engine_wk.dll");
+    return module;
+#else
+    void* module = dlopen("./libgork_engine_stub.so", RTLD_NOW);
+    if (!module)
+        module = dlopen("libgork_engine_stub.so", RTLD_NOW);
+    if (!module)
+        module = dlopen("./libgork_engine_wk.so", RTLD_NOW);
     if (!module)
         module = dlopen("libgork_engine_wk.so", RTLD_NOW);
     return module;

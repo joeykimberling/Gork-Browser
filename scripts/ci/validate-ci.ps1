@@ -53,6 +53,89 @@ Get-ChildItem -Path (Join-Path $root 'scripts\ci') -Recurse -Include '*.ps1', '*
 }
 
 $python = Get-Command python, python3 -ErrorAction SilentlyContinue | Select-Object -First 1
+# Regression: Invoke-Native must stream native stdout and return only an integer exit code.
+$buildScript = Join-Path $root 'scripts\ci\build-webkit-sdk.ps1'
+$buildTokens = $null
+$buildErrs = $null
+$buildAst = [System.Management.Automation.Language.Parser]::ParseFile($buildScript, [ref]$buildTokens, [ref]$buildErrs)
+$neededFns = @(
+    'Test-GorkFsPath',
+    'ConvertTo-GorkNativeArgumentLog',
+    'Resolve-GorkNativeCommand',
+    'Invoke-Native'
+)
+foreach ($fnName in $neededFns) {
+    $fnAst = $buildAst.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName
+        }, $true) | Select-Object -First 1
+    if (-not $fnAst) {
+        Fail "build-webkit-sdk.ps1 is missing function $fnName"
+    }
+}
+
+$pwshHost = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+if ([string]::IsNullOrWhiteSpace($pwshHost) -or -not (Test-Path -LiteralPath $pwshHost)) {
+    $pwshCmd = Get-Command pwsh, powershell -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pwshCmd) { $pwshHost = $pwshCmd.Source }
+}
+if ([string]::IsNullOrWhiteSpace($pwshHost)) {
+    Fail "Unable to resolve a PowerShell host for the Invoke-Native regression check"
+}
+else {
+    $probePath = Join-Path ([System.IO.Path]::GetTempPath()) 'gork-invoke-native-probe.ps1'
+    $probe = @'
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$buildScript = $args[0]
+$pwshHost = $args[1]
+$tokens = $null
+$errs = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($buildScript, [ref]$tokens, [ref]$errs)
+foreach ($fnName in @('Test-GorkFsPath','ConvertTo-GorkNativeArgumentLog','Resolve-GorkNativeCommand','Invoke-Native')) {
+    $fnAst = $ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName
+        }, $true) | Select-Object -First 1
+    if (-not $fnAst) { throw "missing $fnName" }
+    Invoke-Expression $fnAst.Extent.Text
+}
+$success = @(Invoke-Native -File $pwshHost -ArgumentList @('-NoProfile', '-Command', 'Write-Output GORK_NATIVE_STREAM_TOKEN; exit 0'))
+if ($success.Count -ne 1) {
+    throw "Invoke-Native success stream contained $($success.Count) objects; expected a single integer exit code"
+}
+$code = $success[0]
+if ($code -is [System.Array]) {
+    throw "Invoke-Native returned an array instead of an integer exit code"
+}
+if (-not ($code -is [int] -or $code -is [int32] -or $code -is [long])) {
+    throw "Invoke-Native returned $($code.GetType().FullName) instead of an integer"
+}
+if ([int]$code -ne 0) {
+    throw "Invoke-Native returned exit $code, expected 0"
+}
+$fail = @(Invoke-Native -File $pwshHost -ArgumentList @('-NoProfile', '-Command', 'Write-Output GORK_NATIVE_FAIL_TOKEN; exit 7') -AllowFailure)
+if ($fail.Count -ne 1 -or [int]$fail[0] -ne 7) {
+    throw "Invoke-Native -AllowFailure did not return integer 7 cleanly"
+}
+Write-Output 'INVOKE_NATIVE_PROBE_OK'
+'@
+    Set-Content -Path $probePath -Value $probe -Encoding utf8
+    $probeOut = & $pwshHost -NoProfile -File $probePath $buildScript $pwshHost 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Invoke-Native regression probe failed: $probeOut"
+    }
+    elseif ($probeOut -notmatch 'GORK_NATIVE_STREAM_TOKEN') {
+        Fail "Invoke-Native did not stream native stdout to the host"
+    }
+    elseif ($probeOut -notmatch 'INVOKE_NATIVE_PROBE_OK') {
+        Fail "Invoke-Native regression probe did not report success: $probeOut"
+    }
+    else {
+        Write-Host "ok Invoke-Native streams output and returns an integer exit code"
+    }
+}
+
 if ($python) {
     $yamlCheck = @'
 import sys, pathlib

@@ -17,6 +17,7 @@ on:
       - 'scripts/ci/webkit-sdk-pin.json'
       - 'scripts/ci/build-webkit-sdk.ps1'
       - 'ports/webkit-win/WEBKIT_REF'
+      - '.github/workflows/webkit-sdk.yml'
 
 permissions:
   contents: write
@@ -93,6 +94,24 @@ jobs:
         if: steps.existing.outputs.skip != 'true'
         shell: pwsh
         run: ./scripts/ci/build-webkit-sdk.ps1 -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-stage"
+
+      - name: Upload WebKit SDK diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: webkit-sdk-diagnostics
+          path: |
+            D:\wkb\CMakeCache.txt
+            D:\wkb\CMakeFiles\rules.ninja
+            D:\wkb\compile_commands.json
+            D:\wkb\.ninja_log
+            C:\wkb\CMakeCache.txt
+            C:\wkb\CMakeFiles\rules.ninja
+            C:\wkb\compile_commands.json
+            C:\wkb\.ninja_log
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 14
 
       - name: Package SDK (strip PDBs)
         if: steps.existing.outputs.skip != 'true'

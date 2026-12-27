@@ -197,15 +197,40 @@ impl ChromeLayout {
         width.clamp(SIDEBAR_MIN_DIP, SIDEBAR_MAX_DIP)
     }
 
+    pub fn essentials_origin_y(self) -> i32 {
+        SIDEBAR_NAV_ROW_DIP + 6 + SIDEBAR_OMNIBAR_HEIGHT_DIP + 8
+    }
+
+    /// Full 3×2 Essentials grid, aligned with the painted tiles.
+    pub fn essentials_grid_rect(self) -> ContentRect {
+        ContentRect {
+            x: 8,
+            y: self.essentials_origin_y(),
+            width: ESSENTIAL_TILE_W_DIP * 3 + ESSENTIAL_GAP_DIP * 2,
+            height: ESSENTIAL_TILE_H_DIP * 2 + ESSENTIAL_GAP_DIP,
+        }
+    }
+
     pub fn essential_tile_rect(self, index: usize) -> ContentRect {
         let col = (index % 3) as i32;
         let row = (index / 3) as i32;
-        let y0 = SIDEBAR_NAV_ROW_DIP + 6 + SIDEBAR_OMNIBAR_HEIGHT_DIP + 8;
+        let y0 = self.essentials_origin_y();
         ContentRect {
             x: 8 + col * (ESSENTIAL_TILE_W_DIP + ESSENTIAL_GAP_DIP),
             y: y0 + row * (ESSENTIAL_TILE_H_DIP + ESSENTIAL_GAP_DIP),
             width: ESSENTIAL_TILE_W_DIP,
             height: ESSENTIAL_TILE_H_DIP,
+        }
+    }
+
+    pub fn vertical_tab_row_rect(self, index: usize, has_essentials: bool) -> ContentRect {
+        let y =
+            self.vertical_tab_strip_y(has_essentials) + (index as i32) * (SIDEBAR_TAB_ROW_DIP + 2);
+        ContentRect {
+            x: 8,
+            y,
+            width: (self.sidebar_width() - 16).max(24),
+            height: SIDEBAR_TAB_ROW_DIP,
         }
     }
 

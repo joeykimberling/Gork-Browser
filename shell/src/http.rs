@@ -1,9 +1,113 @@
+use gork_adblock::refresh_status_ok;
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
+
+const MAX_GET_BYTES: usize = 4 * 1024 * 1024;
+
+/// HTTPS/HTTP GET used only after the user clicks Refresh Adblock List.
+pub fn get_text(endpoint: &str) -> Result<String, String> {
+    let url = parse_url(endpoint)?;
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR::from_raw(wide("GorkBrowser/0.1").as_ptr()),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let connect = WinHttpConnect(
+            session,
+            PCWSTR::from_raw(wide(&url.host).as_ptr()),
+            url.port,
+            0,
+        );
+        if connect.is_null() {
+            let _ = WinHttpCloseHandle(session);
+            return Err("WinHttpConnect failed".into());
+        }
+        let flags = if url.https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
+        let request = WinHttpOpenRequest(
+            connect,
+            PCWSTR::from_raw(wide("GET").as_ptr()),
+            PCWSTR::from_raw(wide(&url.path).as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null_mut(),
+            flags,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err("WinHttpOpenRequest failed".into());
+        }
+        let sent = WinHttpSendRequest(request, None, None, 0, 0, 0);
+        if sent.is_err() || WinHttpReceiveResponse(request, std::ptr::null_mut()).is_err() {
+            let _ = WinHttpCloseHandle(request);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err("adblock list GET failed".into());
+        }
+        let mut status: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let queried = WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status as *mut u32).cast()),
+            &mut size,
+            std::ptr::null_mut(),
+        );
+        if queried.is_err() || !refresh_status_ok(status as u16) {
+            let _ = WinHttpCloseHandle(request);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err(format!("adblock list GET returned HTTP {status}"));
+        }
+        let mut body = Vec::new();
+        loop {
+            let mut buf = [0u8; 4096];
+            let mut read = 0u32;
+            if WinHttpReadData(
+                request,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                &mut read,
+            )
+            .is_err()
+            {
+                let _ = WinHttpCloseHandle(request);
+                let _ = WinHttpCloseHandle(connect);
+                let _ = WinHttpCloseHandle(session);
+                return Err("adblock list read failed".into());
+            }
+            if read == 0 {
+                break;
+            }
+            if body.len() + read as usize > MAX_GET_BYTES {
+                let _ = WinHttpCloseHandle(request);
+                let _ = WinHttpCloseHandle(connect);
+                let _ = WinHttpCloseHandle(session);
+                return Err("adblock list is too large".into());
+            }
+            body.extend_from_slice(&buf[..read as usize]);
+        }
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        let _ = WinHttpCloseHandle(session);
+        String::from_utf8(body).map_err(|_| "adblock list is not UTF-8".into())
+    }
+}
 
 /// HTTPS/HTTP POST used only after an explicit Send click.
 pub fn post_json(endpoint: &str, body: &str, bearer_token: Option<&str>) -> Result<u16, String> {

@@ -9,6 +9,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "gork-adblock"
+version = "0.1.0"
+
+[[package]]
 name = "gork-backend"
 version = "0.1.0"
 dependencies = [
@@ -25,6 +29,7 @@ version = "0.1.0"
 name = "gork-browser"
 version = "0.1.0"
 dependencies = [
+ "gork-adblock",
  "gork-backend",
  "gork-backend-sys",
  "gork-core-types",

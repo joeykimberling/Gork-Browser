@@ -3,6 +3,7 @@
 //! This crate is intentionally free of Win32, WebKit, HTTP clients, and
 //! telemetry SDKs so it can be tested on Linux and Windows.
 
+pub mod chrome_events;
 pub mod cli;
 pub mod crash_meta;
 pub mod feedback;
@@ -15,6 +16,9 @@ pub mod tabs;
 pub mod telemetry;
 pub mod uia;
 
+pub use chrome_events::{
+    on_window_activate, reload_bypass_cache, tab_index_for_vertical_click, ViewVisibilityAction,
+};
 pub use cli::{parse_cli, CliArgs, CliError};
 pub use crash_meta::{
     read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,

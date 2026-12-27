@@ -1,5 +1,6 @@
 #pragma once
 
+#include "adblock.h"
 #include "gork_engine.h"
 
 #include <chrono>
@@ -24,6 +25,9 @@ struct EngineView {
     std::vector<std::string> history;
     size_t history_index = 0;
     GorkViewCallbacks callbacks {};
+    int last_reload_bypass_cache = -1;
+    int callback_inflight = 0;
+    bool destroying = false;
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
@@ -38,6 +42,7 @@ struct StubPendingLoad {
 
 struct GorkEngine {
     std::string user_data_dir;
+    gork::DomainBlocker adblock;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;
     std::condition_variable stub_cv;
@@ -50,6 +55,8 @@ GorkHwnd engine_create_native_view(GorkEngine* engine, GorkHwnd parent, const ch
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect);
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url);
+void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache);
+int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view);
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_stop_native_view(GorkEngine* engine, GorkHwnd view);

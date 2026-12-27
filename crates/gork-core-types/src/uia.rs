@@ -82,4 +82,8 @@ pub mod control_id {
     pub const CRASH_DISMISS: i32 = 1025;
     pub const CRASH_NEVER: i32 = 1026;
     pub const PIN_ESSENTIAL: i32 = 1027;
+    pub const ADBLOCK_TOGGLE: i32 = 1028;
+    pub const ADBLOCK_REFRESH: i32 = 1029;
+    pub const ADBLOCK_LIST_URL: i32 = 1030;
+    pub const ADBLOCK_STATUS: i32 = 1031;
 }

@@ -62,3 +62,7 @@ pub type FnWakeHwnd = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> GorkHw
 pub type FnLiveView = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> GorkHwnd;
 pub type FnSetFocused = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int);
 pub type FnSetIdle = unsafe extern "C" fn(*mut GorkBackend, u32);
+pub type FnSetAdblockEnabled = unsafe extern "C" fn(*mut GorkBackend, c_int);
+pub type FnAdblockEnabled = unsafe extern "C" fn(*mut GorkBackend) -> c_int;
+pub type FnSetAdblockDomains = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;
+pub type FnUrlBlocked = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;

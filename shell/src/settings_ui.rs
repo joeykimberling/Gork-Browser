@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
 use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
 use windows::core::w;
@@ -7,14 +8,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassW,
-    SetWindowLongPtrW, ShowWindow, BS_DEFPUSHBUTTON, CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL,
-    ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY,
-    WM_GETOBJECT, WM_HSCROLL, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
+    RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
+    CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_HSCROLL, WM_PAINT, WNDCLASSW,
+    WS_BORDER, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
+use crate::http::get_text;
 use crate::icon::{apply_window_icons, draw_brand_mark};
 use crate::titlebar::apply_round_corners;
 use crate::uia::handle_getobject;
@@ -26,6 +28,12 @@ const ID_TOKEN: i32 = 1302;
 const ID_SAVE: i32 = 1303;
 const ID_ABOUT: i32 = 1304;
 const TBS_AUTOTICKS: u32 = 0x0001;
+const BM_GETCHECK: u32 = 0x00F0;
+const BM_SETCHECK: u32 = 0x00F1;
+const BST_CHECKED: usize = 1;
+
+pub const WM_ADBLOCK_UPDATED: u32 = 0x8007;
+pub const WM_SETTINGS_SAVED: u32 = 0x8008;
 
 pub struct SettingsWindow {
     #[allow(dead_code)]
@@ -54,7 +62,7 @@ impl SettingsWindow {
                 220,
                 140,
                 480,
-                420,
+                620,
                 parent,
                 HMENU::default(),
                 None,
@@ -66,6 +74,13 @@ impl SettingsWindow {
             let token = settings.feedback_webhook_token.clone();
             let url = settings.feedback_webhook_url.clone();
             let clarity = settings.glass_clarity;
+            let adblock_enabled = settings.adblock_enabled;
+            let adblock_url = if settings.adblock_list_url.trim().is_empty() {
+                DEFAULT_LIST_URL.to_string()
+            } else {
+                settings.adblock_list_url.clone()
+            };
+            let rule_count = load_rules(&user_data_dir).len();
             let _ = SetWindowLongPtrW(
                 hwnd,
                 GWLP_USERDATA,
@@ -74,7 +89,15 @@ impl SettingsWindow {
                     settings,
                 })) as isize,
             );
-            create_children(hwnd, &url, &token, clarity);
+            create_children(
+                hwnd,
+                &url,
+                &token,
+                clarity,
+                adblock_enabled,
+                &adblock_url,
+                rule_count,
+            );
             let _ = ShowWindow(hwnd, SW_SHOW);
             Some(Self { hwnd })
         }
@@ -91,7 +114,16 @@ unsafe fn register() {
     let _ = RegisterClassW(&class);
 }
 
-unsafe fn create_children(hwnd: HWND, url: &str, token: &str, clarity: u8) {
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_children(
+    hwnd: HWND,
+    url: &str,
+    token: &str,
+    clarity: u8,
+    adblock_enabled: bool,
+    adblock_url: &str,
+    rule_count: usize,
+) {
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("STATIC"),
@@ -199,18 +231,8 @@ unsafe fn create_children(hwnd: HWND, url: &str, token: &str, clarity: u8) {
         None,
     )
     .unwrap_or_default();
-    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-        slider,
-        0x0406, // TBM_SETRANGE
-        WPARAM(1),
-        LPARAM(100),
-    );
-    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-        slider,
-        0x0405, // TBM_SETPOS
-        WPARAM(1),
-        LPARAM(clarity as isize),
-    );
+    let _ = SendMessageW(slider, 0x0406, WPARAM(1), LPARAM(100));
+    let _ = SendMessageW(slider, 0x0405, WPARAM(1), LPARAM(clarity as isize));
 
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
@@ -218,7 +240,7 @@ unsafe fn create_children(hwnd: HWND, url: &str, token: &str, clarity: u8) {
         w!("About Gork Browser"),
         crate::winutil::child_style(WS_TABSTOP.0),
         16,
-        250,
+        240,
         180,
         28,
         hwnd,
@@ -226,13 +248,102 @@ unsafe fn create_children(hwnd: HWND, url: &str, token: &str, clarity: u8) {
         None,
         None,
     );
+
+    let toggle = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        w!("Built-in Adblocker"),
+        crate::winutil::child_style(WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32),
+        16,
+        284,
+        220,
+        24,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::ADBLOCK_TOGGLE),
+        None,
+        None,
+    )
+    .unwrap_or_default();
+    let _ = SendMessageW(
+        toggle,
+        BM_SETCHECK,
+        WPARAM(if adblock_enabled { BST_CHECKED } else { 0 }),
+        LPARAM(0),
+    );
+
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("STATIC"),
+        w!("Adblock list URL (fetched only when you click Refresh)"),
+        crate::winutil::child_style(0),
+        16,
+        316,
+        430,
+        18,
+        hwnd,
+        HMENU::default(),
+        None,
+        None,
+    );
+    let list_edit = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("EDIT"),
+        w!(""),
+        crate::winutil::child_style((WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32),
+        16,
+        336,
+        430,
+        26,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::ADBLOCK_LIST_URL),
+        None,
+        None,
+    )
+    .unwrap_or_default();
+    set_hwnd_text(list_edit, adblock_url);
+
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        w!("Refresh Adblock List"),
+        crate::winutil::child_style(WS_TABSTOP.0),
+        16,
+        372,
+        180,
+        28,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::ADBLOCK_REFRESH),
+        None,
+        None,
+    );
+
+    let status = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("STATIC"),
+        w!(""),
+        crate::winutil::child_style(0),
+        16,
+        408,
+        430,
+        36,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::ADBLOCK_STATUS),
+        None,
+        None,
+    )
+    .unwrap_or_default();
+    set_hwnd_text(
+        status,
+        &format!("Local list loaded ({rule_count} domains). No network until Refresh."),
+    );
+
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
         w!("Save"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
         330,
-        330,
+        530,
         116,
         32,
         hwnd,
@@ -268,6 +379,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let id = (wparam.0 & 0xFFFF) as i32;
             if id == ID_SAVE {
                 save(hwnd);
+                notify_parent(hwnd, WM_SETTINGS_SAVED);
                 let _ = DestroyWindow(hwnd);
             } else if id == ID_ABOUT {
                 let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
@@ -276,6 +388,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     w!("About Gork Browser"),
                     Default::default(),
                 );
+            } else if id == control_id::ADBLOCK_REFRESH {
+                refresh_adblock(hwnd);
             }
             LRESULT(0)
         }
@@ -288,6 +402,55 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn notify_parent(hwnd: HWND, msg: u32) {
+    if let Ok(parent) = GetParent(hwnd) {
+        if !parent.0.is_null() {
+            let _ = PostMessageW(parent, msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe fn set_status(hwnd: HWND, text: &str) {
+    if let Ok(status) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::ADBLOCK_STATUS)
+    {
+        set_hwnd_text(status, text);
+    }
+}
+
+unsafe fn refresh_adblock(hwnd: HWND) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return;
+    }
+    let state = &mut *ptr;
+    let url =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::ADBLOCK_LIST_URL)
+            .map(read_hwnd_text)
+            .unwrap_or_default();
+    let endpoint = if url.trim().is_empty() {
+        DEFAULT_LIST_URL.to_string()
+    } else {
+        url.trim().to_string()
+    };
+    set_status(hwnd, "Refreshing adblock list…");
+    match get_text(&endpoint) {
+        Ok(body) => match save_rules(&state.user_data_dir, &body) {
+            Ok(()) => {
+                let count = load_rules(&state.user_data_dir).len();
+                state.settings.adblock_list_url = endpoint;
+                set_status(
+                    hwnd,
+                    &format!("Refreshed {count} domains and saved locally."),
+                );
+                notify_parent(hwnd, WM_ADBLOCK_UPDATED);
+            }
+            Err(err) => set_status(hwnd, &format!("Refresh failed: {err}")),
+        },
+        Err(err) => set_status(hwnd, &format!("Refresh failed: {err}")),
     }
 }
 
@@ -306,16 +469,20 @@ unsafe fn save(hwnd: HWND) {
     let slider =
         windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::GLASS_CLARITY)
             .unwrap_or_default();
-    let pos = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
-        slider,
-        0x0400, // TBM_GETPOS
-        WPARAM(0),
-        LPARAM(0),
-    )
-    .0 as u8;
+    let pos = SendMessageW(slider, 0x0400, WPARAM(0), LPARAM(0)).0 as u8;
+    let toggle =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::ADBLOCK_TOGGLE)
+            .unwrap_or_default();
+    let checked = SendMessageW(toggle, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 as usize == BST_CHECKED;
+    let list_url =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::ADBLOCK_LIST_URL)
+            .map(read_hwnd_text)
+            .unwrap_or_default();
     state.settings.feedback_webhook_url = url;
     state.settings.feedback_webhook_token = token.clone();
     state.settings.glass_clarity = pos.min(100);
+    state.settings.adblock_enabled = checked;
+    state.settings.adblock_list_url = list_url;
     store_token(&state.user_data_dir, &token);
     let path = BrowserSettings::settings_path(&state.user_data_dir);
     let _ = state.settings.save_to_path(&path);

@@ -55,6 +55,16 @@ pub struct BrowserSettings {
     pub sidebar_width_dip: i32,
     #[serde(default)]
     pub never_send_crash_reports: bool,
+    /// Built-in host/domain adblocker. Default on; list refresh is user-triggered.
+    #[serde(default = "default_adblock_enabled")]
+    pub adblock_enabled: bool,
+    /// Optional override URL for the Refresh Adblock List button. Empty uses the default list.
+    #[serde(default)]
+    pub adblock_list_url: String,
+}
+
+fn default_adblock_enabled() -> bool {
+    true
 }
 
 fn default_glass_clarity() -> u8 {
@@ -136,6 +146,8 @@ impl Default for BrowserSettings {
             sidebar_mode: SidebarModeSerde::Expanded,
             sidebar_width_dip: SIDEBAR_EXPANDED_DIP,
             never_send_crash_reports: false,
+            adblock_enabled: true,
+            adblock_list_url: String::new(),
         }
     }
 }

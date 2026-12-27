@@ -66,6 +66,10 @@ struct Api {
     set_idle_threshold_ms: FnSetIdle,
     write_minidump: FnWriteMinidump,
     tick_idle: FnTickIdle,
+    set_adblock_enabled: FnSetAdblockEnabled,
+    adblock_enabled: FnAdblockEnabled,
+    set_adblock_domains: FnSetAdblockDomains,
+    url_is_blocked: FnUrlBlocked,
 }
 
 pub struct Backend {
@@ -184,6 +188,10 @@ impl Api {
             set_idle_threshold_ms: *load(lib, b"gork_backend_set_idle_threshold_ms\0")?,
             write_minidump: *load(lib, b"gork_backend_write_minidump\0")?,
             tick_idle: *load(lib, b"gork_backend_tick_idle\0")?,
+            set_adblock_enabled: *load(lib, b"gork_backend_set_adblock_enabled\0")?,
+            adblock_enabled: *load(lib, b"gork_backend_adblock_enabled\0")?,
+            set_adblock_domains: *load(lib, b"gork_backend_set_adblock_domains\0")?,
+            url_is_blocked: *load(lib, b"gork_backend_url_is_blocked\0")?,
         })
     }
 }
@@ -289,6 +297,30 @@ impl Backend {
 
     pub fn tick_idle(&self, elapsed_ms: u32) {
         unsafe { (self.api().tick_idle)(self.raw, elapsed_ms) }
+    }
+
+    pub fn set_adblock_enabled(&self, enabled: bool) {
+        unsafe { (self.api().set_adblock_enabled)(self.raw, i32::from(enabled)) }
+    }
+
+    pub fn adblock_enabled(&self) -> bool {
+        unsafe { (self.api().adblock_enabled)(self.raw) != 0 }
+    }
+
+    pub fn set_adblock_domains(&self, newline_separated: &str) -> Result<(), BackendError> {
+        let list = CString::new(newline_separated).map_err(|_| BackendError::InvalidString)?;
+        let ok = unsafe { (self.api().set_adblock_domains)(self.raw, list.as_ptr()) };
+        if ok == 0 {
+            return Err(BackendError::CreateFailed);
+        }
+        Ok(())
+    }
+
+    pub fn url_is_blocked(&self, url: &str) -> bool {
+        let Ok(url) = CString::new(url) else {
+            return false;
+        };
+        unsafe { (self.api().url_is_blocked)(self.raw, url.as_ptr()) != 0 }
     }
 }
 

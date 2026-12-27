@@ -164,6 +164,20 @@ impl BrowserSession {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    /// Update loading for one tab. Returns false when `id` is unknown.
+    pub fn set_tab_loading(&mut self, id: TabId, loading: bool) -> bool {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.loading = loading;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn active_loading(&self) -> bool {
+        self.active_tab().map(|tab| tab.loading).unwrap_or(false)
+    }
+
     pub fn cycle(&mut self, delta: isize) {
         if self.tabs.is_empty() {
             return;

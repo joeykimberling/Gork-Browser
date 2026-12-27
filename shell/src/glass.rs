@@ -1,7 +1,10 @@
 use windows::core::w;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
+    ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -72,8 +75,43 @@ pub unsafe fn specular_rim(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT,
     // Directional liquid-glass rim, lightAngle -120°.
     let top = if theme.dark { 0.38 } else { 0.78 };
     let bottom = 0.10;
+    let angle = gork_core_types::SPECULAR_LIGHT_ANGLE_DEG.to_radians();
+    let cx = (shape.rect.left + shape.rect.right) * 0.5;
+    let cy = (shape.rect.top + shape.rect.bottom) * 0.5;
+    let dx = angle.cos() * (shape.rect.right - shape.rect.left) * 0.5;
+    let dy = angle.sin() * (shape.rect.bottom - shape.rect.top) * 0.5;
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: rgb_u8(255, 255, 255, top),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: if theme.dark {
+                rgb_u8(255, 255, 255, bottom)
+            } else {
+                rgb_u8(0, 0, 0, bottom)
+            },
+        },
+    ];
+    if let Ok(collection) =
+        target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+    {
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F {
+                x: cx + dx,
+                y: cy + dy,
+            },
+            endPoint: D2D_POINT_2F {
+                x: cx - dx,
+                y: cy - dy,
+            },
+        };
+        if let Ok(brush) = target.CreateLinearGradientBrush(&props, None, &collection) {
+            target.DrawRoundedRectangle(&shape, &brush, 1.75, None);
+        }
+    }
     stroke_round(target, shape, colorref(theme.specular, top), 1.5);
-    let _ = gork_core_types::SPECULAR_LIGHT_ANGLE_DEG;
     let inner = rounded(
         shape.rect.left + 0.8,
         shape.rect.top + 0.8,

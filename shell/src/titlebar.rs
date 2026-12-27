@@ -14,7 +14,9 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -92,11 +94,36 @@ fn log_backdrop_hr(label: &str, result: windows::core::Result<()>) -> windows::c
     hr
 }
 
+fn windows_server_sku() -> bool {
+    let mut buf = [0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            windows::core::w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            windows::core::w!("InstallationType"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let text = String::from_utf16_lossy(&buf)
+        .trim_end_matches('\0')
+        .to_ascii_lowercase();
+    text.contains("server")
+}
+
 unsafe fn apply_accent_acrylic_fallback(hwnd: HWND) {
+    // Translucent tint so Server 2025 adapters that ignore SYSTEMBACKDROP still
+    // show wallpaper through Acrylic instead of flat #C5C5C6.
     let mut policy = AccentPolicy {
         accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
         accent_flags: 2,
-        gradient_color: 0x99FFFFFF,
+        gradient_color: 0x66F4F6FA,
         animation_id: 0,
     };
     let mut data = WindowCompositionAttribData {
@@ -155,6 +182,11 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
                 apply_accent_acrylic_fallback(hwnd);
             }
         }
+        // Server 2025 can accept DWMSBT_TRANSIENTWINDOW (HRESULT S_OK) and still
+        // paint inactive/opaque #C5C5C6. Combine accent Acrylic on that SKU.
+        if windows_server_sku() {
+            apply_accent_acrylic_fallback(hwnd);
+        }
         let margins = MARGINS {
             cxLeftWidth: -1,
             cxRightWidth: -1,
@@ -164,8 +196,23 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         apply_round_corners(hwnd);
         // DWMWA_SYSTEMBACKDROP_TYPE owns Acrylic on Win11 / Server 2025.
-        // SetWindowCompositionAttribute runs only when that attribute fails.
+        // SetWindowCompositionAttribute runs when that attribute fails, and
+        // again on Server SKUs whose display adapter still falls back.
     }
+}
+
+/// Update DWM active/inactive backdrop state without painting native caption
+/// buttons. `lParam = -1` tells DefWindowProc to skip non-client redraw.
+pub fn handle_ncactivate(hwnd: HWND, wparam: windows::Win32::Foundation::WPARAM) -> LRESULT {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_NCACTIVATE,
+            wparam,
+            windows::Win32::Foundation::LPARAM(-1),
+        );
+    }
+    LRESULT(1)
 }
 
 /// Crisp rounded light card for GDI popups. Never extends DWM glass into the

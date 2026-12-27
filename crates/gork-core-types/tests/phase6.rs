@@ -156,6 +156,12 @@ fn native_split_path_presents_both_webkit_hwnds_after_resize() {
     assert!(app.contains("SWP_FRAMECHANGED"));
     assert!(app.contains("WM_NCACTIVATE"));
     assert!(app.contains("WM_NCPAINT"));
+    assert!(app.contains("SetForegroundWindow(hwnd)"));
+    assert!(app.contains("handle_ncactivate"));
+    let titlebar_activate = read_repo("shell/src/titlebar.rs");
+    assert!(titlebar_activate.contains("LPARAM(-1)"));
+    assert!(titlebar_activate.contains("windows_server_sku"));
+    assert!(titlebar_activate.contains("0x66F4F6FA"));
     assert!(app.contains("ShowWindow(hwnd, SW_HIDE)"));
     assert!(app.contains("reveal_split_panes"));
 

@@ -1,8 +1,9 @@
+use gork_adblock::refresh_status_ok;
 use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 const MAX_GET_BYTES: usize = 4 * 1024 * 1024;
@@ -56,6 +57,22 @@ pub fn get_text(endpoint: &str) -> Result<String, String> {
             let _ = WinHttpCloseHandle(connect);
             let _ = WinHttpCloseHandle(session);
             return Err("adblock list GET failed".into());
+        }
+        let mut status: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let queried = WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&mut status as *mut u32).cast()),
+            &mut size,
+            std::ptr::null_mut(),
+        );
+        if queried.is_err() || !refresh_status_ok(status as u16) {
+            let _ = WinHttpCloseHandle(request);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Err(format!("adblock list GET returned HTTP {status}"));
         }
         let mut body = Vec::new();
         loop {

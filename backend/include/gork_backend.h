@@ -86,6 +86,7 @@ GORK_API void gork_backend_set_adblock_enabled(GorkBackend* backend, int enabled
 GORK_API int gork_backend_adblock_enabled(GorkBackend* backend);
 GORK_API int gork_backend_set_adblock_domains(GorkBackend* backend, const char* newline_separated);
 GORK_API int gork_backend_url_is_blocked(GorkBackend* backend, const char* url);
+GORK_API int gork_backend_last_reload_bypass_cache(GorkBackend* backend, GorkHwnd view);
 
 #ifdef __cplusplus
 }

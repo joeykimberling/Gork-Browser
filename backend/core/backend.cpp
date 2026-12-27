@@ -295,6 +295,14 @@ int gork_backend_url_is_blocked(GorkBackend* backend, const char* url)
     return backend && backend->adblock.url_is_blocked(url) ? 1 : 0;
 }
 
+int gork_backend_last_reload_bypass_cache(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine || !backend->loader.vtable()->last_reload_bypass_cache)
+        return -1;
+    return backend->loader.vtable()->last_reload_bypass_cache(
+        backend->engine, backend->resolve(view));
+}
+
 void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
 {
     if (!backend)

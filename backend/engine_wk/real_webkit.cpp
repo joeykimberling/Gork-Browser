@@ -235,6 +235,44 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     return 1;
 }
 
+void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+    if (engine->adblock.url_is_blocked(it->second.url.c_str()))
+        return;
+    it->second.last_reload_bypass_cache = bypass_cache != 0 ? 1 : 0;
+    it->second.loading = true;
+    ++it->second.load_generation;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.05);
+#if defined(_WIN32)
+    if (it->second.wk_page) {
+        if (bypass_cache)
+            WKPageReloadFromOrigin(static_cast<WKPageRef>(it->second.wk_page));
+        else
+            WKPageReload(static_cast<WKPageRef>(it->second.wk_page));
+    } else {
+        it->second.loading = false;
+        if (it->second.callbacks.on_loading_changed)
+            it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+    }
+#else
+    it->second.loading = false;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
+#endif
+}
+
+int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return -1;
+    return it->second.last_reload_bypass_cache;
+}
+
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
 {
     auto it = engine->views.find(view);

@@ -1,8 +1,8 @@
 use std::fs;
 
 use gork_adblock::{
-    bundled_list, extract_host, load_rules, parse_rules, rules_path, save_rules, DomainMatcher,
-    DEFAULT_LIST_URL,
+    bundled_list, extract_host, load_rules, parse_rules, refresh_status_ok, rules_path, save_rules,
+    DomainMatcher, DEFAULT_LIST_URL,
 };
 
 fn matcher_from(text: &str) -> DomainMatcher {
@@ -108,4 +108,15 @@ fn newline_export_round_trips_for_ffi() {
     let restored = DomainMatcher::from_rules(&parse_rules(&exported));
     assert!(restored.is_blocked_host("foo.doubleclick.net"));
     assert!(restored.is_blocked_host("ads.example"));
+}
+
+#[test]
+fn refresh_accepts_only_2xx_status_codes() {
+    assert!(refresh_status_ok(200));
+    assert!(refresh_status_ok(204));
+    assert!(refresh_status_ok(299));
+    assert!(!refresh_status_ok(199));
+    assert!(!refresh_status_ok(301));
+    assert!(!refresh_status_ok(404));
+    assert!(!refresh_status_ok(500));
 }

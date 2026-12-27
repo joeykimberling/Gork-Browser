@@ -34,11 +34,14 @@ void go_forward(GorkEngine* engine, GorkHwnd view)
     engine_go_forward_native_view(engine, view);
 }
 
-void reload(GorkEngine* engine, GorkHwnd view, int)
+void reload(GorkEngine* engine, GorkHwnd view, int bypass_cache)
 {
-    auto it = engine->views.find(view);
-    if (it != engine->views.end())
-        engine_load_native_url(engine, view, it->second.url.c_str());
+    engine_reload_native_view(engine, view, bypass_cache);
+}
+
+int last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_last_reload_bypass_cache(engine, view);
 }
 
 void stop(GorkEngine* engine, GorkHwnd view)
@@ -99,6 +102,7 @@ const GorkEngineVTable kVTable = {
     &set_adblock_enabled,
     &set_adblock_domains,
     &url_is_blocked,
+    &last_reload_bypass_cache,
 };
 
 }  // namespace

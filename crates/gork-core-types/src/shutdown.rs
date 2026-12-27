@@ -65,3 +65,14 @@ pub fn may_unload_backend(phase: HwndTeardownPhase) -> bool {
 pub fn d2d_target_outliving_hwnd_is_unsafe(hwnd_alive: bool, target_held: bool) -> bool {
     !hwnd_alive && target_held
 }
+
+/// D3D11 / DirectComposition / liquid-verre resources follow the same HWND lifetime
+/// as the Direct2D target: create only while running, release on close while the
+/// HWND is still valid.
+pub fn may_create_optical_glass(phase: HwndTeardownPhase) -> bool {
+    may_create_d2d_hwnd_target(phase)
+}
+
+pub fn must_release_optical_glass(phase: HwndTeardownPhase) -> bool {
+    must_release_d2d_hwnd_target(phase)
+}

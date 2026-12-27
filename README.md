@@ -3,8 +3,9 @@
 Windows-only WebKit browser with a native Rust Win32 shell, a thin C ABI,
 and a C++20 WebKit2 backend.
 
-Phase 2 Zen-Slim Liquid Glass shell. The shell is Windows-only. Platform-independent
-crates and the C++ core tests also run on Linux.
+Phase 5b True Light Translucent Optical Liquid Glass shell. The shell is Windows-only.
+Platform-independent crates and the C++ core tests also run on Linux. Headless CI
+falls back to airy 22–32% luminous glass when optical capture is unavailable.
 
 ## Architecture
 

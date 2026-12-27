@@ -23,9 +23,13 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsZoomed};
 
 use crate::glass::{
-    colorref, draw_text, fill_round, rect, rgb_u8, rounded, specular_rim, stroke_round, TypeWeight,
+    colorref, draw_text, fill_round, floating_shadow, luminous_rim, rect, rgb_u8, rounded,
+    specular_rim, stroke_round, TypeWeight,
 };
-use crate::theme::{Theme, FALLBACK_BOTTOM, FALLBACK_MID, FALLBACK_TOP};
+use crate::theme::{
+    Theme, FALLBACK_BOTTOM, FALLBACK_MID, FALLBACK_TOP, LIGHT_FALLBACK_BOTTOM, LIGHT_FALLBACK_MID,
+    LIGHT_FALLBACK_TOP,
+};
 use crate::titlebar::scale;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -149,18 +153,23 @@ impl ChromePainter {
         let (top, mid, bot) = if theme.dark {
             (FALLBACK_TOP, FALLBACK_MID, FALLBACK_BOTTOM)
         } else {
-            ((0xE8, 0xEE, 0xF6), (0xF4, 0xF7, 0xFB), (0xD9, 0xE2, 0xEE))
+            (
+                LIGHT_FALLBACK_TOP,
+                LIGHT_FALLBACK_MID,
+                LIGHT_FALLBACK_BOTTOM,
+            )
         };
         // Transparent clear lets DWM Acrylic/MicaAlt show through the gutter.
         // A light atmospheric wash keeps cards readable on headless CI runners.
         target.Clear(Some(&rgb_u8(0, 0, 0, 0.0)));
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, 0.28), None) {
+        let wash = if theme.dark { 0.28 } else { 0.18 };
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, wash), None) {
             target.FillRectangle(
                 &rect(0.0, 0.0, client.right as f32, client.bottom as f32 * 0.42),
                 &brush,
             );
         }
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 0.22), None) {
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 0.16), None) {
             target.FillRectangle(
                 &rect(
                     0.0,
@@ -206,16 +215,17 @@ impl ChromePainter {
     ) -> windows::core::Result<()> {
         let card = chrome.sidebar_card_rect(metrics);
         let card_px = dip_rounded(card, dpi, CARD_RADIUS_DIP);
+        floating_shadow(target, card_px, theme);
         fill_round(
             target,
             card_px,
             if theme.dark {
                 rgb_u8(0x1A, 0x1C, 0x22, theme.card_fill_alpha())
             } else {
-                rgb_u8(0xF8, 0xFA, 0xFD, theme.card_fill_alpha())
+                rgb_u8(0xFF, 0xFF, 0xFF, theme.card_fill_alpha())
             },
         );
-        specular_rim(target, card_px, theme);
+        luminous_rim(target, card_px, theme);
 
         if chrome.sidebar == gork_core_types::layout::SidebarMode::Rail {
             self.paint_rail(target, chrome, theme, metrics, dpi, hover)?;
@@ -309,11 +319,14 @@ impl ChromePainter {
         dpi: u32,
     ) -> windows::core::Result<()> {
         let brand = chrome.brand_header_rect(metrics);
-        let icon = scale(18, dpi) as f32;
+        let icon = scale(gork_core_types::BRAND_MARK_DIP, dpi) as f32;
         self.draw_orbital_mark(
             target,
             scale(brand.x, dpi) as f32,
-            scale(brand.y + 9, dpi) as f32,
+            scale(
+                brand.y + (brand.height - gork_core_types::BRAND_MARK_DIP) / 2,
+                dpi,
+            ) as f32,
             icon,
         );
         draw_text(
@@ -349,7 +362,7 @@ impl ChromePainter {
             shape,
             rgb_u8(255, 255, 255, theme.pill_fill_alpha()),
         );
-        stroke_round(target, shape, colorref(theme.specular, 0.18), 1.0);
+        luminous_rim(target, shape, theme);
         let slots = action_slot_centers(pill);
         for (i, (cx, cy)) in slots.iter().enumerate() {
             let kind = match i {
@@ -386,15 +399,20 @@ impl ChromePainter {
             }
         }
         let hair_x = scale(pill.x + pill.width / 2, dpi) as f32;
-        if let Ok(brush) = target.CreateSolidColorBrush(&colorref(theme.specular, 0.15), None) {
+        let hair = if theme.dark {
+            colorref(theme.specular, 0.28)
+        } else {
+            colorref(theme.hairline, 0.28)
+        };
+        if let Ok(brush) = target.CreateSolidColorBrush(&hair, None) {
             target.DrawLine(
                 D2D_POINT_2F {
                     x: hair_x,
-                    y: scale(pill.y + 9, dpi) as f32,
+                    y: scale(pill.y + 8, dpi) as f32,
                 },
                 D2D_POINT_2F {
                     x: hair_x,
-                    y: scale(pill.y + 25, dpi) as f32,
+                    y: scale(pill.bottom() - 8, dpi) as f32,
                 },
                 &brush,
                 1.0,
@@ -412,7 +430,7 @@ impl ChromePainter {
         theme: &Theme,
         metrics: WindowMetrics,
         dpi: u32,
-        _omnibar_text: &str,
+        omnibar_text: &str,
         omnibar_focused: bool,
         hover: HoverTarget,
     ) -> windows::core::Result<()> {
@@ -423,23 +441,43 @@ impl ChromePainter {
         } else {
             theme.pill_fill_alpha()
         };
-        fill_round(target, shape, rgb_u8(255, 255, 255, fill));
-        stroke_round(
+        fill_round(
             target,
             shape,
-            if omnibar_focused {
-                colorref(theme.accent, 0.85)
+            if theme.dark {
+                rgb_u8(255, 255, 255, fill)
             } else {
-                colorref(theme.specular, 0.18)
+                rgb_u8(255, 255, 255, fill.max(0.34))
             },
-            1.0,
         );
+        luminous_rim(target, shape, theme);
+        if omnibar_focused {
+            stroke_round(target, shape, colorref(theme.accent, 0.85), 1.0);
+        }
         self.stroke_search(
             target,
             scale(omni.x + 17, dpi) as f32,
             scale(omni.y + omni.height / 2, dpi) as f32,
             theme,
         );
+        if !omnibar_focused && omnibar_text.is_empty() {
+            let label = "Search with Kagi or enter address";
+            draw_text(
+                &self.dwrite,
+                target,
+                label,
+                rect(
+                    scale(omni.x + 32, dpi) as f32,
+                    scale(omni.y, dpi) as f32,
+                    scale(omni.right() - 10, dpi) as f32,
+                    scale(omni.bottom(), dpi) as f32,
+                ),
+                colorref(theme.omnibar_text(), theme.text_alpha()),
+                13.0,
+                TypeWeight::Regular,
+                false,
+            )?;
+        }
         Ok(())
     }
 
@@ -467,12 +505,12 @@ impl ChromePainter {
                 .get(i)
                 .map(|e| e.title.as_str())
                 .unwrap_or(default.1);
-            self.draw_essential_badge(
+            self.draw_essential_icon(
                 target,
                 title,
                 scale(tile.x + tile.width / 2, dpi) as f32,
                 scale(tile.y + tile.height / 2, dpi) as f32,
-                scale(28, dpi) as f32,
+                scale(gork_core_types::ESSENTIAL_ICON_DIP, dpi) as f32,
                 theme,
             );
         }
@@ -564,13 +602,17 @@ impl ChromePainter {
                         fill_round(
                             target,
                             rounded(
-                                scale(active_row.x + 8, dpi) as f32,
+                                scale(active_row.x + 6, dpi) as f32,
                                 scale(active_row.y + 9, dpi) as f32,
-                                scale(active_row.x + 10, dpi) as f32,
-                                scale(active_row.y + 25, dpi) as f32,
-                                1.0,
+                                scale(active_row.x + 6, dpi) as f32
+                                    + gork_core_types::ACTIVE_TAB_ACCENT_W_DIP
+                                        * (dpi as f32 / 96.0),
+                                scale(active_row.y + 9, dpi) as f32
+                                    + gork_core_types::ACTIVE_TAB_ACCENT_H_DIP
+                                        * (dpi as f32 / 96.0),
+                                1.2,
                             ),
-                            rgb_u8(255, 255, 255, 0.96),
+                            colorref(theme.accent, 0.98),
                         );
                     } else if hovered {
                         fill_round(
@@ -665,9 +707,12 @@ impl ChromePainter {
         hover: HoverTarget,
     ) -> windows::core::Result<()> {
         let footer = chrome.footer_rect(metrics);
-        if let Ok(brush) =
-            target.CreateSolidColorBrush(&colorref(theme.specular, theme.hairline_alpha()), None)
-        {
+        let hair = if theme.dark {
+            colorref(theme.specular, theme.hairline_alpha())
+        } else {
+            colorref(theme.hairline, theme.hairline_alpha())
+        };
+        if let Ok(brush) = target.CreateSolidColorBrush(&hair, None) {
             target.DrawLine(
                 D2D_POINT_2F {
                     x: scale(footer.x + SIDEBAR_PAD_DIP, dpi) as f32,
@@ -819,26 +864,33 @@ impl ChromePainter {
     ) -> windows::core::Result<()> {
         let card = chrome.viewport_card_rect(metrics);
         let shape = dip_rounded(card, dpi, CARD_RADIUS_DIP);
+        floating_shadow(target, shape, theme);
         fill_round(
             target,
             shape,
             if theme.dark {
                 rgb_u8(0x1A, 0x1C, 0x22, theme.card_fill_alpha() * 0.72)
             } else {
-                rgb_u8(0xF8, 0xFA, 0xFD, 0.40)
+                rgb_u8(0xFF, 0xFF, 0xFF, 0.24)
             },
         );
-        specular_rim(target, shape, theme);
+        luminous_rim(target, shape, theme);
 
         let content = chrome.web_content_rect(metrics);
         fill_round(
             target,
             dip_rounded(content, dpi, 12),
             if theme.dark {
-                rgb_u8(0x16, 0x18, 0x1E, 0.55)
+                rgb_u8(0x16, 0x18, 0x1E, 0.28)
             } else {
-                rgb_u8(0xFF, 0xFF, 0xFF, 0.70)
+                rgb_u8(0xFF, 0xFF, 0xFF, 0.18)
             },
+        );
+        stroke_round(
+            target,
+            dip_rounded(content, dpi, 12),
+            colorref(theme.specular, if theme.dark { 0.22 } else { 0.55 }),
+            1.0,
         );
 
         if let Some(split) = &session.split {
@@ -847,18 +899,18 @@ impl ChromePainter {
                 target,
                 dip_rounded(panes.left, dpi, 12),
                 if theme.dark {
-                    rgb_u8(0x18, 0x1B, 0x22, 0.80)
+                    rgb_u8(0x18, 0x1B, 0x22, 0.22)
                 } else {
-                    rgb_u8(0xFF, 0xFF, 0xFF, 0.78)
+                    rgb_u8(0xFF, 0xFF, 0xFF, 0.16)
                 },
             );
             fill_round(
                 target,
                 dip_rounded(panes.right, dpi, 12),
                 if theme.dark {
-                    rgb_u8(0x18, 0x1B, 0x22, 0.80)
+                    rgb_u8(0x18, 0x1B, 0x22, 0.22)
                 } else {
-                    rgb_u8(0xFF, 0xFF, 0xFF, 0.78)
+                    rgb_u8(0xFF, 0xFF, 0xFF, 0.16)
                 },
             );
             let divider = panes.divider;
@@ -866,15 +918,17 @@ impl ChromePainter {
                 target,
                 rounded(
                     scale(divider.x + 1, dpi) as f32,
-                    scale(divider.y + 10, dpi) as f32,
+                    scale(divider.y + 8, dpi) as f32,
                     scale(divider.right() - 1, dpi) as f32,
-                    scale(divider.bottom() - 10, dpi) as f32,
-                    2.0,
+                    scale(divider.bottom() - 8, dpi) as f32,
+                    3.0,
                 ),
                 if hover == HoverTarget::SplitDivider {
+                    rgb_u8(255, 255, 255, 0.55)
+                } else if theme.dark {
                     rgb_u8(255, 255, 255, 0.28)
                 } else {
-                    rgb_u8(255, 255, 255, 0.16)
+                    rgb_u8(0x1A, 0x1D, 0x24, 0.16)
                 },
             );
             let focused = match split.focus {
@@ -887,7 +941,8 @@ impl ChromePainter {
                         scale(focused.x + 8, dpi) as f32,
                         scale(focused.y, dpi) as f32,
                         scale(focused.right() - 8, dpi) as f32,
-                        scale(focused.y, dpi) as f32 + 2.0,
+                        scale(focused.y, dpi) as f32
+                            + gork_core_types::SPLIT_ACTIVE_INDICATOR_DIP as f32,
                     ),
                     &brush,
                 );
@@ -968,20 +1023,34 @@ impl ChromePainter {
     }
 
     unsafe fn draw_orbital_mark(&self, target: &ID2D1HwndRenderTarget, x: f32, y: f32, size: f32) {
-        let pill = rounded(x, y + size * 0.28, x + size, y + size * 0.72, size * 0.22);
-        fill_round(target, pill, rgb_u8(0x10, 0xCE, 0x6A, 0.96));
-        fill_round(
-            target,
-            rounded(
-                x + size * 0.18,
-                y + size * 0.38,
-                x + size * 0.82,
-                y + size * 0.62,
-                size * 0.12,
-            ),
-            rgb_u8(0x2E, 0xE8, 0x85, 0.90),
-        );
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0xD8, 0xDE, 0xE8, 0.92), None) {
+        let size = size.max(1.0);
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0x10, 0xCE, 0x6A, 0.96), None) {
+            target.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: x + size * 0.50,
+                        y: y + size * 0.50,
+                    },
+                    radiusX: size * 0.46,
+                    radiusY: size * 0.46,
+                },
+                &brush,
+            );
+        }
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0x2E, 0xE8, 0x85, 0.92), None) {
+            target.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: x + size * 0.50,
+                        y: y + size * 0.50,
+                    },
+                    radiusX: size * 0.22,
+                    radiusY: size * 0.22,
+                },
+                &brush,
+            );
+        }
+        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0xF8, 0xFA, 0xFC, 0.94), None) {
             target.DrawEllipse(
                 &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
                     point: D2D_POINT_2F {
@@ -989,10 +1058,10 @@ impl ChromePainter {
                         y: y + size * 0.50,
                     },
                     radiusX: size * 0.46,
-                    radiusY: size * 0.28,
+                    radiusY: size * 0.46,
                 },
                 &brush,
-                1.25,
+                1.15,
                 None,
             );
         }
@@ -1006,10 +1075,10 @@ impl ChromePainter {
         left: bool,
         theme: &Theme,
     ) {
-        let dir = if left { -1.0 } else { 1.0 };
         let ink = colorref(theme.text, theme.text_alpha());
-        self.stroke_line(target, cx + 3.0 * dir, cy - 5.5, cx - 3.5 * dir, cy, ink);
-        self.stroke_line(target, cx - 3.5 * dir, cy, cx + 3.0 * dir, cy + 5.5, ink);
+        for (x1, y1, x2, y2) in gork_core_types::chevron_segments(cx, cy, left) {
+            self.stroke_line(target, x1, y1, x2, y2, ink);
+        }
     }
 
     unsafe fn stroke_reload(
@@ -1141,22 +1210,35 @@ impl ChromePainter {
             target.DrawEllipse(
                 &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: 5.5,
-                    radiusY: 5.5,
+                    radiusX: 4.4,
+                    radiusY: 4.4,
                 },
                 &brush,
-                1.5,
+                1.45,
                 None,
             );
             target.DrawEllipse(
                 &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
-                    radiusX: 2.2,
-                    radiusY: 2.2,
+                    radiusX: 1.8,
+                    radiusY: 1.8,
                 },
                 &brush,
-                1.5,
+                1.35,
                 None,
+            );
+        }
+        for i in 0..8 {
+            let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let inner = 4.6;
+            let outer = 7.1;
+            self.stroke_line(
+                target,
+                cx + angle.cos() * inner,
+                cy + angle.sin() * inner,
+                cx + angle.cos() * outer,
+                cy + angle.sin() * outer,
+                ink,
             );
         }
     }
@@ -1177,7 +1259,7 @@ impl ChromePainter {
         self.stroke_line(target, cx - 6.0, cy + 6.0, cx + 6.0, cy + 6.0, ink);
     }
 
-    unsafe fn draw_essential_badge(
+    unsafe fn draw_essential_icon(
         &self,
         target: &ID2D1HwndRenderTarget,
         title: &str,
@@ -1187,53 +1269,195 @@ impl ChromePainter {
         theme: &Theme,
     ) {
         let key = title.to_ascii_lowercase();
-        let fill = if key.contains("discord") {
-            rgb_u8(0x58, 0x65, 0xF2, 0.95)
+        let half = size / 2.0;
+        if key.contains("discord") {
+            fill_round(
+                target,
+                rounded(cx - half, cy - half, cx + half, cy + half, size * 0.28),
+                rgb_u8(0x58, 0x65, 0xF2, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx - size * 0.16,
+                cy - size * 0.04,
+                size * 0.09,
+                rgb_u8(255, 255, 255, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx + size * 0.16,
+                cy - size * 0.04,
+                size * 0.09,
+                rgb_u8(255, 255, 255, 0.96),
+            );
+            self.stroke_line(
+                target,
+                cx - size * 0.18,
+                cy + size * 0.16,
+                cx + size * 0.18,
+                cy + size * 0.16,
+                rgb_u8(255, 255, 255, 0.92),
+            );
         } else if key.contains("kagi") {
-            rgb_u8(0xF5, 0xC5, 0x42, 0.95)
+            self.fill_ellipse(target, cx, cy, half, rgb_u8(0xF5, 0xC5, 0x42, 0.96));
+            if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0x1A, 0x1D, 0x24, 0.88), None) {
+                target.DrawEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: cx - size * 0.06,
+                            y: cy - size * 0.06,
+                        },
+                        radiusX: size * 0.22,
+                        radiusY: size * 0.22,
+                    },
+                    &brush,
+                    1.8,
+                    None,
+                );
+            }
+            self.stroke_line(
+                target,
+                cx + size * 0.10,
+                cy + size * 0.10,
+                cx + size * 0.28,
+                cy + size * 0.28,
+                rgb_u8(0x1A, 0x1D, 0x24, 0.88),
+            );
         } else if key.contains("git") {
-            rgb_u8(0xF0, 0xF0, 0xF0, 0.92)
+            self.fill_ellipse(target, cx, cy, half, rgb_u8(0x24, 0x29, 0x2E, 0.96));
+            self.fill_ellipse(
+                target,
+                cx,
+                cy - size * 0.04,
+                size * 0.22,
+                rgb_u8(0xF6, 0xF8, 0xFA, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx - size * 0.08,
+                cy - size * 0.06,
+                size * 0.045,
+                rgb_u8(0x24, 0x29, 0x2E, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx + size * 0.08,
+                cy - size * 0.06,
+                size * 0.045,
+                rgb_u8(0x24, 0x29, 0x2E, 0.96),
+            );
         } else if key.contains("reddit") {
-            rgb_u8(0xFF, 0x45, 0x00, 0.95)
+            self.fill_ellipse(target, cx, cy, half, rgb_u8(0xFF, 0x45, 0x00, 0.96));
+            self.fill_ellipse(
+                target,
+                cx,
+                cy + size * 0.04,
+                size * 0.26,
+                rgb_u8(255, 255, 255, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx - size * 0.10,
+                cy + size * 0.02,
+                size * 0.05,
+                rgb_u8(0xFF, 0x45, 0x00, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx + size * 0.10,
+                cy + size * 0.02,
+                size * 0.05,
+                rgb_u8(0xFF, 0x45, 0x00, 0.96),
+            );
+            self.fill_ellipse(
+                target,
+                cx + size * 0.22,
+                cy - size * 0.22,
+                size * 0.07,
+                rgb_u8(255, 255, 255, 0.96),
+            );
         } else if key == "x" || key.contains("twitter") {
-            rgb_u8(0xF5, 0xF5, 0xF5, 0.92)
+            fill_round(
+                target,
+                rounded(cx - half, cy - half, cx + half, cy + half, size * 0.22),
+                rgb_u8(0x0F, 0x14, 0x19, 0.96),
+            );
+            let ink = rgb_u8(255, 255, 255, 0.96);
+            self.stroke_line(
+                target,
+                cx - size * 0.22,
+                cy - size * 0.22,
+                cx + size * 0.22,
+                cy + size * 0.22,
+                ink,
+            );
+            self.stroke_line(
+                target,
+                cx + size * 0.22,
+                cy - size * 0.22,
+                cx - size * 0.22,
+                cy + size * 0.22,
+                ink,
+            );
         } else if key.contains("you") {
-            rgb_u8(0xFF, 0x00, 0x00, 0.95)
+            fill_round(
+                target,
+                rounded(
+                    cx - half,
+                    cy - half * 0.72,
+                    cx + half,
+                    cy + half * 0.72,
+                    size * 0.22,
+                ),
+                rgb_u8(0xFF, 0x00, 0x00, 0.96),
+            );
+            self.stroke_line(
+                target,
+                cx - size * 0.08,
+                cy - size * 0.14,
+                cx + size * 0.16,
+                cy,
+                rgb_u8(255, 255, 255, 0.96),
+            );
+            self.stroke_line(
+                target,
+                cx + size * 0.16,
+                cy,
+                cx - size * 0.08,
+                cy + size * 0.14,
+                rgb_u8(255, 255, 255, 0.96),
+            );
+            self.stroke_line(
+                target,
+                cx - size * 0.08,
+                cy + size * 0.14,
+                cx - size * 0.08,
+                cy - size * 0.14,
+                rgb_u8(255, 255, 255, 0.96),
+            );
         } else {
-            colorref(theme.accent, 0.90)
-        };
-        fill_round(
-            target,
-            rounded(
-                cx - size / 2.0,
-                cy - size / 2.0,
-                cx + size / 2.0,
-                cy + size / 2.0,
-                8.0,
-            ),
-            fill,
-        );
-        let letter = title.chars().next().unwrap_or('•').to_string();
-        let ink = if key.contains("git") || key == "x" || key.contains("twitter") {
-            rgb_u8(0x12, 0x12, 0x12, 0.92)
-        } else {
-            rgb_u8(255, 255, 255, 0.96)
-        };
-        let _ = draw_text(
-            &self.dwrite,
-            target,
-            &letter,
-            rect(
-                cx - size / 2.0,
-                cy - size / 2.0,
-                cx + size / 2.0,
-                cy + size / 2.0,
-            ),
-            ink,
-            13.0,
-            TypeWeight::Semibold,
-            true,
-        );
+            self.fill_ellipse(target, cx, cy, half, colorref(theme.accent, 0.92));
+        }
+    }
+
+    unsafe fn fill_ellipse(
+        &self,
+        target: &ID2D1HwndRenderTarget,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: D2D1_COLOR_F,
+    ) {
+        if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+            target.FillEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: cx, y: cy },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &brush,
+            );
+        }
     }
 
     unsafe fn stroke_line(

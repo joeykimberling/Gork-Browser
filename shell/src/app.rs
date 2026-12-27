@@ -53,15 +53,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
     DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
     KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetTimer, ShowWindow, TranslateAcceleratorW, TranslateMessage, ACCEL,
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY,
-    GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, MINMAXINFO, MSG, PM_REMOVE, SW_HIDE, SW_SHOW,
-    WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    SendMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateAcceleratorW, TranslateMessage,
+    ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY,
+    GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
+    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -85,6 +86,7 @@ use crate::layout::{
     split_ratio_from_pointer,
 };
 use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE};
+use crate::optical_glass::OpticalGlass;
 use crate::passwords_ui::{
     PasswordsDropdown, WM_PASSWORDS_CLOSED, WM_PASSWORDS_MOVE, WM_PASSWORDS_SELECT,
 };
@@ -117,6 +119,7 @@ struct App {
     settings: BrowserSettings,
     theme: Theme,
     painter: ChromePainter,
+    optical: OpticalGlass,
     omnibar: HWND,
     vertical_strip: HWND,
     horizontal_strip: HWND,
@@ -285,6 +288,7 @@ impl Drop for App {
     fn drop(&mut self) {
         self.shutdown();
         self.painter.begin_shutdown();
+        self.optical.begin_shutdown();
         self.release_gdi();
         // Drop the backend before the library: App field order would otherwise
         // unload gork_backend.dll while Backend::drop still needs its exports.
@@ -325,6 +329,7 @@ impl App {
             theme: Theme::system(settings.glass_clarity, settings.glass_backdrop),
             settings,
             painter: ChromePainter::new()?,
+            optical: OpticalGlass::start(hwnd),
             omnibar: HWND::default(),
             vertical_strip: HWND::default(),
             horizontal_strip: HWND::default(),
@@ -416,7 +421,7 @@ impl App {
                 self.ui_font =
                     CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, w!("Segoe UI"));
             }
-            self.edit_brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(0x00342C2A));
+            self.edit_brush = CreateSolidBrush(self.theme.omnibar_fill());
         }
     }
 
@@ -701,6 +706,14 @@ impl App {
         if self.backend.is_some() {
             if let Some(split) = placement.split {
                 if let Some(pair) = self.session.split.clone() {
+                    for id in [pair.left_tab_id, pair.right_tab_id] {
+                        let url = self
+                            .session
+                            .tab(id)
+                            .map(|t| t.url.clone())
+                            .unwrap_or_else(|| "about:blank".into());
+                        let _ = self.ensure_tab_view(id, &url);
+                    }
                     self.place_view(pair.left_tab_id, split.left, dpi);
                     self.place_view(pair.right_tab_id, split.right, dpi);
                 }
@@ -756,6 +769,16 @@ impl App {
         clip_round_hwnd(hwnd, dpi);
         unsafe {
             if !hwnd.0.is_null() {
+                let view = content_rect_to_view(rect, dpi);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    view.x,
+                    view.y,
+                    view.width,
+                    view.height,
+                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
         }
@@ -2008,9 +2031,7 @@ impl App {
             }
             Some(SidebarClick::Settings) => self.open_settings(),
             Some(SidebarClick::Feedback) => self.open_feedback(),
-            Some(SidebarClick::Omnibar) => unsafe {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.omnibar);
-            },
+            Some(SidebarClick::Omnibar) => self.focus_omnibar(),
             None => {}
         }
     }
@@ -2024,6 +2045,7 @@ impl App {
         if !gork_core_types::may_create_d2d_hwnd_target(phase) {
             return;
         }
+        self.optical.refresh();
         let text = read_hwnd_text(self.omnibar);
         let focused = self.omnibar_is_being_edited();
         if let Err(err) = self.painter.paint(
@@ -2057,6 +2079,7 @@ impl App {
         self.shutdown_done = true;
         crate::uia::begin_shutdown();
         self.painter.begin_shutdown();
+        self.optical.begin_shutdown();
         unsafe {
             let _ = KillTimer(self.hwnd, IDLE_TIMER);
         }
@@ -2077,6 +2100,23 @@ impl App {
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+    }
+
+    fn focus_omnibar(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.omnibar, SW_SHOW);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(self.omnibar);
+            let _ = InvalidateRect(self.hwnd, None, false);
+        }
+    }
+
+    fn refresh_edit_brush(&mut self) {
+        unsafe {
+            if !self.edit_brush.0.is_null() {
+                let _ = DeleteObject(self.edit_brush);
+            }
+            self.edit_brush = CreateSolidBrush(self.theme.omnibar_fill());
+        }
     }
 
     fn release_gdi(&mut self) {
@@ -2428,6 +2468,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if let Some(app) = app_mut(hwnd) {
             app.shutdown();
             app.painter.begin_shutdown();
+            app.optical.begin_shutdown();
         }
         unsafe {
             crate::uia::notify_provider_removed(hwnd);
@@ -2438,6 +2479,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_NCDESTROY {
         if let Some(app) = app_mut(hwnd) {
             app.painter.begin_shutdown();
+            app.optical.begin_shutdown();
         }
         unsafe {
             crate::uia::notify_provider_removed(hwnd);
@@ -2470,12 +2512,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::SetBkMode(
                     hdc,
-                    windows::Win32::Graphics::Gdi::TRANSPARENT,
+                    windows::Win32::Graphics::Gdi::OPAQUE,
                 );
-                let _ = windows::Win32::Graphics::Gdi::SetTextColor(
-                    hdc,
-                    windows::Win32::Foundation::COLORREF(0x00FFFFFF),
-                );
+                let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, app.theme.omnibar_text());
+                let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, app.theme.omnibar_fill());
             }
             LRESULT(app.edit_brush.0 as isize)
         }
@@ -2513,6 +2553,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETTINGCHANGE => {
             app.theme = Theme::system(app.settings.glass_clarity, app.settings.glass_backdrop);
             apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
+            app.refresh_edit_brush();
             app.painter.discard();
             LRESULT(0)
         }
@@ -2524,11 +2565,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if id == control_id::OMNIBAR_INPUT as u16 && (notify == 0x0200 || notify == 0x0100) {
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
             if app.handle_accel(id) {
                 return LRESULT(0);
             }
             app.handle_command(id as i32);
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if let Some(split) = app.session.split.as_ref() {
+                let (dpi, metrics, _) = app.metrics();
+                let panes = gork_core_types::split_layout(
+                    app.session.chrome.web_content_rect(metrics),
+                    split.ratio,
+                );
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                if dip_rect_contains_px(panes.divider, pt.x, pt.y, dpi) {
+                    unsafe {
+                        let cursor = LoadCursorW(None, IDC_SIZEWE).unwrap_or_default();
+                        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursor(cursor);
+                    }
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -2542,9 +2611,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 && y >= oy
                 && y <= oy + scale(omni.height, dpi)
             {
-                unsafe {
-                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(app.omnibar);
-                }
+                app.focus_omnibar();
             } else if app.session.glance.is_some() {
                 let (_, metrics, _) = app.metrics();
                 match crate::glance::glance_header_hit(&app.session, metrics, x, y, dpi) {

@@ -21,13 +21,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::icon::apply_window_icons;
-use crate::titlebar::{apply_round_corners, scale};
+use crate::modal::{apply_glass_window, glass_edit_fill, glass_fill, glass_text, paint_glass_card};
+use crate::theme::Theme;
+use crate::titlebar::scale;
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
 const CLASS: windows::core::PCWSTR = w!("GorkAskGorkDropdown");
 const DROPDOWN_WIDTH_DIP: i32 = 380;
-const DROPDOWN_HEIGHT_DIP: i32 = 228;
+const DROPDOWN_HEIGHT_DIP: i32 = 176;
 const DROPDOWN_SESSION_HEIGHT_DIP: i32 = 500;
 
 pub const WM_ASK_GORK_CLOSED: u32 = 0x800B;
@@ -85,16 +87,19 @@ impl AskGorkDropdown {
             )
             .ok()?;
             apply_window_icons(hwnd);
-            apply_round_corners(hwnd);
+            apply_glass_window(
+                hwnd,
+                &Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic),
+            );
             let _ = SetWindowLongPtrW(
                 hwnd,
                 GWLP_USERDATA,
                 Box::into_raw(Box::new(DropdownState {
                     parent,
                     edit_proc: 0,
-                    bg_brush: windows::Win32::Graphics::Gdi::CreateSolidBrush(
-                        windows::Win32::Foundation::COLORREF(0x00221C1A),
-                    ),
+                    bg_brush: windows::Win32::Graphics::Gdi::CreateSolidBrush(glass_fill(
+                        &Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic),
+                    )),
                 })) as isize,
             );
             create_children(hwnd, dpi, width, height, state, show_session);
@@ -228,7 +233,7 @@ unsafe fn create_children(
         w!(""),
         crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
         scale(16, dpi),
-        scale(148, dpi),
+        scale(118, dpi),
         width - scale(32, dpi),
         scale(28, dpi),
         hwnd,
@@ -250,7 +255,7 @@ unsafe fn create_children(
         w!(""),
         WS_CHILD | WS_VISIBLE,
         scale(16, dpi),
-        scale(184, dpi),
+        scale(152, dpi),
         width - scale(32, dpi),
         scale(64, dpi),
         hwnd,
@@ -374,7 +379,7 @@ unsafe fn layout_children(
         let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
             input,
             scale(16, dpi),
-            scale(148, dpi),
+            scale(118, dpi),
             width - scale(128, dpi),
             scale(28, dpi),
             true,
@@ -384,9 +389,9 @@ unsafe fn layout_children(
         let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
             status,
             scale(16, dpi),
-            scale(184, dpi),
+            scale(152, dpi),
             width - scale(32, dpi),
-            scale(if show_session { 72 } else { 80 }, dpi),
+            scale(if show_session { 72 } else { 20 }, dpi),
             true,
         );
     }
@@ -479,9 +484,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
             let mut client = windows::Win32::Foundation::RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(
-                windows::Win32::Foundation::COLORREF(0x00221C1A),
-            );
+            let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
+            paint_glass_card(hdc, hwnd, &theme);
+            let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(glass_fill(&theme));
             let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &client, brush);
             let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush);
             LRESULT(1)
@@ -494,10 +499,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 hdc,
                 windows::Win32::Graphics::Gdi::TRANSPARENT,
             );
-            let _ = windows::Win32::Graphics::Gdi::SetTextColor(
-                hdc,
-                windows::Win32::Foundation::COLORREF(0x00F5F5F5),
-            );
+            let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
+            let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, glass_text(&theme));
+            let _ = glass_edit_fill(&theme);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownState;
             if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -507,7 +511,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
-            let _ = BeginPaint(hwnd, &mut ps);
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
+            paint_glass_card(hdc, hwnd, &theme);
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }

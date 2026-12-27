@@ -6,10 +6,11 @@ use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, FillRect, SetBkMode,
-    SetTextColor, HBRUSH, HFONT, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, HBRUSH, HFONT, PAINTSTRUCT, PS_SOLID,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -18,17 +19,18 @@ use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, INITCO
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WNDCLASSW,
-    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, HTCAPTION, HTCLIENT,
+    SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_LBUTTONDOWN, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
 use crate::http::get_text;
-use crate::icon::{apply_window_icons, draw_brand_mark};
-use crate::titlebar::apply_round_corners;
+use crate::icon::apply_window_icons;
+use crate::modal::{apply_glass_window, glass_edit_fill, glass_fill, glass_text, paint_glass_card};
+use crate::theme::Theme;
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
@@ -54,7 +56,9 @@ pub struct SettingsWindow {
 struct SettingsState {
     user_data_dir: PathBuf,
     settings: BrowserSettings,
+    theme: Theme,
     bg_brush: HBRUSH,
+    edit_brush: HBRUSH,
     font: HFONT,
 }
 
@@ -71,16 +75,11 @@ impl SettingsWindow {
                 WINDOW_EX_STYLE::default(),
                 CLASS,
                 w!("Gork Browser Settings"),
-                WS_OVERLAPPED
-                    | WS_CAPTION
-                    | WS_SYSMENU
-                    | WS_VISIBLE
-                    | WS_CLIPCHILDREN
-                    | WS_CLIPSIBLINGS,
+                WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                 220,
                 140,
                 460,
-                820,
+                700,
                 parent,
                 HMENU::default(),
                 None,
@@ -88,7 +87,8 @@ impl SettingsWindow {
             )
             .ok()?;
             apply_window_icons(hwnd);
-            apply_round_corners(hwnd);
+            let theme = Theme::system(settings.glass_clarity, settings.glass_backdrop);
+            apply_glass_window(hwnd, &theme);
             let token = settings.feedback_webhook_token.clone();
             let url = settings.feedback_webhook_url.clone();
             let clarity = settings.glass_clarity;
@@ -105,7 +105,9 @@ impl SettingsWindow {
                 Box::into_raw(Box::new(SettingsState {
                     user_data_dir,
                     settings,
-                    bg_brush: CreateSolidBrush(COLORREF(0x00221C1A)),
+                    theme,
+                    bg_brush: CreateSolidBrush(glass_fill(&theme)),
+                    edit_brush: CreateSolidBrush(glass_edit_fill(&theme)),
                     font: HFONT::default(),
                 })) as isize,
             );
@@ -149,9 +151,9 @@ unsafe fn create_children(
         w!("STATIC"),
         w!("Zero Telemetry Active"),
         crate::winutil::child_style(0),
-        52,
+        28,
         18,
-        380,
+        180,
         22,
         hwnd,
         HMENU::default(),
@@ -176,7 +178,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
+        crate::winutil::child_style(WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
         16,
         88,
         412,
@@ -207,7 +209,9 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32),
+        crate::winutil::child_style(
+            WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32,
+        ),
         16,
         148,
         412,
@@ -270,11 +274,11 @@ unsafe fn create_children(
     let toggle = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),
-        w!("Adblocker  ·  Built-in Adblocker"),
+        w!("Built-in Adblocker"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32),
         16,
         304,
-        220,
+        412,
         24,
         hwnd,
         crate::winutil::ctrl_id(control_id::ADBLOCK_TOGGLE),
@@ -307,7 +311,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
+        crate::winutil::child_style(WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32),
         16,
         360,
         412,
@@ -366,7 +370,7 @@ unsafe fn create_children(
         w!("Save"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
         312,
-        748,
+        648,
         116,
         32,
         hwnd,
@@ -454,37 +458,107 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
             let mut client = windows::Win32::Foundation::RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            let brush = CreateSolidBrush(COLORREF(0x00221C1A));
-            let _ = FillRect(hdc, &client, brush);
-            let _ = DeleteObject(brush);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            if !ptr.is_null() {
+                paint_glass_card(hdc, hwnd, &(*ptr).theme);
+            } else {
+                let brush = CreateSolidBrush(COLORREF(0x00FBF7F4));
+                let _ = FillRect(hdc, &client, brush);
+                let _ = DeleteObject(brush);
+            }
             LRESULT(1)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
-            if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            if ptr.is_null() {
+                let _ = SetTextColor(hdc, COLORREF(0x001A1D24));
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             } else {
+                let _ = SetTextColor(hdc, glass_text(&(*ptr).theme));
                 LRESULT((*ptr).bg_brush.0 as isize)
+            }
+        }
+        WM_CTLCOLOREDIT => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            if ptr.is_null() {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                let _ = SetBkMode(hdc, windows::Win32::Graphics::Gdi::OPAQUE);
+                let _ = SetTextColor(hdc, glass_text(&(*ptr).theme));
+                let _ =
+                    windows::Win32::Graphics::Gdi::SetBkColor(hdc, glass_edit_fill(&(*ptr).theme));
+                LRESULT((*ptr).edit_brush.0 as isize)
             }
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
-            draw_brand_mark(hdc, 16, 16, 20);
-            let pill = windows::Win32::Foundation::RECT {
-                left: 48,
-                top: 14,
-                right: 250,
-                bottom: 40,
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+            let theme = if ptr.is_null() {
+                Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic)
+            } else {
+                (*ptr).theme
             };
-            let brush = CreateSolidBrush(COLORREF(0x006ACE10));
-            let _ = FillRect(hdc, &pill, brush);
-            let _ = DeleteObject(brush);
+            paint_glass_card(hdc, hwnd, &theme);
+            let pill = RECT {
+                left: 16,
+                top: 16,
+                right: 214,
+                bottom: 42,
+            };
+            let fill = CreateSolidBrush(COLORREF(0x00E8F8EF));
+            let pen = CreatePen(PS_SOLID, 1, COLORREF(0x006ACE10));
+            let old_pen = SelectObject(hdc, pen);
+            let old_brush = SelectObject(hdc, fill);
+            let _ = RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, 18, 18);
+            let _ = SelectObject(hdc, old_brush);
+            let _ = SelectObject(hdc, old_pen);
+            let _ = DeleteObject(fill);
+            let _ = DeleteObject(pen);
+            let mut close = RECT {
+                left: 420,
+                top: 14,
+                right: 444,
+                bottom: 38,
+            };
+            let mut mark = crate::winutil::wide("×");
+            if mark.last() == Some(&0) {
+                mark.pop();
+            }
+            let _ = SetTextColor(hdc, glass_text(&theme));
+            let _ = windows::Win32::Graphics::Gdi::DrawTextW(
+                hdc,
+                &mut mark,
+                &mut close,
+                windows::Win32::Graphics::Gdi::DT_CENTER
+                    | windows::Win32::Graphics::Gdi::DT_VCENTER
+                    | windows::Win32::Graphics::Gdi::DT_SINGLELINE,
+            );
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if (420..=444).contains(&x) && (14..=38).contains(&y) {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_NCHITTEST => {
+            let hit = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if hit.0 == HTCLIENT as isize {
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut origin = RECT::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut origin);
+                if y - origin.top < 48 {
+                    return LRESULT(HTCAPTION as isize);
+                }
+            }
+            hit
         }
         WM_HSCROLL => LRESULT(0),
         WM_COMMAND => {
@@ -515,6 +589,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if !ptr.is_null() {
                 if !(*ptr).bg_brush.0.is_null() {
                     let _ = DeleteObject((*ptr).bg_brush);
+                }
+                if !(*ptr).edit_brush.0.is_null() {
+                    let _ = DeleteObject((*ptr).edit_brush);
                 }
                 if !(*ptr).font.0.is_null() {
                     let _ = DeleteObject((*ptr).font);

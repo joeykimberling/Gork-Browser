@@ -23,3 +23,17 @@ Search defaults to Kagi (`https://kagi.com/search?q=%s`) with zero telemetry.
 
 The Orion archives remain under the Apache License 2.0. See those
 repositories for their own NOTICE files and bundled third-party licenses.
+
+Optical Liquid Glass
+--------------------
+
+Windows builds link `liquid-verre-rs` (MIT) for the optical glass probe and
+design lineage:
+
+- liquid-verre-rs / tarui-glass (`baiwusanyu-c/tarui-glass`)
+  Copyright the liquid-verre-rs authors
+  https://github.com/baiwusanyu-c/tarui-glass
+  https://crates.io/crates/liquid-verre-rs
+
+Gork Browser hosts its own HWND-attached compositor and a headless Direct2D
+fallback. It does not start liquid-verre's per-monitor overlay canvases.

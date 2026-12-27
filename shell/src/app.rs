@@ -480,7 +480,7 @@ impl App {
             create_hidden_button(self.hwnd, control_id::RELOAD_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::NEW_TAB_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::TAB_LAYOUT_TOGGLE)?;
-            create_hidden_button(self.hwnd, control_id::FEEDBACK_BUTTON)?;
+            create_uia_anchor_button(self.hwnd, control_id::FEEDBACK_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::SETTINGS_BUTTON)?;
             create_hidden_button(self.hwnd, control_id::PIN_ESSENTIAL)?;
             create_hidden_button(self.hwnd, control_id::ASK_GORK_BUTTON)?;
@@ -653,11 +653,28 @@ impl App {
                 control_id::SETTINGS_BUTTON,
                 control_id::PIN_ESSENTIAL,
                 control_id::ASK_GORK_BUTTON,
-                control_id::FEEDBACK_BUTTON,
             ] {
                 place_button(self.hwnd, id, 0, 0, 1, 1, false);
             }
-            let _ = (SIDEBAR_FOOTER_DIP, client);
+            let footer_y = client.bottom - scale(SIDEBAR_FOOTER_DIP, dpi);
+            let feedback_x = if show_sidebar {
+                scale(
+                    self.session.chrome.sidebar_card_rect(metrics).right() - 42,
+                    dpi,
+                )
+            } else {
+                client.right - scale(48, dpi)
+            };
+            place_button(
+                self.hwnd,
+                control_id::FEEDBACK_BUTTON,
+                feedback_x,
+                footer_y + scale(8, dpi),
+                1,
+                1,
+                true,
+            );
+            let _ = client;
         }
         self.layout_web_views(dpi, metrics);
         self.sync_view_visibility();
@@ -2257,6 +2274,23 @@ unsafe fn create_hidden_button(parent: HWND, id: i32) -> windows::core::Result<H
         w!("BUTTON"),
         w!(""),
         WS_CHILD,
+        0,
+        0,
+        1,
+        1,
+        parent,
+        crate::winutil::ctrl_id(id),
+        None,
+        None,
+    )
+}
+
+unsafe fn create_uia_anchor_button(parent: HWND, id: i32) -> windows::core::Result<HWND> {
+    CreateWindowExW(
+        WS_EX_TRANSPARENT,
+        w!("BUTTON"),
+        w!(""),
+        WS_CHILD | WS_VISIBLE,
         0,
         0,
         1,

@@ -68,7 +68,7 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
             WINDOW_EX_STYLE::default(),
             CLASS,
             w!("Gork Browser closed unexpectedly."),
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             180,
             140,
             520,
@@ -112,6 +112,12 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
         set_review_visible(hwnd, false);
         if open.hide_report {
             hide_ctrl(hwnd, control_id::CRASH_REPORT_REVIEW);
+        } else if let Ok(review) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(
+            hwnd,
+            control_id::CRASH_REPORT_REVIEW,
+        ) {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(review, true);
+            let _ = ShowWindow(review, SW_SHOW);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
         Some(hwnd)

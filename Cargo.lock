@@ -34,6 +34,7 @@ dependencies = [
  "gork-backend-sys",
  "gork-core-types",
  "gork-passwords",
+ "liquid-verre-rs",
  "windows",
  "windows-core",
  "winres",
@@ -75,6 +76,23 @@ dependencies = [
  "cfg-if",
  "windows-link",
 ]
+
+[[package]]
+name = "liquid-verre-rs"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27a595d374846c408466a9fece634c2df4e986eedc60179a43109447c7b634a3"
+dependencies = [
+ "log",
+ "serde",
+ "windows",
+]
+
+[[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "memchr"

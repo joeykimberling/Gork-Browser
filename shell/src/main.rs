@@ -44,7 +44,11 @@ mod icon;
 #[cfg(windows)]
 mod layout;
 #[cfg(windows)]
+mod modal;
+#[cfg(windows)]
 mod omnibar_modal;
+#[cfg(windows)]
+mod optical_glass;
 #[cfg(windows)]
 mod passwords_ui;
 #[cfg(windows)]

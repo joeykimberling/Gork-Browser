@@ -19,6 +19,7 @@ pub mod tab_sleep;
 pub mod tabs;
 pub mod telemetry;
 pub mod uia;
+pub mod visual;
 
 pub use ask_gork::{
     ask_gork_button_rects, ask_gork_dispatch_after_clipboard, ask_gork_visible_button_overlap,
@@ -57,8 +58,9 @@ pub use session_store::{
 pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
 pub use shutdown::{
     d2d_target_outliving_hwnd_is_unsafe, hwnd_still_valid, may_create_d2d_hwnd_target,
-    may_disconnect_all_uia_providers, may_return_uia_provider, may_unload_backend,
-    must_notify_uia_provider_removed, must_release_d2d_hwnd_target, HwndTeardownPhase,
+    may_create_optical_glass, may_disconnect_all_uia_providers, may_return_uia_provider,
+    may_unload_backend, must_notify_uia_provider_removed, must_release_d2d_hwnd_target,
+    must_release_optical_glass, HwndTeardownPhase,
 };
 pub use sidebar::{
     action_slot_centers, clamp_tab_scroll, hit_test_liquid_sidebar, hit_test_sidebar,
@@ -70,3 +72,10 @@ pub use tabs::{
     SplitPane, Tab, TabFolder, TabId, Workspace, GLANCE_CALLBACK_TAB_ID,
 };
 pub use uia::{control_id, AutomationId};
+pub use visual::{
+    chevron_points_left, chevron_segments, light_glass_tint_in_range, omnibar_text_rgb,
+    ACCENT_EMERALD_RGB, ACTIVE_TAB_ACCENT_H_DIP, ACTIVE_TAB_ACCENT_W_DIP, BRAND_MARK_DIP,
+    ESSENTIAL_ICON_DIP, LIGHT_GLASS_CARD_ALPHA, LIGHT_GLASS_PILL_ALPHA, LIGHT_GLASS_SHADOW_ALPHA,
+    LIGHT_GLASS_TINT_MAX, LIGHT_GLASS_TINT_MIN, MODAL_GLASS_RADIUS_DIP, OMNIBAR_TEXT_DARK_RGB,
+    OMNIBAR_TEXT_LIGHT_RGB, SPLIT_ACTIVE_INDICATOR_DIP, SPLIT_DIVIDER_GLASS_DIP,
+};

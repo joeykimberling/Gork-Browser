@@ -1,7 +1,8 @@
 use gork_core_types::shutdown::{
     d2d_target_outliving_hwnd_is_unsafe, hwnd_still_valid, may_create_d2d_hwnd_target,
-    may_disconnect_all_uia_providers, may_return_uia_provider, may_unload_backend,
-    must_notify_uia_provider_removed, must_release_d2d_hwnd_target, HwndTeardownPhase,
+    may_create_optical_glass, may_disconnect_all_uia_providers, may_return_uia_provider,
+    may_unload_backend, must_notify_uia_provider_removed, must_release_d2d_hwnd_target,
+    must_release_optical_glass, HwndTeardownPhase,
 };
 
 #[test]
@@ -58,4 +59,12 @@ fn backend_dlls_unload_only_after_the_message_loop() {
     assert!(!may_unload_backend(HwndTeardownPhase::Destroy));
     assert!(!may_unload_backend(HwndTeardownPhase::NcDestroy));
     assert!(may_unload_backend(HwndTeardownPhase::AfterLoop));
+}
+
+#[test]
+fn optical_glass_is_released_before_the_hwnd_dies() {
+    assert!(may_create_optical_glass(HwndTeardownPhase::Running));
+    assert!(!may_create_optical_glass(HwndTeardownPhase::Close));
+    assert!(must_release_optical_glass(HwndTeardownPhase::Close));
+    assert!(!must_release_optical_glass(HwndTeardownPhase::Running));
 }

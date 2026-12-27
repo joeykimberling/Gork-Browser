@@ -17,7 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::icon::apply_window_icons;
-use crate::titlebar::{apply_round_corners, scale};
+use crate::modal::{apply_glass_window, glass_fill, glass_text, paint_glass_card};
+use crate::theme::Theme;
+use crate::titlebar::scale;
 use crate::uia::handle_getobject;
 
 const CLASS: windows::core::PCWSTR = w!("GorkPasswordsDropdown");
@@ -66,7 +68,10 @@ impl PasswordsDropdown {
             )
             .ok()?;
             apply_window_icons(hwnd);
-            apply_round_corners(hwnd);
+            apply_glass_window(
+                hwnd,
+                &Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic),
+            );
             let _ = SetWindowLongPtrW(
                 hwnd,
                 GWLP_USERDATA,
@@ -168,9 +173,9 @@ unsafe fn paint(hwnd: HWND) {
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
     let dpi = GetDpiForWindow(hwnd);
-    let bg = CreateSolidBrush(COLORREF(0x00221C1A));
-    let _ = FillRect(hdc, &client, bg);
-    let _ = DeleteObject(bg);
+    let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
+    paint_glass_card(hdc, hwnd, &theme);
+    let _ = glass_fill(&theme);
     let _ = SetBkMode(hdc, TRANSPARENT);
     let font = CreateFontW(
         scale(13, dpi),
@@ -189,7 +194,7 @@ unsafe fn paint(hwnd: HWND) {
         w!("Segoe UI Variable Text"),
     );
     let old = SelectObject(hdc, font);
-    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+    let _ = SetTextColor(hdc, glass_text(&theme));
 
     if let Some(state) = dropdown_state(hwnd) {
         let mut header = RECT {
@@ -235,12 +240,23 @@ unsafe fn paint(hwnd: HWND) {
                     bottom: top + scale(ROW_DIP, dpi),
                 };
                 if index == state.snapshot.selected {
-                    let sel = CreateSolidBrush(COLORREF(0x003A342E));
+                    let sel = CreateSolidBrush(if theme.dark {
+                        COLORREF(0x003A342E)
+                    } else {
+                        COLORREF(0x00E8F8EF)
+                    });
                     let _ = FillRect(hdc, &rect, sel);
                     let _ = DeleteObject(sel);
-                    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+                    let _ = SetTextColor(hdc, glass_text(&theme));
                 } else {
-                    let _ = SetTextColor(hdc, COLORREF(0x00B0B0B0));
+                    let _ = SetTextColor(
+                        hdc,
+                        if theme.dark {
+                            COLORREF(0x00B0B0B0)
+                        } else {
+                            COLORREF(0x005F656D)
+                        },
+                    );
                 }
                 let label = format!("{}   {}   {}", row.username, row.site_label, row.source);
                 let mut wide = crate::winutil::wide(&label);

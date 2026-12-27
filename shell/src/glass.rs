@@ -1,5 +1,5 @@
 use windows::core::w;
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
 };
@@ -72,17 +72,96 @@ pub unsafe fn specular_rim(
     shape: D2D1_ROUNDED_RECT,
     theme: &Theme,
 ) {
-    let top = if theme.dark { 0.42 } else { 0.70 };
-    let bottom = if theme.dark { 0.14 } else { 0.28 };
+    let top = if theme.dark { 0.48 } else { 0.92 };
+    let bottom = if theme.dark { 0.16 } else { 0.34 };
     stroke_round(target, shape, colorref(theme.specular, top), 1.0);
     let inner = rounded(
-        shape.rect.left + 0.6,
-        shape.rect.top + 0.6,
-        shape.rect.right - 0.6,
-        shape.rect.bottom - 0.6,
-        (shape.radiusX - 0.6).max(1.0),
+        shape.rect.left + 0.8,
+        shape.rect.top + 0.8,
+        shape.rect.right - 0.5,
+        shape.rect.bottom - 0.5,
+        (shape.radiusX - 0.8).max(1.0),
     );
     stroke_round(target, inner, colorref(theme.specular, bottom), 1.0);
+}
+
+pub unsafe fn luminous_rim(
+    target: &ID2D1HwndRenderTarget,
+    shape: D2D1_ROUNDED_RECT,
+    theme: &Theme,
+) {
+    specular_rim(target, shape, theme);
+    if let Ok(brush) = target.CreateSolidColorBrush(
+        &colorref(theme.specular, if theme.dark { 0.55 } else { 0.96 }),
+        None,
+    ) {
+        target.DrawLine(
+            D2D_POINT_2F {
+                x: shape.rect.left + shape.radiusX,
+                y: shape.rect.top + 0.6,
+            },
+            D2D_POINT_2F {
+                x: shape.rect.right - shape.radiusX,
+                y: shape.rect.top + 0.6,
+            },
+            &brush,
+            1.0,
+            None,
+        );
+        target.DrawLine(
+            D2D_POINT_2F {
+                x: shape.rect.left + 0.6,
+                y: shape.rect.top + shape.radiusY,
+            },
+            D2D_POINT_2F {
+                x: shape.rect.left + 0.6,
+                y: shape.rect.bottom - shape.radiusY,
+            },
+            &brush,
+            1.0,
+            None,
+        );
+    }
+    if let Ok(brush) = target.CreateSolidColorBrush(
+        &colorref(theme.specular, if theme.dark { 0.18 } else { 0.38 }),
+        None,
+    ) {
+        target.DrawLine(
+            D2D_POINT_2F {
+                x: shape.rect.left + shape.radiusX,
+                y: shape.rect.bottom - 0.6,
+            },
+            D2D_POINT_2F {
+                x: shape.rect.right - shape.radiusX,
+                y: shape.rect.bottom - 0.6,
+            },
+            &brush,
+            1.0,
+            None,
+        );
+    }
+}
+
+pub unsafe fn floating_shadow(
+    target: &ID2D1HwndRenderTarget,
+    shape: D2D1_ROUNDED_RECT,
+    theme: &Theme,
+) {
+    for (spread, alpha) in [(7.0, 0.04), (4.0, 0.06), (2.0, 0.08)] {
+        let shadow = rounded(
+            shape.rect.left + spread * 0.15,
+            shape.rect.top + spread,
+            shape.rect.right + spread * 0.15,
+            shape.rect.bottom + spread,
+            shape.radiusX,
+        );
+        let color = if theme.dark {
+            rgb_u8(0, 0, 0, alpha + 0.06)
+        } else {
+            rgb_u8(0x1A, 0x1D, 0x24, alpha)
+        };
+        fill_round(target, shadow, color);
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -19,6 +19,7 @@ gork-backend.workspace = true
 gork-backend-sys.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+liquid-verre-rs = "0.5.5"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
@@ -26,9 +27,14 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",

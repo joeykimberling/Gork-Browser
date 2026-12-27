@@ -30,7 +30,7 @@ impl Theme {
                 window: rgb(0x1A, 0x1C, 0x22),
                 omnibar: rgb(0x2A, 0x2C, 0x34),
                 active_tab: rgb(0x2E, 0x32, 0x3C),
-                text: rgb(0xFF, 0xFF, 0xFF),
+                text: rgb(0xF8, 0xFA, 0xFC),
                 secondary: rgb(0xAD, 0xAD, 0xAD),
                 hairline: rgb(0xFF, 0xFF, 0xFF),
                 accent: rgb(0x10, 0xCE, 0x6A),
@@ -46,7 +46,7 @@ impl Theme {
                 window: rgb(0xF8, 0xFA, 0xFD),
                 omnibar: rgb(0xFF, 0xFF, 0xFF),
                 active_tab: rgb(0xFF, 0xFF, 0xFF),
-                text: rgb(0x1A, 0x1A, 0x1A),
+                text: rgb(0x1A, 0x1D, 0x24),
                 secondary: rgb(0x5F, 0x5F, 0x5F),
                 hairline: rgb(0x1A, 0x1A, 0x1A),
                 accent: rgb(0x10, 0xCE, 0x6A),
@@ -59,13 +59,13 @@ impl Theme {
         }
     }
 
-    /// Card surface alpha. Clarity 0 → 0.28, 100 → 0.78 on dark glass.
+    /// Card surface alpha. Light glass stays in the airy 22–32% band.
     pub fn frost_alpha(self) -> f32 {
         let t = (self.glass_clarity as f32 / 100.0).clamp(0.0, 1.0);
         if self.dark {
             0.28 + t * 0.50
         } else {
-            0.40 + t * 0.38
+            0.22 + t * 0.10
         }
     }
 
@@ -73,7 +73,7 @@ impl Theme {
         if self.dark {
             0.46 * (self.frost_alpha() / 0.59).clamp(0.55, 1.35)
         } else {
-            0.56
+            gork_core_types::LIGHT_GLASS_CARD_ALPHA
         }
     }
 
@@ -81,7 +81,7 @@ impl Theme {
         if self.dark {
             0.11
         } else {
-            0.62
+            gork_core_types::LIGHT_GLASS_PILL_ALPHA
         }
     }
 
@@ -89,7 +89,7 @@ impl Theme {
         if self.dark {
             0.17
         } else {
-            0.74
+            0.38
         }
     }
 
@@ -97,12 +97,29 @@ impl Theme {
         if self.dark {
             0.20
         } else {
-            0.82
+            0.42
         }
     }
 
     pub fn hairline_alpha(self) -> f32 {
-        0.15
+        if self.dark {
+            0.18
+        } else {
+            0.22
+        }
+    }
+
+    pub fn omnibar_text(self) -> COLORREF {
+        let (r, g, b) = gork_core_types::omnibar_text_rgb(self.dark);
+        rgb(r, g, b)
+    }
+
+    pub fn omnibar_fill(self) -> COLORREF {
+        if self.dark {
+            rgb(0x2A, 0x2C, 0x34)
+        } else {
+            rgb(0xF4, 0xF7, 0xFB)
+        }
     }
 
     pub fn text_alpha(self) -> f32 {
@@ -146,7 +163,10 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
-/// Dark atmospheric fallback used when DWM acrylic is not compositing (CI / Server).
+/// Atmospheric fallback used when DWM acrylic is not compositing (CI / Server).
 pub const FALLBACK_TOP: (u8, u8, u8) = (0x14, 0x18, 0x24);
 pub const FALLBACK_MID: (u8, u8, u8) = (0x1C, 0x22, 0x30);
 pub const FALLBACK_BOTTOM: (u8, u8, u8) = (0x0E, 0x12, 0x1A);
+pub const LIGHT_FALLBACK_TOP: (u8, u8, u8) = (0xF7, 0xFA, 0xFD);
+pub const LIGHT_FALLBACK_MID: (u8, u8, u8) = (0xEE, 0xF3, 0xF9);
+pub const LIGHT_FALLBACK_BOTTOM: (u8, u8, u8) = (0xE4, 0xEC, 0xF5);

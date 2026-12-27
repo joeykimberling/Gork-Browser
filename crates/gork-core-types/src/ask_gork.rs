@@ -444,7 +444,7 @@ pub fn ask_gork_button_rects(
         None
     };
     let submit = if signed_in {
-        Some(dip_rect(268, 146, 96, 28))
+        Some(dip_rect(268, 116, 96, 28))
     } else {
         None
     };

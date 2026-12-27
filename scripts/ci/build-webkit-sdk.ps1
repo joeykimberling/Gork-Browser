@@ -112,6 +112,26 @@ function ConvertTo-GorkCMakePath {
     return ($Path -replace '\\', '/')
 }
 
+function Write-GorkDiskFree {
+    param([Parameter(Mandatory = $true)][string]$Stage)
+    Write-Host "=== Disk free ($Stage) ==="
+    foreach ($letter in @('C', 'D')) {
+        $drive = Get-PSDrive -Name $letter -ErrorAction SilentlyContinue
+        if (-not $drive) {
+            Write-Host ("{0}: not present" -f $letter)
+            continue
+        }
+        $freeGb = [math]::Round(($drive.Free / 1GB), 2)
+        $usedGb = [math]::Round(($drive.Used / 1GB), 2)
+        Write-Host ("{0}: free={1} GiB used={2} GiB" -f $letter, $freeGb, $usedGb)
+    }
+}
+
+function Get-GorkWebKitDriveRoot {
+    if (Test-GorkFsPath 'D:\') { return 'D:\' }
+    return 'C:\'
+}
+
 function ConvertTo-GorkNativeArgumentLog {
     param([AllowEmptyString()][string]$Argument)
     if ($null -eq $Argument) { return '""' }
@@ -162,9 +182,13 @@ function Invoke-Native {
             Push-Location -LiteralPath $WorkingDirectory
             $pushed = $true
         }
-        & $resolved @ArgumentList
+        # Stream native stdout to the host so callers can capture a clean
+        # integer exit code. Without Out-Host, cmake/ninja output becomes part
+        # of this function's success stream and `$null = Invoke-Native` hides it.
+        & $resolved @ArgumentList | Out-Host
         $code = $LASTEXITCODE
         if ($null -eq $code) { $code = 0 }
+        $code = [int]$code
         if ($code -ne 0 -and -not $AllowFailure) {
             throw "$File exited $code"
         }
@@ -179,16 +203,17 @@ function Invoke-Native {
 }
 
 function Resolve-GorkNinja {
-    $cmd = Get-Command ninja.exe, ninja -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-GorkFsPath $cmd.Source)) {
-        return $cmd.Source
-    }
-
+    # Prefer Visual Studio's bundled ninja.exe over PATH / Chocolatey shims.
     $vsNinja = @(
         Get-Item -Path 'C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe' -ErrorAction SilentlyContinue
     ) | Select-Object -First 1
     if ($vsNinja -and (Test-GorkFsPath $vsNinja.FullName)) {
         return $vsNinja.FullName
+    }
+
+    $cmd = Get-Command ninja.exe, ninja -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-GorkFsPath $cmd.Source)) {
+        return $cmd.Source
     }
 
     Write-Host "ninja not on PATH or in the Visual Studio CMake tools; installing via Chocolatey"
@@ -232,11 +257,15 @@ Write-Host "Using ninja $ninjaPath"
 # windows-latest currently ships MSVC STL that expects Clang 22+, while WebKit
 # requires clang-cl 20.1.8. Allow the mismatch rather than silently switching
 # to the VS-bundled Clang 22.
+# Keep the define in CFLAGS/CXXFLAGS (and CMake flags below). Do not set CL:
+# clang-cl honors CL globally, and extra CL flags can change compile/link
+# behavior independently of the CMake command line.
 $env:CC = $clang
 $env:CXX = $clang
-$env:CFLAGS = "$($env:CFLAGS) -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
-$env:CXXFLAGS = "$($env:CXXFLAGS) -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
-$env:CL = "$($env:CL) /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+$env:CFLAGS = "$($env:CFLAGS) -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH".Trim()
+$env:CXXFLAGS = "$($env:CXXFLAGS) -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH".Trim()
+$env:WK_USE_CCACHE = 'NO'
+$env:WEBKIT_USE_SCCACHE = '0'
 $llvmBin = Split-Path -Parent $clang
 if ([string]::IsNullOrWhiteSpace($llvmBin)) {
     throw "Unable to resolve the directory that contains clang-cl: $clang"
@@ -248,9 +277,26 @@ $useOverlay = Test-GorkFsPath $overlayPort
 Write-Host "WebKit ref: $ref"
 Write-Host "Build path: $(if ($useOverlay) { 'vcpkg overlay ports/webkit-win' } else { 'direct upstream WebKit/WebKit + WebKitRequirements' })"
 
-$buildRoot = 'C:\wkb'
+$driveRoot = Get-GorkWebKitDriveRoot
+$webkitSrc = Join-Path $driveRoot 'WebKit'
+$reqDir = Join-Path $driveRoot 'WebKitRequirements'
+$buildRoot = Join-Path $driveRoot 'wkb'
+if ($driveRoot -eq 'D:\') {
+    $tmpRoot = 'D:\tmp'
+    New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+    $env:TEMP = $tmpRoot
+    $env:TMP = $tmpRoot
+    Write-Host "Using D:\ build roots; TEMP/TMP=$tmpRoot"
+}
+else {
+    Write-Host "D:\ is not present; falling back to C:\ build roots"
+}
+Write-Host "WebKit source: $webkitSrc"
+Write-Host "WebKitRequirements: $reqDir"
+Write-Host "WEBKIT_OUTPUTDIR/build root: $buildRoot"
 New-Item -ItemType Directory -Force -Path $buildRoot | Out-Null
 $env:WEBKIT_OUTPUTDIR = $buildRoot
+Write-GorkDiskFree -Stage 'before configure'
 
 if ($useOverlay) {
     $vcpkgRoot = $env:VCPKG_ROOT
@@ -272,6 +318,8 @@ if ($useOverlay) {
         if (Test-GorkFsPath $triplets) { $installArgs += "--overlay-triplets=$triplets" }
     }
     $null = Invoke-Native -File $vcpkgExe -ArgumentList $installArgs -WorkingDirectory $root
+    Write-GorkDiskFree -Stage 'after configure'
+    Write-GorkDiskFree -Stage 'after build'
 
     $installed = Join-GorkRequiredPath -Base $root -Child 'vcpkg_installed\x64-windows' -Name 'repo root'
     if (-not (Test-GorkFsPath $installed)) {
@@ -298,7 +346,6 @@ if ($useOverlay) {
     }
 }
 else {
-    $webkitSrc = 'C:\WebKit'
     if (Test-GorkFsPath $webkitSrc) { Remove-Item -Recurse -Force $webkitSrc }
     Write-Host "Shallow-fetching $($pin.webkit_repo) @ $ref"
     git clone --filter=blob:none --no-checkout $pin.webkit_repo $webkitSrc
@@ -308,7 +355,6 @@ else {
     git -C $webkitSrc checkout --force FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw "git checkout WebKit $ref failed" }
 
-    $reqDir = 'C:\WebKitRequirements'
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir
         if ($LASTEXITCODE -ne 0) { throw "git clone WebKitRequirements failed" }
@@ -339,11 +385,54 @@ else {
         '-DENABLE_EXPERIMENTAL_FEATURES=ON',
         '-DUSE_SKIA=ON',
         '-DENABLE_MINIBROWSER=ON',
-        '-DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON'
+        '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
+        '-DDEBUG_LINE_TABLES_ONLY=ON',
+        '-DCMAKE_C_FLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH',
+        '-DCMAKE_CXX_FLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
     )
     $null = Invoke-Native -File 'cmake' -ArgumentList $cmakeArgs -WorkingDirectory $webkitSrc
+    Write-GorkDiskFree -Stage 'after configure'
 
-    $ninjaExit = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot) -AllowFailure
+    $canaryRel = 'Source/JavaScriptCore/CMakeFiles/LLIntSettingsExtractor.dir/llint/LLIntSettingsExtractor.cpp.obj'
+    $canaryObj = Join-Path $buildRoot ($canaryRel -replace '/', '\')
+    Write-Host "ninja --version"
+    $null = Invoke-Native -File $ninjaPath -ArgumentList @('--version')
+    Write-Host "ninja -C $buildRoot -t commands $canaryRel"
+    $null = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot, '-t', 'commands', $canaryRel)
+    Write-Host "Building single-object canary $canaryRel"
+    $null = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot, '-v', $canaryRel)
+    $canaryOk = (Test-GorkFsPath $canaryObj) -and ((Get-Item -LiteralPath $canaryObj).Length -gt 0)
+    if (-not $canaryOk) {
+        Write-Host "Single-object canary failed: $canaryObj is missing or empty"
+        $cachePath = Join-Path $buildRoot 'CMakeCache.txt'
+        if (Test-GorkFsPath $cachePath) {
+            Write-Host "=== CMakeCache compiler/launcher entries ==="
+            Select-String -LiteralPath $cachePath -Pattern 'COMPILER|LAUNCHER|CCACHE|SCCACHE|CMAKE_MAKE_PROGRAM|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER' |
+                ForEach-Object { Write-Host $_.Line }
+        }
+        else {
+            Write-Host "CMakeCache.txt not found at $cachePath"
+        }
+        Write-Host "=== Search $buildRoot for LLIntSettingsExtractor* ==="
+        Get-ChildItem -LiteralPath $buildRoot -Recurse -Filter 'LLIntSettingsExtractor*' -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host ("{0} length={1}" -f $_.FullName, $_.Length) }
+        throw "Single-object canary did not produce a non-empty $canaryRel"
+    }
+    Write-Host ("Canary object ok: {0} ({1} bytes)" -f $canaryObj, (Get-Item -LiteralPath $canaryObj).Length)
+
+    # Package WebKit2.dll plus the MiniBrowser runtime bits copied from bin/.
+    # Building only these targets skips gtest/API/layout tests from the default all target.
+    $ninjaTargets = @('WebKit')
+    $targetDump = & $ninjaPath -C $buildRoot -t targets all 2>&1 | Out-String
+    if ($targetDump -match '(?m)^MiniBrowser:') {
+        $ninjaTargets += 'MiniBrowser'
+    }
+    else {
+        Write-Host "MiniBrowser ninja target not found; building WebKit only"
+    }
+    Write-Host ("Building ninja targets: {0}" -f ($ninjaTargets -join ', '))
+    $ninjaExit = Invoke-Native -File $ninjaPath -ArgumentList (@('-C', $buildRoot) + $ninjaTargets)
+    Write-GorkDiskFree -Stage 'after build'
     $webkit2Candidates = @(
         (Join-GorkRequiredPath -Base $buildRoot -Child 'bin\WebKit2.dll' -Name 'WEBKIT_OUTPUTDIR'),
         (Join-GorkRequiredPath -Base $buildRoot -Child 'Release\bin\WebKit2.dll' -Name 'WEBKIT_OUTPUTDIR'),
@@ -351,12 +440,7 @@ else {
     )
     $webkit2 = $webkit2Candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
     if (-not $webkit2) {
-        Write-Host "Primary ninja build did not produce WebKit2.dll (exit $ninjaExit); retrying with ninja -k 0"
-        $ninja2Exit = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot, '-k', '0') -AllowFailure
-        $webkit2 = $webkit2Candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
-        if (-not $webkit2) {
-            throw "WebKit2.dll was not produced (ninja exit $ninjaExit/$ninja2Exit)"
-        }
+        throw "WebKit2.dll was not produced (ninja exit $ninjaExit)"
     }
 
     $binDir = Split-Path -Parent $webkit2
@@ -407,13 +491,20 @@ if (Test-GorkFsPath $OutDir) {
 }
 
 # Clean intermediates to protect runner disk.
+$vcpkgRootForCleanup = $env:VCPKG_ROOT
+if ([string]::IsNullOrWhiteSpace($vcpkgRootForCleanup)) { $vcpkgRootForCleanup = 'C:\vcpkg' }
 $cleanup = @(
-    'C:\wkb',
+    $buildRoot,
+    $webkitSrc,
+    $reqDir,
     (Join-GorkRequiredPath -Base $root -Child 'vcpkg_installed' -Name 'repo root'),
     (Join-GorkRequiredPath -Base $root -Child 'buildtrees' -Name 'repo root'),
-    'C:\vcpkg\buildtrees',
-    'C:\vcpkg\packages'
+    (Join-Path $vcpkgRootForCleanup 'buildtrees'),
+    (Join-Path $vcpkgRootForCleanup 'packages')
 )
+if ($vcpkgRootForCleanup -ne 'C:\vcpkg') {
+    $cleanup += @('C:\vcpkg\buildtrees', 'C:\vcpkg\packages')
+}
 foreach ($c in $cleanup) {
     if (Test-GorkFsPath $c) {
         Write-Host "Cleaning $c"

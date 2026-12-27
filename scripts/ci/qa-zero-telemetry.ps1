@@ -126,20 +126,8 @@ try {
         $snap = @(Get-QaProcessNetworkSnapshot -Pids $pids)
         foreach ($row in $snap) {
             ($row | ConvertTo-Json -Compress) | Add-Content $poll
-            if ($row.proto -eq 'tcp') {
-                $remoteHost = ([string]$row.remote).Split(':')[0]
-                $remotePort = 0
-                [void][int]::TryParse((([string]$row.remote).Split(':')[-1]), [ref]$remotePort)
-                if ($remoteHost -and -not (Test-QaLoopbackAddress $remoteHost) -and $remotePort -ne 0) {
-                    $violation = $true
-                }
-            }
-            elseif ($row.proto -eq 'udp') {
-                $localPort = 0
-                [void][int]::TryParse((([string]$row.local).Split(':')[-1]), [ref]$localPort)
-                if ($localPort -eq 53) {
-                    $violation = $true
-                }
+            if (Test-QaNetworkRowViolation -Row $row) {
+                $violation = $true
             }
         }
         Start-Sleep -Milliseconds 250
@@ -167,9 +155,15 @@ try {
     }
 
     $allPids = @($seenPids)
-    $findings = Get-QaPktmonFindings -TextPath $txt -Pids $allPids
+    $pollRows = @()
+    if (Test-Path -LiteralPath $poll) {
+        $pollRows = @(Get-Content -LiteralPath $poll | Where-Object { $_ } | ForEach-Object {
+                try { $_ | ConvertFrom-Json } catch { $null }
+            } | Where-Object { $_ })
+    }
+    $findings = Get-QaPktmonFindings -TextPath $txt -Pids $allPids -Endpoints $pollRows
     ($findings | ConvertTo-Json -Depth 6) | Set-Content -Path $pktmonFindingsPath -Encoding utf8
-    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("pktmon inspect lines=$($findings.line_count) udp=$($findings.udp_lines) dns=$($findings.dns_lines) pid_mentions=$($findings.pid_mentions)")
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message ("pktmon inspect lines=$($findings.line_count) udp=$($findings.udp_lines) dns=$($findings.dns_lines) pid_mentions=$($findings.pid_mentions) attributed=$(@($findings.process_attributed).Count) attributed_dns=$(@($findings.attributed_dns).Count)")
     if (-not $findings.parsed -or [int]$findings.line_count -le 0) {
         Add-QaCase -Summary $summary -Id 'PKTMON' -Status 'fail' -Reason 'pktmon.txt was empty after conversion'
         Stop-QaBrowserTree -RootPid $proc.Id
@@ -180,12 +174,17 @@ try {
     if (@($findings.process_attributed).Count -gt 0) {
         $violation = $true
     }
-    $udpOwned = $false
-    if (Test-Path -LiteralPath $poll) {
-        $udpOwned = @(Get-Content -LiteralPath $poll | Where-Object { $_ -match '"proto":"udp"' }).Count -gt 0
-    }
-    if ($udpOwned -and [int]$findings.dns_lines -gt 0) {
+    if (@($findings.attributed_dns).Count -gt 0) {
         $violation = $true
+    }
+    if (@($findings.attributed_nonloopback).Count -gt 0) {
+        $violation = $true
+    }
+    foreach ($row in $pollRows) {
+        if (Test-QaNetworkRowViolation -Row $row) {
+            $violation = $true
+            break
+        }
     }
 
     $txtBlob = Get-Content -Raw -LiteralPath $txt

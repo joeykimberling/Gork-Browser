@@ -174,11 +174,12 @@ try {
             }
         }
     }
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "tier-a: cycles=$cycles mode=$mode"
     if ($mode -eq 'stub') {
-        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass' -Reason 'relaunch stress only; page load skipped in stub_webkit_mode'
+        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'skipped' -Reason 'stub_webkit_mode: relaunch stability only, no page loads'
     }
     else {
-        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass'
+        Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass' -Reason "cycles=$cycles"
     }
 
     $pids = Get-QaDescendantPids -RootPid $proc.Id

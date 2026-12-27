@@ -267,8 +267,16 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
             return;
     }
 #if defined(_WIN32)
-    if (it->second.hwnd && IsWindow(it->second.hwnd))
-        DestroyWindow(it->second.hwnd);
+    HWND hwnd = it->second.hwnd;
+    // DestroyWindow must run on the thread that created the HWND. Drop the
+    // engine lock first so WM_DESTROY cannot re-enter stub_mu.
+    lock.unlock();
+    if (hwnd && IsWindow(hwnd))
+        DestroyWindow(hwnd);
+    lock.lock();
+    it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
 #endif
     engine->views.erase(it);
 }

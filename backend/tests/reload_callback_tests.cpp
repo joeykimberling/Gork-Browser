@@ -19,6 +19,7 @@ std::atomic<int> g_finished { 0 };
 std::atomic<bool> g_in_callback { false };
 std::atomic<bool> g_release_callback { false };
 std::atomic<bool> g_destroy_returned { false };
+std::atomic<bool> g_destroy_waited { false };
 
 void expect(bool cond, const char* msg)
 {
@@ -102,14 +103,21 @@ int main()
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     expect(g_in_callback.load(), "stub load-finished callback starts");
 
-    std::thread destroyer([&] {
-        gork_backend_destroy_view(backend, view);
-        g_destroy_returned = true;
+    // Destroy on the same thread that created the HWND. Win32 DestroyWindow
+    // from a worker thread raises STATUS_FATAL_USER_CALLBACK_EXCEPTION.
+    std::atomic<bool> destroy_started { false };
+    std::thread releaser([&] {
+        while (!destroy_started.load())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        g_destroy_waited = !g_destroy_returned.load();
+        g_release_callback = true;
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    expect(!g_destroy_returned.load(), "destroy waits for in-flight stub callback");
-    g_release_callback = true;
-    destroyer.join();
+    destroy_started = true;
+    gork_backend_destroy_view(backend, view);
+    g_destroy_returned = true;
+    releaser.join();
+    expect(g_destroy_waited.load(), "destroy waits for in-flight stub callback");
     expect(g_destroy_returned.load(), "destroy returns after callback drains");
     expect(g_finished.load() >= 1, "in-flight callback completed before destroy returned");
 

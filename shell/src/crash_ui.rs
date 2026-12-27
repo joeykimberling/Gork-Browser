@@ -164,6 +164,11 @@ unsafe fn create_children(hwnd: HWND) {
         240,
         false,
     );
+    if let Ok(review) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::CRASH_REPORT_REVIEW)
+    {
+        crate::uia::attach_automation_id(review, AutomationId::CrashReportReviewButton);
+    }
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
         w!("BUTTON"),

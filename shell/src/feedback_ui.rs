@@ -230,6 +230,11 @@ unsafe fn create_children(hwnd: HWND) {
         None,
         None,
     );
+    if let Ok(send) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::FEEDBACK_SEND)
+    {
+        crate::uia::attach_automation_id(send, AutomationId::FeedbackSendButton);
+    }
 }
 
 unsafe fn radio(hwnd: HWND, id: i32, label: &str, x: i32, y: i32, checked: bool) {

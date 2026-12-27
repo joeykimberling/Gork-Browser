@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
     CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_HIDE, SW_SHOW,
     WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_PAINT, WNDCLASSW,
-    WNDPROC, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP,
     WS_VISIBLE,
 };
 
@@ -26,9 +26,9 @@ use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
 const CLASS: windows::core::PCWSTR = w!("GorkAskGorkDropdown");
-const DROPDOWN_WIDTH_DIP: i32 = 440;
-const DROPDOWN_HEIGHT_DIP: i32 = 280;
-const DROPDOWN_SESSION_HEIGHT_DIP: i32 = 560;
+const DROPDOWN_WIDTH_DIP: i32 = 380;
+const DROPDOWN_HEIGHT_DIP: i32 = 228;
+const DROPDOWN_SESSION_HEIGHT_DIP: i32 = 500;
 
 pub const WM_ASK_GORK_CLOSED: u32 = 0x800B;
 pub const WM_ASK_GORK_SUBMIT: u32 = 0x800C;
@@ -72,7 +72,7 @@ impl AskGorkDropdown {
                 WS_EX_TOOLWINDOW,
                 CLASS,
                 w!("Ask Gork"),
-                WS_POPUP | WS_VISIBLE | WS_BORDER | WS_CLIPCHILDREN,
+                WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                 x,
                 y,
                 width,
@@ -222,7 +222,7 @@ unsafe fn create_children(
         WINDOW_EX_STYLE::default(),
         w!("EDIT"),
         w!(""),
-        crate::winutil::child_style((WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32),
+        crate::winutil::child_style(WS_TABSTOP.0 | ES_AUTOHSCROLL as u32),
         scale(16, dpi),
         scale(148, dpi),
         width - scale(32, dpi),
@@ -470,6 +470,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return result;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let mut client = windows::Win32::Foundation::RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+            let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(
+                windows::Win32::Foundation::COLORREF(0x00221C1A),
+            );
+            let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &client, brush);
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush);
+            LRESULT(1)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLORSTATIC
+        | windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLORBTN
+        | windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLOREDIT => {
+            let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+            let _ = windows::Win32::Graphics::Gdi::SetBkMode(
+                hdc,
+                windows::Win32::Graphics::Gdi::TRANSPARENT,
+            );
+            let _ = windows::Win32::Graphics::Gdi::SetTextColor(
+                hdc,
+                windows::Win32::Foundation::COLORREF(0x00F5F5F5),
+            );
+            let brush = windows::Win32::Graphics::Gdi::CreateSolidBrush(
+                windows::Win32::Foundation::COLORREF(0x00221C1A),
+            );
+            LRESULT(brush.0 as isize)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();

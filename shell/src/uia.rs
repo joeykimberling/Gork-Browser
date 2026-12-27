@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use gork_core_types::uia::AutomationId;
 use windows::core::implement;
 use windows::core::{IUnknown, BSTR, VARIANT};
@@ -9,6 +12,12 @@ use windows::Win32::UI::Accessibility::{
     UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID,
     UIA_PROPERTY_ID,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, DefWindowProcW, SetWindowLongPtrW, GWLP_WNDPROC, WM_GETOBJECT, WNDPROC,
+};
+
+static UIA_IDS: Mutex<Option<HashMap<isize, AutomationId>>> = Mutex::new(None);
+static PREV_PROCS: Mutex<Option<HashMap<isize, isize>>> = Mutex::new(None);
 
 #[implement(IRawElementProviderSimple)]
 pub struct UiaProvider {
@@ -76,4 +85,55 @@ pub fn handle_getobject(
     };
     let provider: IRawElementProviderSimple = UiaProvider::new(hwnd, id, name, control_type).into();
     Some(unsafe { UiaReturnRawElementProvider(hwnd, wparam, lparam, &provider) })
+}
+
+pub fn attach_automation_id(hwnd: HWND, id: AutomationId) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        {
+            let mut map = UIA_IDS.lock().unwrap_or_else(|e| e.into_inner());
+            map.get_or_insert_with(HashMap::new)
+                .insert(hwnd.0 as isize, id);
+        }
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, uia_subclass_proc as *const () as isize);
+        let mut procs = PREV_PROCS.lock().unwrap_or_else(|e| e.into_inner());
+        procs
+            .get_or_insert_with(HashMap::new)
+            .insert(hwnd.0 as isize, prev);
+    }
+}
+
+unsafe extern "system" fn uia_subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_GETOBJECT {
+        let id = UIA_IDS.lock().ok().and_then(|map| {
+            map.as_ref()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        });
+        if let Some(id) = id {
+            if let Some(result) = handle_getobject(hwnd, wparam, lparam, id, id.as_str()) {
+                return result;
+            }
+        }
+    }
+    let prev = PREV_PROCS
+        .lock()
+        .ok()
+        .and_then(|map| {
+            map.as_ref()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        })
+        .unwrap_or(0);
+    if prev != 0 {
+        let proc: WNDPROC = std::mem::transmute(prev);
+        CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
 }

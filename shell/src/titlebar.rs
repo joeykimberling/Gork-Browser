@@ -1,20 +1,21 @@
 use gork_core_types::layout::{
-    CAPTION_BUTTON_HEIGHT_DIP, CAPTION_BUTTON_WIDTH_DIP, CAPTION_STRIP_HEIGHT_DIP,
-    SIDEBAR_NAV_ROW_DIP,
+    rect_contains, ChromeLayout, WindowMetrics, CAPTION_BUTTON_HEIGHT_DIP,
+    SIDEBAR_BRAND_HEIGHT_DIP, SIDEBAR_BRAND_TOP_PAD_DIP, VIEWPORT_HEADER_DIP,
 };
 use gork_core_types::settings::GlassBackdrop;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_TABBEDWINDOW,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_SYSTEMBACKDROP_TYPE,
+    DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
-    HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-    NCCALCSIZE_PARAMS, WM_NCCALCSIZE,
+    GetClientRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
+    HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
 };
 
 pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
@@ -26,16 +27,32 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
             (&dark_flag as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
         );
-        let backdrop = match backdrop {
+        let preferred = match backdrop {
             GlassBackdrop::Acrylic => DWMSBT_TRANSIENTWINDOW,
             GlassBackdrop::MicaAlt => DWMSBT_TABBEDWINDOW,
         };
-        let _ = DwmSetWindowAttribute(
+        let applied = DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+            (&preferred as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
+        if applied.is_err() {
+            let fallback = DWMSBT_TABBEDWINDOW;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&fallback as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
+                std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+            );
+        }
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         apply_round_corners(hwnd);
     }
 }
@@ -58,18 +75,30 @@ pub fn handle_nccalcsize(
     lparam: LPARAM,
 ) -> LRESULT {
     if wparam.0 != 0 {
-        let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
-        let dpi = unsafe { GetDpiForWindow(hwnd) };
-        let frame = scale(1, dpi).max(1);
-        params.rgrc[0].left += frame;
-        params.rgrc[0].right -= frame;
-        params.rgrc[0].bottom -= frame;
+        let params = unsafe {
+            &mut *(lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::NCCALCSIZE_PARAMS)
+        };
+        if unsafe { IsZoomed(hwnd).as_bool() } {
+            let dpi = unsafe { GetDpiForWindow(hwnd) };
+            let frame = scale(8, dpi).max(1);
+            params.rgrc[0].left += frame;
+            params.rgrc[0].top += frame;
+            params.rgrc[0].right -= frame;
+            params.rgrc[0].bottom -= frame;
+        }
         return LRESULT(0);
     }
-    unsafe { DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam) }
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE,
+            wparam,
+            lparam,
+        )
+    }
 }
 
-pub fn hit_test(hwnd: HWND, lparam: LPARAM, sidebar_width_px: i32) -> LRESULT {
+pub fn hit_test(hwnd: HWND, lparam: LPARAM, chrome: ChromeLayout) -> LRESULT {
     let mut pt = POINT {
         x: (lparam.0 as i16) as i32,
         y: ((lparam.0 >> 16) as i16) as i32,
@@ -83,58 +112,84 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, sidebar_width_px: i32) -> LRESULT {
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let border = scale(8, dpi);
-    let caption_w = scale(CAPTION_BUTTON_WIDTH_DIP, dpi);
-    let caption_h = scale(CAPTION_BUTTON_HEIGHT_DIP.max(CAPTION_STRIP_HEIGHT_DIP), dpi);
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
 
-    if pt.y < border {
+    if !maximized {
+        if pt.y < border {
+            if pt.x < border {
+                return LRESULT(HTTOPLEFT as isize);
+            }
+            if pt.x > client.right - border {
+                return LRESULT(HTTOPRIGHT as isize);
+            }
+            return LRESULT(HTTOP as isize);
+        }
+        if pt.y > client.bottom - border {
+            if pt.x < border {
+                return LRESULT(HTBOTTOMLEFT as isize);
+            }
+            if pt.x > client.right - border {
+                return LRESULT(HTBOTTOMRIGHT as isize);
+            }
+            return LRESULT(HTBOTTOM as isize);
+        }
         if pt.x < border {
-            return LRESULT(HTTOPLEFT as isize);
+            return LRESULT(HTLEFT as isize);
         }
         if pt.x > client.right - border {
-            return LRESULT(HTTOPRIGHT as isize);
+            return LRESULT(HTRIGHT as isize);
         }
-        return LRESULT(HTTOP as isize);
-    }
-    if pt.y > client.bottom - border {
-        if pt.x < border {
-            return LRESULT(HTBOTTOMLEFT as isize);
-        }
-        if pt.x > client.right - border {
-            return LRESULT(HTBOTTOMRIGHT as isize);
-        }
-        return LRESULT(HTBOTTOM as isize);
-    }
-    if pt.x < border {
-        return LRESULT(HTLEFT as isize);
-    }
-    if pt.x > client.right - border {
-        return LRESULT(HTRIGHT as isize);
     }
 
-    if pt.y < caption_h {
-        let close_left = client.right - caption_w;
-        let max_left = close_left - caption_w;
-        let min_left = max_left - caption_w;
-        if pt.x >= close_left {
-            return LRESULT(HTCLOSE as isize);
-        }
-        if pt.x >= max_left {
-            return LRESULT(HTMAXBUTTON as isize);
-        }
-        if pt.x >= min_left {
-            return LRESULT(HTMINBUTTON as isize);
-        }
-        // Interactive sidebar controls occupy the left nav row; keep them client hits.
-        if sidebar_width_px > 0 && pt.x < sidebar_width_px && pt.y < scale(SIDEBAR_NAV_ROW_DIP, dpi)
-        {
-            return LRESULT(HTCLIENT as isize);
-        }
+    let metrics = WindowMetrics {
+        width_dip: unscale(client.right, dpi),
+        height_dip: unscale(client.bottom, dpi),
+    };
+    let x = unscale(pt.x, dpi);
+    let y = unscale(pt.y, dpi);
+    let buttons = chrome.caption_button_rects(metrics);
+    if rect_contains(buttons[2], x, y) {
+        return LRESULT(HTCLOSE as isize);
+    }
+    if rect_contains(buttons[1], x, y) {
+        return LRESULT(HTMAXBUTTON as isize);
+    }
+    if rect_contains(buttons[0], x, y) {
+        return LRESULT(HTMINBUTTON as isize);
+    }
+
+    let viewport = chrome.viewport_card_rect(metrics);
+    if y >= viewport.y
+        && y < viewport.y + VIEWPORT_HEADER_DIP
+        && x >= viewport.x
+        && x < viewport.right()
+    {
         return LRESULT(HTCAPTION as isize);
     }
 
+    let sidebar = chrome.sidebar_card_rect(metrics);
+    if sidebar.width > 0
+        && x >= sidebar.x
+        && x < sidebar.right()
+        && y >= sidebar.y
+        && y < sidebar.y + SIDEBAR_BRAND_TOP_PAD_DIP + 8
+    {
+        return LRESULT(HTCAPTION as isize);
+    }
+
+    let rim = chrome.glass_rim_dip();
+    if y < rim + 2 || x < rim || x >= metrics.width_dip - rim {
+        return LRESULT(HTCAPTION as isize);
+    }
+
+    let _ = (CAPTION_BUTTON_HEIGHT_DIP, SIDEBAR_BRAND_HEIGHT_DIP);
     LRESULT(HTCLIENT as isize)
 }
 
 pub fn scale(dip: i32, dpi: u32) -> i32 {
     ((dip as i64 * dpi as i64) / 96) as i32
+}
+
+fn unscale(px: i32, dpi: u32) -> i32 {
+    ((px as i64 * 96) / dpi.max(1) as i64) as i32
 }

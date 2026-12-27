@@ -1,0 +1,163 @@
+use windows::core::w;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1HwndRenderTarget, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteFactory, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING,
+};
+
+use crate::theme::Theme;
+
+pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+pub fn rgb_u8(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+    rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
+}
+
+pub fn colorref(c: windows::Win32::Foundation::COLORREF, a: f32) -> D2D1_COLOR_F {
+    rgb_u8(
+        (c.0 & 0xFF) as u8,
+        ((c.0 >> 8) & 0xFF) as u8,
+        ((c.0 >> 16) & 0xFF) as u8,
+        a,
+    )
+}
+
+pub fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
+}
+
+pub fn rounded(l: f32, t: f32, r: f32, b: f32, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: rect(l, t, r, b),
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+pub unsafe fn fill_round(
+    target: &ID2D1HwndRenderTarget,
+    shape: D2D1_ROUNDED_RECT,
+    color: D2D1_COLOR_F,
+) {
+    if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+        target.FillRoundedRectangle(&shape, &brush);
+    }
+}
+
+pub unsafe fn stroke_round(
+    target: &ID2D1HwndRenderTarget,
+    shape: D2D1_ROUNDED_RECT,
+    color: D2D1_COLOR_F,
+    width: f32,
+) {
+    if let Ok(brush) = target.CreateSolidColorBrush(&color, None) {
+        target.DrawRoundedRectangle(&shape, &brush, width, None);
+    }
+}
+
+pub unsafe fn specular_rim(
+    target: &ID2D1HwndRenderTarget,
+    shape: D2D1_ROUNDED_RECT,
+    theme: &Theme,
+) {
+    let top = if theme.dark { 0.42 } else { 0.70 };
+    let bottom = if theme.dark { 0.14 } else { 0.28 };
+    stroke_round(target, shape, colorref(theme.specular, top), 1.0);
+    let inner = rounded(
+        shape.rect.left + 0.6,
+        shape.rect.top + 0.6,
+        shape.rect.right - 0.6,
+        shape.rect.bottom - 0.6,
+        (shape.radiusX - 0.6).max(1.0),
+    );
+    stroke_round(target, inner, colorref(theme.specular, bottom), 1.0);
+}
+
+#[derive(Clone, Copy)]
+pub enum TypeWeight {
+    Regular,
+    Medium,
+    Semibold,
+}
+
+impl TypeWeight {
+    fn dwrite(self) -> DWRITE_FONT_WEIGHT {
+        match self {
+            Self::Regular => DWRITE_FONT_WEIGHT_REGULAR,
+            Self::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
+            Self::Semibold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn draw_text(
+    dwrite: &IDWriteFactory,
+    target: &ID2D1HwndRenderTarget,
+    text: &str,
+    layout: D2D_RECT_F,
+    color: D2D1_COLOR_F,
+    size: f32,
+    weight: TypeWeight,
+    center: bool,
+) -> windows::core::Result<()> {
+    let format = create_format(dwrite, size, weight)?;
+    if center {
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+    } else {
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    }
+    format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    let brush = target.CreateSolidColorBrush(&color, None)?;
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    target.DrawText(
+        &wide,
+        &format,
+        &layout,
+        &brush,
+        D2D1_DRAW_TEXT_OPTIONS_NONE,
+        DWRITE_MEASURING_MODE_NATURAL,
+    );
+    Ok(())
+}
+
+unsafe fn create_format(
+    dwrite: &IDWriteFactory,
+    size: f32,
+    weight: TypeWeight,
+) -> windows::core::Result<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+    let families = [
+        w!("Segoe UI Variable Text"),
+        w!("Segoe UI Variable Display"),
+        w!("Segoe UI Variable"),
+        w!("Segoe UI"),
+    ];
+    let mut last = None;
+    for family in families {
+        match dwrite.CreateTextFormat(
+            family,
+            None,
+            weight.dwrite(),
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            w!("en-us"),
+        ) {
+            Ok(format) => return Ok(format),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(windows::core::Error::empty))
+}

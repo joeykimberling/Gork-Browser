@@ -1,5 +1,5 @@
 use gork_core_types::layout::{
-    ContentRect, SidebarMode, TabLayout, WindowMetrics, GLASS_RIM_DIP, SIDEBAR_EXPANDED_DIP,
+    SidebarMode, TabLayout, WindowMetrics, GLASS_RIM_DIP, SIDEBAR_EXPANDED_DIP,
 };
 use gork_core_types::{should_sync_omnibar, BrowserSession, TabId};
 
@@ -74,15 +74,20 @@ fn vertical_layout_places_webkit_view_beside_sidebar() {
         width_dip: 1120,
         height_dip: 720,
     });
+    let card = session.chrome.viewport_card_rect(WindowMetrics {
+        width_dip: 1120,
+        height_dip: 720,
+    });
     assert_eq!(
-        rect,
-        ContentRect {
-            x: SIDEBAR_EXPANDED_DIP,
-            y: GLASS_RIM_DIP,
-            width: 1120 - SIDEBAR_EXPANDED_DIP - GLASS_RIM_DIP,
-            height: 720 - GLASS_RIM_DIP - GLASS_RIM_DIP,
-        }
+        card.x,
+        GLASS_RIM_DIP + SIDEBAR_EXPANDED_DIP + gork_core_types::layout::GLASS_GUTTER_DIP
     );
+    assert_eq!(rect.x, card.x + 1);
+    assert_eq!(
+        rect.y,
+        card.y + gork_core_types::layout::VIEWPORT_HEADER_DIP
+    );
+    assert_eq!(rect.width, card.width - 2);
 }
 
 #[test]
@@ -94,8 +99,8 @@ fn compact_hidden_sidebar_does_not_keep_sidebar_inset() {
         width_dip: 1120,
         height_dip: 720,
     });
-    assert_eq!(rect.x, GLASS_RIM_DIP);
-    assert_eq!(rect.width, 1120 - GLASS_RIM_DIP - GLASS_RIM_DIP);
+    assert_eq!(rect.x, GLASS_RIM_DIP + 1);
+    assert_eq!(rect.width, 1120 - GLASS_RIM_DIP - GLASS_RIM_DIP - 2);
 }
 
 #[test]
@@ -106,8 +111,11 @@ fn horizontal_layout_uses_slim_header_and_no_sidebar() {
         width_dip: 1120,
         height_dip: 720,
     });
-    assert_eq!(rect.x, GLASS_RIM_DIP);
-    assert_eq!(rect.y, 38 + GLASS_RIM_DIP);
+    assert_eq!(rect.x, GLASS_RIM_DIP + 1);
+    assert_eq!(
+        rect.y,
+        38 + GLASS_RIM_DIP + gork_core_types::layout::VIEWPORT_HEADER_DIP
+    );
 }
 
 #[test]

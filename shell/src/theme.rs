@@ -31,7 +31,7 @@ impl Theme {
                 omnibar: rgb(0x2A, 0x2C, 0x34),
                 active_tab: rgb(0x2E, 0x32, 0x3C),
                 text: rgb(0xF8, 0xFA, 0xFC),
-                secondary: rgb(0xAD, 0xAD, 0xAD),
+                secondary: rgb(0x94, 0xA3, 0xB8),
                 hairline: rgb(0xFF, 0xFF, 0xFF),
                 accent: rgb(0x10, 0xCE, 0x6A),
                 accent_bright: rgb(0x2E, 0xE8, 0x85),
@@ -46,8 +46,8 @@ impl Theme {
                 window: rgb(0xF8, 0xFA, 0xFD),
                 omnibar: rgb(0xFF, 0xFF, 0xFF),
                 active_tab: rgb(0xFF, 0xFF, 0xFF),
-                text: rgb(0x1A, 0x1D, 0x24),
-                secondary: rgb(0x5F, 0x5F, 0x5F),
+                text: rgb(0x18, 0x1C, 0x24),
+                secondary: rgb(0x4B, 0x55, 0x63),
                 hairline: rgb(0x1A, 0x1A, 0x1A),
                 accent: rgb(0x10, 0xCE, 0x6A),
                 accent_bright: rgb(0x2E, 0xE8, 0x85),
@@ -60,6 +60,7 @@ impl Theme {
     }
 
     /// Card surface alpha. Light glass stays in the airy 22–32% band.
+    #[allow(dead_code)]
     pub fn frost_alpha(self) -> f32 {
         let t = (self.glass_clarity as f32 / 100.0).clamp(0.0, 1.0);
         if self.dark {
@@ -71,7 +72,7 @@ impl Theme {
 
     pub fn card_fill_alpha(self) -> f32 {
         if self.dark {
-            0.46 * (self.frost_alpha() / 0.59).clamp(0.55, 1.35)
+            gork_core_types::DARK_GLASS_CARD_ALPHA
         } else {
             gork_core_types::LIGHT_GLASS_CARD_ALPHA
         }
@@ -81,7 +82,7 @@ impl Theme {
         if self.dark {
             0.11
         } else {
-            gork_core_types::LIGHT_GLASS_PILL_ALPHA
+            gork_core_types::LIGHT_GLASS_PILL_WALLPAPER_ALPHA
         }
     }
 
@@ -97,7 +98,7 @@ impl Theme {
         if self.dark {
             0.20
         } else {
-            0.42
+            gork_core_types::LIGHT_GLASS_PILL_WALLPAPER_ALPHA
         }
     }
 
@@ -115,11 +116,18 @@ impl Theme {
     }
 
     pub fn omnibar_fill(self) -> COLORREF {
-        if self.dark {
-            rgb(0x2A, 0x2C, 0x34)
-        } else {
-            rgb(0xF4, 0xF7, 0xFB)
-        }
+        let (r, g, b) = gork_core_types::omnibar_fill_rgb(self.dark);
+        rgb(r, g, b)
+    }
+
+    pub fn primary_ink(self) -> COLORREF {
+        let (r, g, b) = gork_core_types::primary_ink_rgb(self.dark);
+        rgb(r, g, b)
+    }
+
+    pub fn secondary_ink(self) -> COLORREF {
+        let (r, g, b) = gork_core_types::secondary_ink_rgb(self.dark);
+        rgb(r, g, b)
     }
 
     pub fn text_alpha(self) -> f32 {

@@ -6,14 +6,16 @@ use gork_core_types::layout::{
 };
 use gork_core_types::sidebar::{sidebar_rows, SidebarRow};
 use gork_core_types::{BrowserSession, SplitPane};
+use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
@@ -22,6 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsZoomed};
 
+use crate::compositor::Compositor;
 use crate::glass::{
     colorref, draw_text, fill_round, floating_shadow, luminous_rim, rect, rgb_u8, rounded,
     specular_rim, stroke_round, TypeWeight,
@@ -30,7 +33,7 @@ use crate::theme::{
     Theme, FALLBACK_BOTTOM, FALLBACK_MID, FALLBACK_TOP, LIGHT_FALLBACK_BOTTOM, LIGHT_FALLBACK_MID,
     LIGHT_FALLBACK_TOP,
 };
-use crate::titlebar::scale;
+use crate::titlebar::{dwm_composition_enabled, scale};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HoverTarget {
@@ -60,7 +63,9 @@ pub enum HoverTarget {
 pub struct ChromePainter {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
-    target: Option<ID2D1HwndRenderTarget>,
+    target: Option<ID2D1RenderTarget>,
+    hwnd_target: Option<ID2D1HwndRenderTarget>,
+    compositor: Option<Compositor>,
     shutdown: bool,
 }
 
@@ -73,6 +78,8 @@ impl ChromePainter {
                 d2d,
                 dwrite,
                 target: None,
+                hwnd_target: None,
+                compositor: None,
                 shutdown: false,
             })
         }
@@ -80,13 +87,18 @@ impl ChromePainter {
 
     pub fn discard(&mut self) {
         self.target = None;
+        self.hwnd_target = None;
+        if let Some(compositor) = self.compositor.as_mut() {
+            compositor.begin_shutdown();
+        }
+        self.compositor = None;
     }
 
     /// Drop the HWND render target and refuse to recreate it. Call while the
     /// HWND is still valid (`WM_CLOSE` / `WM_DESTROY` / `WM_NCDESTROY`).
     pub fn begin_shutdown(&mut self) {
         self.shutdown = true;
-        self.target = None;
+        self.discard();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -140,13 +152,16 @@ impl ChromePainter {
             self.paint_viewport_card(&target, session, chrome, theme, metrics, dpi, hover)?;
             self.paint_caption(&target, chrome, theme, metrics, dpi, hover)?;
             target.EndDraw(None, None)?;
+            if let Some(compositor) = &self.compositor {
+                compositor.present()?;
+            }
             Ok(())
         }
     }
 
     unsafe fn paint_atmosphere(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         client: RECT,
         theme: &Theme,
     ) -> windows::core::Result<()> {
@@ -159,40 +174,46 @@ impl ChromePainter {
                 LIGHT_FALLBACK_BOTTOM,
             )
         };
-        // Transparent clear lets DWM Acrylic/MicaAlt show through the gutter.
-        // A light atmospheric wash keeps cards readable on headless CI runners.
+        // True alpha 0 lets DWM Acrylic and the desktop wallpaper show through.
         target.Clear(Some(&rgb_u8(0, 0, 0, 0.0)));
-        let wash = if theme.dark { 0.28 } else { 0.18 };
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, wash), None) {
-            target.FillRectangle(
-                &rect(0.0, 0.0, client.right as f32, client.bottom as f32 * 0.42),
-                &brush,
-            );
-        }
-        if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 0.16), None) {
-            target.FillRectangle(
-                &rect(
-                    0.0,
-                    client.bottom as f32 * 0.58,
-                    client.right as f32,
-                    client.bottom as f32,
-                ),
-                &brush,
-            );
-        }
-        if theme.dark {
-            if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0x10, 0xCE, 0x6A, 0.07), None) {
-                target.FillEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: client.right as f32 * 0.78,
-                            y: client.bottom as f32 * 0.18,
-                        },
-                        radiusX: client.right as f32 * 0.28,
-                        radiusY: client.bottom as f32 * 0.22,
-                    },
+        if gork_core_types::opaque_fallback_allowed(dwm_composition_enabled()) {
+            // Headless / composition-off fallback only. Never paint this wash
+            // over an active DWM backdrop — it would block wallpaper bleed.
+            if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(top.0, top.1, top.2, 1.0), None)
+            {
+                target.FillRectangle(
+                    &rect(0.0, 0.0, client.right as f32, client.bottom as f32 * 0.42),
                     &brush,
                 );
+            }
+            if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(bot.0, bot.1, bot.2, 1.0), None)
+            {
+                target.FillRectangle(
+                    &rect(
+                        0.0,
+                        client.bottom as f32 * 0.42,
+                        client.right as f32,
+                        client.bottom as f32,
+                    ),
+                    &brush,
+                );
+            }
+            if theme.dark {
+                if let Ok(brush) =
+                    target.CreateSolidColorBrush(&rgb_u8(0x10, 0xCE, 0x6A, 0.07), None)
+                {
+                    target.FillEllipse(
+                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                            point: D2D_POINT_2F {
+                                x: client.right as f32 * 0.78,
+                                y: client.bottom as f32 * 0.18,
+                            },
+                            radiusX: client.right as f32 * 0.28,
+                            radiusY: client.bottom as f32 * 0.22,
+                        },
+                        &brush,
+                    );
+                }
             }
         }
         let _ = mid;
@@ -202,7 +223,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_sidebar(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -254,7 +275,7 @@ impl ChromePainter {
 
     unsafe fn paint_rail(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -312,7 +333,7 @@ impl ChromePainter {
 
     unsafe fn paint_brand(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -348,7 +369,7 @@ impl ChromePainter {
 
     unsafe fn paint_action_pill(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -425,7 +446,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_omnibar(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -460,8 +481,12 @@ impl ChromePainter {
             scale(omni.y + omni.height / 2, dpi) as f32,
             theme,
         );
-        if !omnibar_focused && omnibar_text.is_empty() {
-            let label = "Search with Kagi or enter address";
+        if !omnibar_focused {
+            let label = if omnibar_text.is_empty() {
+                "Search with Kagi or enter address"
+            } else {
+                omnibar_text
+            };
             draw_text(
                 &self.dwrite,
                 target,
@@ -483,7 +508,7 @@ impl ChromePainter {
 
     unsafe fn paint_essentials(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -520,7 +545,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_tabs(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -698,7 +723,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_footer(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -804,7 +829,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_horizontal(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -854,7 +879,7 @@ impl ChromePainter {
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_viewport_card(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
@@ -877,13 +902,25 @@ impl ChromePainter {
         luminous_rim(target, shape, theme);
 
         let content = chrome.web_content_rect(metrics);
+        // Opaque viewport backdrop only behind WebKit so pages stay crisp
+        // while the sidebar and outer frame remain translucent glass.
         fill_round(
             target,
             dip_rounded(content, dpi, 12),
             if theme.dark {
-                rgb_u8(0x16, 0x18, 0x1E, 0.28)
+                rgb_u8(
+                    gork_core_types::VIEWPORT_BACKDROP_DARK_RGB.0,
+                    gork_core_types::VIEWPORT_BACKDROP_DARK_RGB.1,
+                    gork_core_types::VIEWPORT_BACKDROP_DARK_RGB.2,
+                    1.0,
+                )
             } else {
-                rgb_u8(0xFF, 0xFF, 0xFF, 0.18)
+                rgb_u8(
+                    gork_core_types::VIEWPORT_BACKDROP_LIGHT_RGB.0,
+                    gork_core_types::VIEWPORT_BACKDROP_LIGHT_RGB.1,
+                    gork_core_types::VIEWPORT_BACKDROP_LIGHT_RGB.2,
+                    1.0,
+                )
             },
         );
         stroke_round(
@@ -979,7 +1016,7 @@ impl ChromePainter {
 
     unsafe fn paint_caption(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -1022,7 +1059,7 @@ impl ChromePainter {
         Ok(())
     }
 
-    unsafe fn draw_orbital_mark(&self, target: &ID2D1HwndRenderTarget, x: f32, y: f32, size: f32) {
+    unsafe fn draw_orbital_mark(&self, target: &ID2D1RenderTarget, x: f32, y: f32, size: f32) {
         let size = size.max(1.0);
         if let Ok(brush) = target.CreateSolidColorBrush(&rgb_u8(0x10, 0xCE, 0x6A, 0.96), None) {
             target.FillEllipse(
@@ -1069,7 +1106,7 @@ impl ChromePainter {
 
     unsafe fn stroke_chevron(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         cx: f32,
         cy: f32,
         left: bool,
@@ -1081,13 +1118,7 @@ impl ChromePainter {
         }
     }
 
-    unsafe fn stroke_reload(
-        &self,
-        target: &ID2D1HwndRenderTarget,
-        cx: f32,
-        cy: f32,
-        theme: &Theme,
-    ) {
+    unsafe fn stroke_reload(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         if let Ok(brush) =
             target.CreateSolidColorBrush(&colorref(theme.text, theme.text_alpha()), None)
         {
@@ -1112,13 +1143,7 @@ impl ChromePainter {
         );
     }
 
-    unsafe fn stroke_sidebar(
-        &self,
-        target: &ID2D1HwndRenderTarget,
-        cx: f32,
-        cy: f32,
-        theme: &Theme,
-    ) {
+    unsafe fn stroke_sidebar(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         self.stroke_rect(
             target,
             cx - 7.0,
@@ -1137,7 +1162,7 @@ impl ChromePainter {
         );
     }
 
-    unsafe fn stroke_split(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_split(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         self.stroke_rect(
             target,
             cx - 7.0,
@@ -1156,7 +1181,7 @@ impl ChromePainter {
         );
     }
 
-    unsafe fn stroke_menu(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_menu(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.text, theme.text_alpha());
         for dy in [-5.0, 0.0, 5.0] {
             if let Ok(brush) = target.CreateSolidColorBrush(&ink, None) {
@@ -1172,13 +1197,7 @@ impl ChromePainter {
         }
     }
 
-    unsafe fn stroke_search(
-        &self,
-        target: &ID2D1HwndRenderTarget,
-        cx: f32,
-        cy: f32,
-        theme: &Theme,
-    ) {
+    unsafe fn stroke_search(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.secondary, theme.secondary_alpha());
         if let Ok(brush) = target.CreateSolidColorBrush(&ink, None) {
             target.DrawEllipse(
@@ -1198,13 +1217,13 @@ impl ChromePainter {
         self.stroke_line(target, cx + 3.0, cy + 3.0, cx + 6.5, cy + 6.5, ink);
     }
 
-    unsafe fn stroke_plus(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_plus(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.text, theme.text_alpha());
         self.stroke_line(target, cx - 5.0, cy, cx + 5.0, cy, ink);
         self.stroke_line(target, cx, cy - 5.0, cx, cy + 5.0, ink);
     }
 
-    unsafe fn stroke_gear(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_gear(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.text, theme.text_alpha());
         if let Ok(brush) = target.CreateSolidColorBrush(&ink, None) {
             target.DrawEllipse(
@@ -1243,7 +1262,7 @@ impl ChromePainter {
         }
     }
 
-    unsafe fn stroke_spark(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_spark(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.accent_bright, 0.95);
         self.stroke_line(target, cx, cy - 7.0, cx, cy + 7.0, ink);
         self.stroke_line(target, cx - 7.0, cy, cx + 7.0, cy, ink);
@@ -1251,7 +1270,7 @@ impl ChromePainter {
         self.stroke_line(target, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, ink);
     }
 
-    unsafe fn stroke_tray(&self, target: &ID2D1HwndRenderTarget, cx: f32, cy: f32, theme: &Theme) {
+    unsafe fn stroke_tray(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
         let ink = colorref(theme.text, theme.text_alpha());
         self.stroke_line(target, cx, cy - 6.0, cx, cy + 2.0, ink);
         self.stroke_line(target, cx - 4.0, cy - 1.0, cx, cy + 3.0, ink);
@@ -1261,7 +1280,7 @@ impl ChromePainter {
 
     unsafe fn draw_essential_icon(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         title: &str,
         cx: f32,
         cy: f32,
@@ -1442,7 +1461,7 @@ impl ChromePainter {
 
     unsafe fn fill_ellipse(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         cx: f32,
         cy: f32,
         radius: f32,
@@ -1462,7 +1481,7 @@ impl ChromePainter {
 
     unsafe fn stroke_line(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         x1: f32,
         y1: f32,
         x2: f32,
@@ -1482,7 +1501,7 @@ impl ChromePainter {
 
     unsafe fn stroke_rect(
         &self,
-        target: &ID2D1HwndRenderTarget,
+        target: &ID2D1RenderTarget,
         l: f32,
         t: f32,
         r: f32,
@@ -1498,21 +1517,36 @@ impl ChromePainter {
         &mut self,
         hwnd: HWND,
         client: RECT,
-    ) -> windows::core::Result<ID2D1HwndRenderTarget> {
+    ) -> windows::core::Result<ID2D1RenderTarget> {
         if self.shutdown {
             return Err(windows::core::Error::empty());
         }
-        if let Some(target) = &self.target {
-            let size = target.GetPixelSize();
+        if let Some(compositor) = self.compositor.as_mut() {
+            compositor.resize_if_needed()?;
+            let target = compositor.render_target();
+            self.target = Some(target.clone());
+            return Ok(target);
+        }
+        if let Some(hwnd_target) = &self.hwnd_target {
+            let size = hwnd_target.GetPixelSize();
             if size.width != client.right.max(1) as u32
                 || size.height != client.bottom.max(1) as u32
             {
-                let _ = target.Resize(&windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
-                    width: client.right.max(1) as u32,
-                    height: client.bottom.max(1) as u32,
-                });
+                let _ =
+                    hwnd_target.Resize(&windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                        width: client.right.max(1) as u32,
+                        height: client.bottom.max(1) as u32,
+                    });
             }
-            return Ok(target.clone());
+            let target: ID2D1RenderTarget = hwnd_target.cast()?;
+            self.target = Some(target.clone());
+            return Ok(target);
+        }
+        if let Ok(compositor) = Compositor::create(hwnd, &self.d2d) {
+            let target = compositor.render_target();
+            self.compositor = Some(compositor);
+            self.target = Some(target.clone());
+            return Ok(target);
         }
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -1533,7 +1567,9 @@ impl ChromePainter {
             },
             presentOptions: D2D1_PRESENT_OPTIONS_NONE,
         };
-        let target = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
+        let hwnd_target = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
+        let target: ID2D1RenderTarget = hwnd_target.cast()?;
+        self.hwnd_target = Some(hwnd_target);
         self.target = Some(target.clone());
         Ok(target)
     }

@@ -1,5 +1,10 @@
-//! Phase 5b Liquid Glass visual tokens. Platform-independent so Linux tests
-//! can lock the light, airy fallback look used on headless CI runners.
+//! Phase 5b/5c Liquid Glass visual tokens. Platform-independent so Linux tests
+//! can lock contrast, translucency, modal framing, and split-pane visibility.
+
+use crate::layout::{
+    split_layout, ChromeLayout, ContentRect, WindowMetrics, ASK_GORK_WIDTH_DIP,
+    PASSWORDS_WIDTH_DIP, SETTINGS_WIDTH_DIP,
+};
 
 /// Minimum luminous white tint for the headless / software-GPU glass fallback.
 pub const LIGHT_GLASS_TINT_MIN: f32 = 0.22;
@@ -9,13 +14,48 @@ pub const LIGHT_GLASS_TINT_MAX: f32 = 0.32;
 pub const LIGHT_GLASS_CARD_ALPHA: f32 = 0.28;
 /// Default pill / omnibar tint on light glass.
 pub const LIGHT_GLASS_PILL_ALPHA: f32 = 0.30;
+/// Airy pill / essentials / active-tab fill over wallpaper (`rgba(255,255,255,0.45)`).
+pub const LIGHT_GLASS_PILL_WALLPAPER_ALPHA: f32 = 0.45;
+/// Crisp specular rim on light glass (`rgba(255,255,255,0.75)`).
+pub const LIGHT_GLASS_SPECULAR_ALPHA: f32 = 0.75;
 /// Soft floating shadow alpha under glass cards.
 pub const LIGHT_GLASS_SHADOW_ALPHA: f32 = 0.10;
+/// Soft dark sidebar tint used in dark mode over wallpaper.
+pub const DARK_GLASS_CARD_ALPHA: f32 = 0.36;
 
-/// Light-mode omnibar / body text (`#1A1D24`).
-pub const OMNIBAR_TEXT_LIGHT_RGB: (u8, u8, u8) = (0x1A, 0x1D, 0x24);
+/// Light-mode primary ink (`#181C24`).
+pub const INK_PRIMARY_LIGHT_RGB: (u8, u8, u8) = (0x18, 0x1C, 0x24);
+/// Light-mode secondary ink (`#4B5563`).
+pub const INK_SECONDARY_LIGHT_RGB: (u8, u8, u8) = (0x4B, 0x55, 0x63);
+/// Dark-mode primary ink (`#F8FAFC`).
+pub const INK_PRIMARY_DARK_RGB: (u8, u8, u8) = (0xF8, 0xFA, 0xFC);
+/// Dark-mode secondary ink (`#94A3B8`).
+pub const INK_SECONDARY_DARK_RGB: (u8, u8, u8) = (0x94, 0xA3, 0xB8);
+
+/// Light-mode omnibar / body text. Phase 5c locks this to `#181C24`.
+pub const OMNIBAR_TEXT_LIGHT_RGB: (u8, u8, u8) = INK_PRIMARY_LIGHT_RGB;
 /// Dark-mode omnibar / body text (`#F8FAFC`).
-pub const OMNIBAR_TEXT_DARK_RGB: (u8, u8, u8) = (0xF8, 0xFA, 0xFC);
+pub const OMNIBAR_TEXT_DARK_RGB: (u8, u8, u8) = INK_PRIMARY_DARK_RGB;
+
+/// Light omnibar fill (`#F4F7FB`).
+pub const OMNIBAR_FILL_LIGHT_RGB: (u8, u8, u8) = (0xF4, 0xF7, 0xFB);
+/// Dark omnibar fill (`#2A2C34`).
+pub const OMNIBAR_FILL_DARK_RGB: (u8, u8, u8) = (0x2A, 0x2C, 0x34);
+
+/// Frosted light modal card (`rgba(248, 250, 255, 0.90)`).
+pub const MODAL_FILL_LIGHT_RGB: (u8, u8, u8) = (248, 250, 255);
+pub const MODAL_FILL_LIGHT_ALPHA: f32 = 0.90;
+/// Frosted dark modal card.
+pub const MODAL_FILL_DARK_RGB: (u8, u8, u8) = (0x1A, 0x1C, 0x22);
+pub const MODAL_FILL_DARK_ALPHA: f32 = 0.92;
+/// Light modal hairline (`#CBD5E1`).
+pub const MODAL_BORDER_LIGHT_RGB: (u8, u8, u8) = (0xCB, 0xD5, 0xE1);
+/// Dark modal hairline.
+pub const MODAL_BORDER_DARK_RGB: (u8, u8, u8) = (0x3F, 0x4A, 0x5A);
+
+/// Opaque viewport backdrop so WebKit pages stay crisp over glass chrome.
+pub const VIEWPORT_BACKDROP_LIGHT_RGB: (u8, u8, u8) = (0xFF, 0xFF, 0xFF);
+pub const VIEWPORT_BACKDROP_DARK_RGB: (u8, u8, u8) = (0x16, 0x18, 0x1E);
 
 /// Active-tab accent bar width in DIP.
 pub const ACTIVE_TAB_ACCENT_W_DIP: f32 = 2.5;
@@ -34,6 +74,17 @@ pub const SPLIT_DIVIDER_GLASS_DIP: i32 = 6;
 pub const SPLIT_ACTIVE_INDICATOR_DIP: i32 = 2;
 /// Modal corner radius.
 pub const MODAL_GLASS_RADIUS_DIP: i32 = 14;
+
+/// Settings card height before clamping to the parent window.
+pub const SETTINGS_HEIGHT_DIP: i32 = 640;
+/// Ask Gork popover height.
+pub const ASK_GORK_HEIGHT_DIP: i32 = 176;
+/// Passwords popover height when empty.
+pub const PASSWORDS_HEIGHT_DIP: i32 = 88;
+/// Gap between the omnibar and a popover card.
+pub const POPOVER_GAP_DIP: i32 = 8;
+/// Inset used when clamping a modal inside the parent window.
+pub const MODAL_WINDOW_INSET_DIP: i32 = 12;
 
 /// Back chevron points left (`<`); forward chevron points right (`>`).
 pub fn chevron_points_left(is_back: bool) -> bool {
@@ -57,6 +108,194 @@ pub fn omnibar_text_rgb(dark: bool) -> (u8, u8, u8) {
     }
 }
 
+pub fn primary_ink_rgb(dark: bool) -> (u8, u8, u8) {
+    if dark {
+        INK_PRIMARY_DARK_RGB
+    } else {
+        INK_PRIMARY_LIGHT_RGB
+    }
+}
+
+pub fn secondary_ink_rgb(dark: bool) -> (u8, u8, u8) {
+    if dark {
+        INK_SECONDARY_DARK_RGB
+    } else {
+        INK_SECONDARY_LIGHT_RGB
+    }
+}
+
+pub fn omnibar_fill_rgb(dark: bool) -> (u8, u8, u8) {
+    if dark {
+        OMNIBAR_FILL_DARK_RGB
+    } else {
+        OMNIBAR_FILL_LIGHT_RGB
+    }
+}
+
+pub fn modal_fill_rgb(dark: bool) -> (u8, u8, u8) {
+    if dark {
+        MODAL_FILL_DARK_RGB
+    } else {
+        MODAL_FILL_LIGHT_RGB
+    }
+}
+
 pub fn light_glass_tint_in_range(alpha: f32) -> bool {
     (LIGHT_GLASS_TINT_MIN..=LIGHT_GLASS_TINT_MAX).contains(&alpha)
+}
+
+/// Opaque atmospheric fallback is allowed only when DWM is not compositing.
+pub fn opaque_fallback_allowed(dwm_composition: bool) -> bool {
+    !dwm_composition
+}
+
+fn srgb_channel_to_linear(channel: u8) -> f32 {
+    let s = channel as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG relative luminance for an sRGB triple.
+pub fn relative_luminance(rgb: (u8, u8, u8)) -> f32 {
+    0.2126 * srgb_channel_to_linear(rgb.0)
+        + 0.7152 * srgb_channel_to_linear(rgb.1)
+        + 0.0722 * srgb_channel_to_linear(rgb.2)
+}
+
+/// WCAG contrast ratio between two sRGB colors.
+pub fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let l1 = relative_luminance(a);
+    let l2 = relative_luminance(b);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Clamp `inner` so it stays fully inside `outer`, shrinking if needed.
+pub fn clamp_rect_inside(inner: ContentRect, outer: ContentRect) -> ContentRect {
+    let max_w = outer.width.max(0);
+    let max_h = outer.height.max(0);
+    let width = inner.width.clamp(0, max_w);
+    let height = inner.height.clamp(0, max_h);
+    let max_x = outer.right() - width;
+    let max_y = outer.bottom() - height;
+    ContentRect {
+        x: inner.x.clamp(outer.x, max_x.max(outer.x)),
+        y: inner.y.clamp(outer.y, max_y.max(outer.y)),
+        width,
+        height,
+    }
+}
+
+fn inset_rect(rect: ContentRect, inset: i32) -> ContentRect {
+    ContentRect {
+        x: rect.x + inset,
+        y: rect.y + inset,
+        width: (rect.width - inset * 2).max(0),
+        height: (rect.height - inset * 2).max(0),
+    }
+}
+
+/// Center the Settings card inside the parent browser window.
+pub fn settings_modal_rect(parent: ContentRect) -> ContentRect {
+    let bounds = inset_rect(parent, MODAL_WINDOW_INSET_DIP);
+    let width = SETTINGS_WIDTH_DIP.min(bounds.width.max(0));
+    let height = SETTINGS_HEIGHT_DIP.min(bounds.height.max(0));
+    clamp_rect_inside(
+        ContentRect {
+            x: bounds.x + (bounds.width - width) / 2,
+            y: bounds.y + (bounds.height - height) / 2,
+            width,
+            height,
+        },
+        bounds,
+    )
+}
+
+/// Place a popover below the omnibar and keep it inside the parent window.
+pub fn popover_below_omnibar(
+    parent: ContentRect,
+    omnibar: ContentRect,
+    width: i32,
+    height: i32,
+) -> ContentRect {
+    let bounds = inset_rect(parent, MODAL_WINDOW_INSET_DIP);
+    let width = width.min(bounds.width.max(0)).max(0);
+    let height = height.min(bounds.height.max(0)).max(0);
+    clamp_rect_inside(
+        ContentRect {
+            x: omnibar.x,
+            y: omnibar.bottom() + POPOVER_GAP_DIP,
+            width,
+            height,
+        },
+        bounds,
+    )
+}
+
+pub fn ask_gork_popover_rect(parent: ContentRect, chrome: ChromeLayout) -> ContentRect {
+    let metrics = WindowMetrics {
+        width_dip: parent.width,
+        height_dip: parent.height,
+    };
+    let mut omnibar = chrome.omnibar_rect(metrics);
+    omnibar.x += parent.x;
+    omnibar.y += parent.y;
+    popover_below_omnibar(parent, omnibar, ASK_GORK_WIDTH_DIP, ASK_GORK_HEIGHT_DIP)
+}
+
+pub fn passwords_popover_rect(
+    parent: ContentRect,
+    chrome: ChromeLayout,
+    height: i32,
+) -> ContentRect {
+    let metrics = WindowMetrics {
+        width_dip: parent.width,
+        height_dip: parent.height,
+    };
+    let mut omnibar = chrome.omnibar_rect(metrics);
+    omnibar.x += parent.x;
+    omnibar.y += parent.y;
+    popover_below_omnibar(parent, omnibar, PASSWORDS_WIDTH_DIP, height)
+}
+
+/// Split view keeps both pane views on-screen and awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitPaneVisibility {
+    pub left_visible: bool,
+    pub right_visible: bool,
+    pub left_sleeping: bool,
+    pub right_sleeping: bool,
+}
+
+pub fn split_pane_visibility(split_active: bool) -> SplitPaneVisibility {
+    if split_active {
+        SplitPaneVisibility {
+            left_visible: true,
+            right_visible: true,
+            left_sleeping: false,
+            right_sleeping: false,
+        }
+    } else {
+        SplitPaneVisibility {
+            left_visible: true,
+            right_visible: false,
+            left_sleeping: false,
+            right_sleeping: true,
+        }
+    }
+}
+
+pub fn split_layout_is_usable(content: ContentRect, ratio: f32) -> bool {
+    let layout = split_layout(content, ratio);
+    layout.left.width > 0
+        && layout.left.height > 0
+        && layout.right.width > 0
+        && layout.right.height > 0
+        && layout.left.right() <= layout.divider.x
+        && layout.divider.right() <= layout.right.x
+        && layout.left.x >= content.x
+        && layout.right.right() <= content.right()
 }

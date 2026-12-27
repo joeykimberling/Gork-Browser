@@ -1,49 +1,141 @@
+use gork_core_types::layout::{ChromeLayout, ContentRect};
+use gork_core_types::{
+    ask_gork_popover_rect, clamp_rect_inside, passwords_popover_rect, settings_modal_rect,
+};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreatePen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, RoundRect,
     SelectObject, SetWindowRgn, HDC, PS_SOLID,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, SetWindowPos, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    GetClientRect, GetParent, SetWindowPos, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
 };
 
 use crate::theme::Theme;
-use crate::titlebar::{apply_backdrop, apply_round_corners};
+use crate::titlebar::{apply_backdrop, apply_round_corners, scale};
+use crate::winutil::{place_popup, untheme_tree, window_rect};
 
 pub fn apply_glass_window(hwnd: HWND, theme: &Theme) {
     apply_backdrop(hwnd, theme.dark, theme.backdrop);
     apply_round_corners(hwnd);
     unsafe {
+        untheme_tree(hwnd);
         clip_round(hwnd, 14);
     }
 }
 
-pub fn glass_fill(theme: &Theme) -> COLORREF {
-    if theme.dark {
-        COLORREF(0x00221C1A)
-    } else {
-        COLORREF(0x00FBF7F4)
+fn unscale(px: i32, dpi: u32) -> i32 {
+    ((px as i64 * 96) / dpi.max(1) as i64) as i32
+}
+
+unsafe fn parent_screen_and_dip(parent: HWND) -> (u32, ContentRect, ContentRect) {
+    let dpi = GetDpiForWindow(parent);
+    let screen = window_rect(parent);
+    let dip = ContentRect {
+        x: 0,
+        y: 0,
+        width: unscale(screen.width, dpi).max(1),
+        height: unscale(screen.height, dpi).max(1),
+    };
+    (dpi, screen, dip)
+}
+
+fn to_screen(screen_parent: ContentRect, local_dip: ContentRect, dpi: u32) -> ContentRect {
+    ContentRect {
+        x: screen_parent.x + scale(local_dip.x, dpi),
+        y: screen_parent.y + scale(local_dip.y, dpi),
+        width: scale(local_dip.width, dpi).max(1),
+        height: scale(local_dip.height, dpi).max(1),
     }
 }
 
+pub unsafe fn place_settings_modal(hwnd: HWND, parent: HWND) {
+    let (dpi, screen, dip) = parent_screen_and_dip(parent);
+    place_popup(hwnd, to_screen(screen, settings_modal_rect(dip), dpi));
+}
+
+pub unsafe fn place_ask_gork_popover(hwnd: HWND, parent: HWND, chrome: ChromeLayout) {
+    let (dpi, screen, dip) = parent_screen_and_dip(parent);
+    place_popup(
+        hwnd,
+        to_screen(screen, ask_gork_popover_rect(dip, chrome), dpi),
+    );
+}
+
+pub unsafe fn place_passwords_popover(
+    hwnd: HWND,
+    parent: HWND,
+    chrome: ChromeLayout,
+    height_dip: i32,
+) {
+    let (dpi, screen, dip) = parent_screen_and_dip(parent);
+    place_popup(
+        hwnd,
+        to_screen(screen, passwords_popover_rect(dip, chrome, height_dip), dpi),
+    );
+}
+
+pub unsafe fn clamp_popup_to_parent(hwnd: HWND, pos: *mut WINDOWPOS) {
+    if pos.is_null() {
+        return;
+    }
+    let parent = GetParent(hwnd).unwrap_or_default();
+    if parent.0.is_null() {
+        return;
+    }
+    let bounds = window_rect(parent);
+    let inset = scale(
+        gork_core_types::MODAL_WINDOW_INSET_DIP,
+        GetDpiForWindow(parent),
+    );
+    let outer = ContentRect {
+        x: bounds.x + inset,
+        y: bounds.y + inset,
+        width: (bounds.width - inset * 2).max(1),
+        height: (bounds.height - inset * 2).max(1),
+    };
+    let current = ContentRect {
+        x: (*pos).x,
+        y: (*pos).y,
+        width: (*pos).cx,
+        height: (*pos).cy,
+    };
+    let clamped = clamp_rect_inside(current, outer);
+    (*pos).x = clamped.x;
+    (*pos).y = clamped.y;
+    (*pos).cx = clamped.width.max(1);
+    (*pos).cy = clamped.height.max(1);
+}
+
+pub fn glass_fill(theme: &Theme) -> COLORREF {
+    let (r, g, b) = gork_core_types::modal_fill_rgb(theme.dark);
+    crate::theme::rgb(r, g, b)
+}
+
 pub fn glass_text(theme: &Theme) -> COLORREF {
-    theme.text
+    theme.primary_ink()
+}
+
+pub fn glass_secondary_text(theme: &Theme) -> COLORREF {
+    theme.secondary_ink()
 }
 
 pub fn glass_edit_fill(theme: &Theme) -> COLORREF {
     if theme.dark {
-        COLORREF(0x00342C2A)
+        crate::theme::rgb(0x2A, 0x2C, 0x34)
     } else {
-        COLORREF(0x00FFFFFF)
+        crate::theme::rgb(0xFF, 0xFF, 0xFF)
     }
 }
 
 pub fn glass_border(theme: &Theme) -> COLORREF {
-    if theme.dark {
-        COLORREF(0x004A433E)
+    let (r, g, b) = if theme.dark {
+        gork_core_types::MODAL_BORDER_DARK_RGB
     } else {
-        COLORREF(0x00D0C8C0)
-    }
+        gork_core_types::MODAL_BORDER_LIGHT_RGB
+    };
+    crate::theme::rgb(r, g, b)
 }
 
 pub unsafe fn paint_glass_card(hdc: HDC, hwnd: HWND, theme: &Theme) {

@@ -20,16 +20,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, HTCAPTION, HTCLIENT,
-    SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_LBUTTONDOWN, WM_NCDESTROY,
-    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    SW_SHOW, WINDOWPOS, WINDOW_EX_STYLE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_LBUTTONDOWN,
+    WM_NCDESTROY, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_BORDER,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
 use crate::http::get_text;
 use crate::icon::apply_window_icons;
-use crate::modal::{apply_glass_window, glass_edit_fill, glass_fill, glass_text, paint_glass_card};
+use crate::modal::{
+    apply_glass_window, clamp_popup_to_parent, glass_edit_fill, glass_fill, glass_text,
+    paint_glass_card, place_settings_modal,
+};
 use crate::theme::Theme;
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
@@ -120,6 +123,9 @@ impl SettingsWindow {
                 &adblock_url,
                 rule_count,
             );
+            crate::winutil::untheme_tree(hwnd);
+            place_settings_modal(hwnd, parent);
+            layout_for_client(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
             Some(Self { hwnd })
         }
@@ -473,10 +479,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             let _ = SetBkMode(hdc, TRANSPARENT);
             if ptr.is_null() {
-                let _ = SetTextColor(hdc, COLORREF(0x001A1D24));
+                let _ = SetTextColor(hdc, crate::theme::rgb(0x18, 0x1C, 0x24));
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             } else {
                 let _ = SetTextColor(hdc, glass_text(&(*ptr).theme));
+                let _ = windows::Win32::Graphics::Gdi::SetBkColor(hdc, glass_fill(&(*ptr).theme));
                 LRESULT((*ptr).bg_brush.0 as isize)
             }
         }
@@ -490,6 +497,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = SetTextColor(hdc, glass_text(&(*ptr).theme));
                 let _ =
                     windows::Win32::Graphics::Gdi::SetBkColor(hdc, glass_edit_fill(&(*ptr).theme));
+                let _ = SetBkMode(hdc, windows::Win32::Graphics::Gdi::OPAQUE);
                 LRESULT((*ptr).edit_brush.0 as isize)
             }
         }
@@ -548,6 +556,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_WINDOWPOSCHANGING => {
+            clamp_popup_to_parent(hwnd, lparam.0 as *mut WINDOWPOS);
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_SIZE => {
+            layout_for_client(hwnd);
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let hit = DefWindowProcW(hwnd, msg, wparam, lparam);
             if hit.0 == HTCLIENT as isize {
@@ -602,6 +618,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn layout_for_client(hwnd: HWND) {
+    let mut client = windows::Win32::Foundation::RECT::default();
+    let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
+    if let Ok(save) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_SAVE) {
+        let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+            save,
+            (client.right - 132).max(16),
+            (client.bottom - 48).max(16),
+            116,
+            32,
+            true,
+        );
     }
 }
 

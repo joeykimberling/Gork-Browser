@@ -828,8 +828,11 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         hwnd = it->second.hwnd;
     }
 #if defined(_WIN32)
-    if (hwnd)
+    if (hwnd) {
         MoveWindow(hwnd, rect.x, rect.y, rect.width, rect.height, TRUE);
+        ShowWindow(hwnd, SW_SHOW);
+        InvalidateRect(hwnd, nullptr, TRUE);
+    }
 #else
     (void)rect;
     (void)hwnd;

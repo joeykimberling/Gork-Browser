@@ -14,14 +14,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_RETURN
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetDlgItem, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_PAINT, WNDCLASSW,
-    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP,
-    WS_VISIBLE,
+    CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_HIDE, SW_SHOW, WINDOWPOS,
+    WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_PAINT,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
-use crate::modal::{apply_glass_window, glass_edit_fill, glass_fill, glass_text, paint_glass_card};
+use crate::modal::{
+    apply_glass_window, clamp_popup_to_parent, glass_edit_fill, glass_fill, glass_text,
+    paint_glass_card, place_ask_gork_popover,
+};
 use crate::theme::Theme;
 use crate::titlebar::scale;
 use crate::uia::handle_getobject;
@@ -54,7 +57,12 @@ struct DropdownState {
 }
 
 impl AskGorkDropdown {
-    pub fn open(parent: HWND, state: &AskGorkState, show_session: bool) -> Option<Self> {
+    pub fn open(
+        parent: HWND,
+        state: &AskGorkState,
+        show_session: bool,
+        chrome: gork_core_types::layout::ChromeLayout,
+    ) -> Option<Self> {
         unsafe {
             register();
             let dpi = GetDpiForWindow(parent);
@@ -103,6 +111,8 @@ impl AskGorkDropdown {
                 })) as isize,
             );
             create_children(hwnd, dpi, width, height, state, show_session);
+            crate::winutil::untheme_tree(hwnd);
+            place_ask_gork_popover(hwnd, parent, chrome);
             let _ = SetForegroundWindow(hwnd);
             if let Ok(input) = GetDlgItem(hwnd, control_id::ASK_GORK_INPUT) {
                 let _ = SetFocus(input);
@@ -500,14 +510,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 windows::Win32::Graphics::Gdi::TRANSPARENT,
             );
             let theme = Theme::system(70, gork_core_types::settings::GlassBackdrop::Acrylic);
-            let _ = windows::Win32::Graphics::Gdi::SetTextColor(hdc, glass_text(&theme));
-            let _ = glass_edit_fill(&theme);
+            let edit = msg == windows::Win32::UI::WindowsAndMessaging::WM_CTLCOLOREDIT;
+            crate::winutil::apply_ctlcolor(
+                hdc,
+                glass_text(&theme),
+                if edit {
+                    glass_edit_fill(&theme)
+                } else {
+                    glass_fill(&theme)
+                },
+                edit,
+            );
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut DropdownState;
             if ptr.is_null() || (*ptr).bg_brush.0.is_null() {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             } else {
                 LRESULT((*ptr).bg_brush.0 as isize)
             }
+        }
+        WM_WINDOWPOSCHANGING => {
+            clamp_popup_to_parent(hwnd, lparam.0 as *mut WINDOWPOS);
+            LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();

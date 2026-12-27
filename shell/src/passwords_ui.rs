@@ -12,12 +12,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DOWN, VK_ESCAPE, 
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HMENU, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT,
-    WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    GWLP_USERDATA, HMENU, WINDOWPOS, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_PAINT, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
-use crate::modal::{apply_glass_window, glass_fill, glass_text, paint_glass_card};
+use crate::modal::{
+    apply_glass_window, glass_fill, glass_secondary_text, glass_text, paint_glass_card,
+    place_passwords_popover,
+};
 use crate::theme::Theme;
 use crate::titlebar::scale;
 use crate::uia::handle_getobject;
@@ -42,7 +46,11 @@ struct DropdownState {
 }
 
 impl PasswordsDropdown {
-    pub fn open(parent: HWND, state: &PasswordDropdownState) -> Option<Self> {
+    pub fn open(
+        parent: HWND,
+        state: &PasswordDropdownState,
+        chrome: gork_core_types::layout::ChromeLayout,
+    ) -> Option<Self> {
         unsafe {
             register();
             let dpi = GetDpiForWindow(parent);
@@ -80,6 +88,8 @@ impl PasswordsDropdown {
                     snapshot: state.clone(),
                 })) as isize,
             );
+            crate::winutil::untheme_tree(hwnd);
+            place_passwords_popover(hwnd, parent, chrome, dropdown_height_dip(state));
             let _ = SetForegroundWindow(hwnd);
             let _ = SetFocus(hwnd);
             Some(Self { hwnd })
@@ -249,14 +259,7 @@ unsafe fn paint(hwnd: HWND) {
                     let _ = DeleteObject(sel);
                     let _ = SetTextColor(hdc, glass_text(&theme));
                 } else {
-                    let _ = SetTextColor(
-                        hdc,
-                        if theme.dark {
-                            COLORREF(0x00B0B0B0)
-                        } else {
-                            COLORREF(0x005F656D)
-                        },
-                    );
+                    let _ = SetTextColor(hdc, glass_secondary_text(&theme));
                 }
                 let label = format!("{}   {}   {}", row.username, row.site_label, row.source);
                 let mut wide = crate::winutil::wide(&label);
@@ -292,6 +295,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return result;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_WINDOWPOSCHANGING => {
+            crate::modal::clamp_popup_to_parent(hwnd, lparam.0 as *mut WINDOWPOS);
+            LRESULT(0)
         }
         WM_PAINT => {
             paint(hwnd);

@@ -41,8 +41,12 @@ if (-not (Test-Path $smokeHtml)) {
 <body>
 <h1>Gork Tier A smoke fixture</h1>
 <script>
-  const payload = { case: "smoke", status: document.readyState === "complete" || document.readyState === "interactive" ? "PASS" : "FAIL" };
-  fetch("/__result", { method: "POST", body: JSON.stringify(payload) }).catch(() => {});
+  function reportSmoke() {
+    const payload = { case: "smoke", status: "PASS" };
+    fetch("/__result", { method: "POST", body: JSON.stringify(payload) }).catch(() => {});
+  }
+  if (document.readyState === "complete") reportSmoke();
+  else window.addEventListener("load", reportSmoke);
 </script>
 </body></html>
 '@ | Set-Content -Path $smokeHtml -Encoding utf8

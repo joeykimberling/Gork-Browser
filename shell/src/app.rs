@@ -47,14 +47,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
     DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
-    KillTimer, LoadCursorW, MoveWindow, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
-    TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
-    MINMAXINFO, MSG, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+    ShowWindow, TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW,
+    CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU,
+    IDC_ARROW, MINMAXINFO, MSG, PM_REMOVE, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_GETOBJECT,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCCREATE,
+    WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -259,6 +259,16 @@ pub fn run() -> windows::core::Result<()> {
         drop(Box::from_raw(raw));
     }
     Ok(())
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.shutdown();
+        // Drop the backend before the library: App field order would otherwise
+        // unload gork_backend.dll while Backend::drop still needs its exports.
+        self.backend.take();
+        self.backend_lib.take();
+    }
 }
 
 impl App {
@@ -897,9 +907,35 @@ impl App {
             }
         }
         self.views.clear();
+        self.drain_nav_messages();
         let ids: Vec<TabId> = self.callback_ctxs.keys().copied().collect();
         for id in ids {
             self.drop_callback_ctx(id);
+        }
+    }
+
+    fn drain_nav_messages(&mut self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(
+                &mut msg,
+                self.hwnd,
+                WM_URL_CHANGED,
+                WM_TITLE_CHANGED,
+                PM_REMOVE,
+            )
+            .as_bool()
+            {
+                if msg.lParam.0 == 0 {
+                    continue;
+                }
+                let payload = Box::from_raw(msg.lParam.0 as *mut NavTextPayload);
+                if msg.message == WM_URL_CHANGED {
+                    self.apply_live_url(TabId(payload.tab_id), &payload.text);
+                } else if msg.message == WM_TITLE_CHANGED {
+                    self.apply_live_title(TabId(payload.tab_id), &payload.text);
+                }
+            }
         }
     }
 
@@ -1911,8 +1947,9 @@ impl App {
         self.dismiss_passwords();
         self.destroy_glance_view();
         self.destroy_all_views();
-        self.backend.take();
-        self.backend_lib.take();
+        self.drain_nav_messages();
+        // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
+        // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.discard();
         clear_crash_marker(&self.user_data_dir);
         self.persist_session();

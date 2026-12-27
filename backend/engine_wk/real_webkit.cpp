@@ -469,6 +469,18 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
     WKPageSetPageStateClient(page, &state.base);
 }
 
+void clear_page_clients(WKPageRef page)
+{
+    if (!page)
+        return;
+    // WKPageSetPageNavigationClient always constructs a client from the pointer,
+    // so pass an empty struct instead of nullptr.
+    WKPageNavigationClientV0 navigation {};
+    navigation.base.version = 0;
+    WKPageSetPageNavigationClient(page, &navigation.base);
+    WKPageSetPageStateClient(page, nullptr);
+}
+
 }  // namespace
 #endif
 
@@ -543,6 +555,7 @@ GorkHwnd engine_create_native_view(
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 {
     void* page = nullptr;
+    void* wk_view = nullptr;
     GorkHwnd hwnd = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
@@ -553,18 +566,28 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
         it->second.callbacks = {};
 #if defined(_WIN32)
         page = it->second.wk_page;
+        wk_view = it->second.wk_view;
         hwnd = it->second.hwnd;
         it->second.wk_page = nullptr;
+        it->second.wk_view = nullptr;
 #endif
         engine->views.erase(it);
     }
 #if defined(_WIN32)
-    if (page)
-        WKPageClose(static_cast<WKPageRef>(page));
-    if (hwnd)
+    if (page) {
+        auto* page_ref = static_cast<WKPageRef>(page);
+        clear_page_clients(page_ref);
+        WKPageClose(page_ref);
+    }
+    // WebView owns the child HWND. Destroy it only while it is still alive,
+    // then release the WKView so WebKit can finish teardown.
+    if (hwnd && IsWindow(hwnd))
         DestroyWindow(hwnd);
+    if (wk_view)
+        WKRelease(static_cast<WKViewRef>(wk_view));
 #else
     (void)page;
+    (void)wk_view;
     (void)hwnd;
 #endif
 }
@@ -803,8 +826,10 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
 #endif
     }
 #if defined(_WIN32)
-    if (page)
+    if (page) {
+        clear_page_clients(page);
         WKPageClose(page);
+    }
     if (hwnd)
         ShowWindow(hwnd, SW_HIDE);
 #endif

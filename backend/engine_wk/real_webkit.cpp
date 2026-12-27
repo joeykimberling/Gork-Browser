@@ -37,7 +37,7 @@
 #      include <WebKit/WKSerializedScriptValue.h>
 #      define GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE 1
 #    endif
-#    if __has_include(<JavaScriptCore/JavaScript.h>)
+#    if defined(GORK_HAS_JAVASCRIPTCORE_LIB) && __has_include(<JavaScriptCore/JavaScript.h>)
 #      include <JavaScriptCore/JavaScript.h>
 #      define GORK_HAS_JAVASCRIPTCORE 1
 #    endif

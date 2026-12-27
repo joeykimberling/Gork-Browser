@@ -54,6 +54,7 @@ endif()
 add_library(gork_engine_wk SHARED
     engine_wk/engine_plugin.cpp
     core/adblock.cpp
+    core/memory_config.cpp
 )
 target_include_directories(gork_engine_wk
     PRIVATE
@@ -72,6 +73,10 @@ else()
     if(WIN32)
         target_link_directories(gork_engine_wk PRIVATE ${GORK_WEBKIT_SDK_DIR}/lib)
         target_link_libraries(gork_engine_wk PRIVATE WebKit2)
+        if(EXISTS "${GORK_WEBKIT_SDK_DIR}/lib/JavaScriptCore.lib")
+            target_link_libraries(gork_engine_wk PRIVATE JavaScriptCore)
+            target_compile_definitions(gork_engine_wk PRIVATE GORK_HAS_JAVASCRIPTCORE_LIB=1)
+        endif()
     endif()
 endif()
 

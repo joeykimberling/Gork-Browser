@@ -290,6 +290,15 @@ GorkHwnd engine_create_native_view(
 #if defined(_WIN32)
     ensure_class();
     const DWORD style = parent ? (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) : WS_POPUP;
+    int width = 640;
+    int height = 480;
+    if (parent) {
+        RECT parent_client {};
+        if (GetClientRect(parent, &parent_client) && parent_client.right > 0 && parent_client.bottom > 0) {
+            width = parent_client.right;
+            height = parent_client.bottom;
+        }
+    }
     HWND hwnd = CreateWindowExW(
         0,
         kStubClass,
@@ -297,8 +306,8 @@ GorkHwnd engine_create_native_view(
         style,
         0,
         0,
-        100,
-        100,
+        width,
+        height,
         parent,
         nullptr,
         GetModuleHandleW(nullptr),

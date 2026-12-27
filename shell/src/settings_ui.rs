@@ -5,7 +5,7 @@ use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
 use gork_core_types::settings::{AppearanceMode, BrowserSettings};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWM_WINDOW_CORNER_PREFERENCE,
@@ -13,17 +13,20 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
-    RegisterClassW, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU,
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetClientRect, GetParent,
+    GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, MoveWindow, PostMessageW,
+    RegisterClassW, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GW_CHILD,
+    GW_HWNDNEXT, HMENU, SW_HIDE, SW_SHOW, WINDOWPOS, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+    WM_NCDESTROY, WM_SIZE, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
     WS_POPUP, WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
 use crate::http::get_text;
 use crate::icon::apply_window_icons;
-use crate::modal::place_settings_modal;
+use crate::modal::{clamp_popup_to_parent, place_settings_modal};
 use crate::ui_assets::{js_string, query_get};
 
 const CLASS: windows::core::PCWSTR = w!("GorkSettingsWindow");
@@ -45,6 +48,7 @@ impl SettingsWindow {
     pub fn open(parent: HWND, user_data_dir: PathBuf, settings: BrowserSettings) -> Option<Self> {
         unsafe {
             register();
+            hide_legacy_settings_windows(parent);
             let hwnd = CreateWindowExW(
                 Default::default(),
                 CLASS,
@@ -53,7 +57,7 @@ impl SettingsWindow {
                 220,
                 140,
                 460,
-                700,
+                640,
                 parent,
                 HMENU::default(),
                 None,
@@ -71,6 +75,8 @@ impl SettingsWindow {
                 })) as isize,
             );
             place_settings_modal(hwnd, parent);
+            crate::modal::clip_round(hwnd, 14);
+            fill_child_views(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
             Some(Self { hwnd })
         }
@@ -206,6 +212,36 @@ unsafe fn apply_round(hwnd: HWND) {
     );
 }
 
+unsafe fn fill_child_views(hwnd: HWND) {
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let width = client.right.max(1);
+    let height = client.bottom.max(1);
+    let mut child = GetWindow(hwnd, GW_CHILD).unwrap_or_default();
+    while !child.0.is_null() {
+        let _ = MoveWindow(child, 0, 0, width, height, true);
+        child = GetWindow(child, GW_HWNDNEXT).unwrap_or_default();
+    }
+}
+
+unsafe fn hide_legacy_settings_windows(parent: HWND) {
+    let mut pid = 0u32;
+    let _ = GetWindowThreadProcessId(parent, Some(&mut pid));
+    for _ in 0..8 {
+        let hwnd = FindWindowW(CLASS, None).unwrap_or_default();
+        if hwnd.0.is_null() {
+            break;
+        }
+        let mut other_pid = 0u32;
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut other_pid));
+        if other_pid != pid {
+            break;
+        }
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = DestroyWindow(hwnd);
+    }
+}
+
 unsafe fn notify_parent(hwnd: HWND, msg: u32) {
     if let Ok(parent) = GetParent(hwnd) {
         if !parent.0.is_null() {
@@ -242,6 +278,18 @@ unsafe fn pick_csv_file(hwnd: HWND) -> Option<PathBuf> {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_WINDOWPOSCHANGING => {
+            clamp_popup_to_parent(hwnd, lparam.0 as *mut WINDOWPOS);
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            fill_child_views(hwnd);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = DestroyWindow(hwnd);
             LRESULT(0)

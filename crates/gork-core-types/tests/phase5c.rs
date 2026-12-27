@@ -38,7 +38,7 @@ fn primary_ink_meets_wcag_aaa_on_omnibar_and_modal_fills() {
 
 #[test]
 fn settings_modal_stays_inside_compact_parent_windows() {
-    for (w, h) in [(1024, 768), (1044, 720), (960, 660)] {
+    for (w, h) in [(1024, 768), (1024, 720), (1044, 720), (960, 660)] {
         let window = parent(w, h);
         let rect = settings_modal_rect(window);
         assert!(rect.width > 0 && rect.height > 0);

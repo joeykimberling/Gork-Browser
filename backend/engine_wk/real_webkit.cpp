@@ -753,7 +753,12 @@ GorkHwnd engine_create_native_view(
     WKPageConfigurationSetWebsiteDataStore(page_conf, shared_store(engine));
     WKPageConfigurationSetPreferences(page_conf, shared_preferences(engine));
 
-    RECT rect { 0, 0, 100, 100 };
+    RECT rect { 0, 0, 640, 480 };
+    if (parent) {
+        RECT parent_client {};
+        if (GetClientRect(parent, &parent_client) && parent_client.right > 0 && parent_client.bottom > 0)
+            rect = parent_client;
+    }
     WKViewRef wk_view = WKViewCreate(rect, page_conf, parent);
     page = WKViewGetPage(wk_view);
     view.wk_view = const_cast<void*>(static_cast<const void*>(wk_view));
@@ -861,8 +866,13 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
             rect.height,
             SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         ShowWindow(hwnd, SW_SHOW);
-        if (wk_view)
+        if (wk_view) {
+            // Shrink from a full-width tab into the left Split View pane drops
+            // the Win32 backing store unless the view is marked out of window
+            // and then back in after the new rect is applied.
+            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), false);
             WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
+        }
         SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
         InvalidateRect(hwnd, nullptr, TRUE);
         UpdateWindow(hwnd);

@@ -44,6 +44,7 @@ const ID_URL: i32 = 1301;
 const ID_TOKEN: i32 = 1302;
 const ID_SAVE: i32 = 1303;
 const ID_ABOUT: i32 = 1304;
+const ID_APPEARANCE: i32 = 1305;
 const TBS_AUTOTICKS: u32 = 0x0001;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
@@ -92,7 +93,11 @@ impl SettingsWindow {
             )
             .ok()?;
             apply_window_icons(hwnd);
-            let theme = Theme::system(settings.glass_clarity, settings.glass_backdrop);
+            let theme = Theme::resolve(
+                settings.glass_clarity,
+                settings.glass_backdrop,
+                settings.appearance,
+            );
             apply_glass_window(hwnd, &theme);
             let token = settings.feedback_webhook_token.clone();
             let url = settings.feedback_webhook_url.clone();
@@ -263,6 +268,34 @@ unsafe fn create_children(
     .unwrap_or_default();
     let _ = SendMessageW(slider, 0x0406, WPARAM(1), LPARAM(100));
     let _ = SendMessageW(slider, 0x0405, WPARAM(1), LPARAM(clarity as isize));
+
+    let appearance = {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+        if ptr.is_null() {
+            gork_core_types::AppearanceMode::System
+        } else {
+            (*ptr).settings.appearance
+        }
+    };
+    let appearance_label = format!("Appearance  ·  {}", appearance.label());
+    let appearance_wide: Vec<u16> = appearance_label
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        windows::core::PCWSTR(appearance_wide.as_ptr()),
+        crate::winutil::child_style(crate::pill_button::ownerdraw_push_style()),
+        208,
+        256,
+        220,
+        28,
+        hwnd,
+        crate::winutil::ctrl_id(ID_APPEARANCE),
+        None,
+        None,
+    );
 
     let _ = CreateWindowExW(
         WINDOW_EX_STYLE::default(),
@@ -596,6 +629,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 save(hwnd);
                 notify_parent(hwnd, WM_SETTINGS_SAVED);
                 let _ = DestroyWindow(hwnd);
+            } else if id == ID_APPEARANCE {
+                cycle_appearance(hwnd);
             } else if id == ID_ABOUT {
                 let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     hwnd,
@@ -746,6 +781,24 @@ unsafe fn refresh_adblock(hwnd: HWND) {
             Err(err) => set_status(hwnd, &format!("Refresh failed: {err}")),
         },
         Err(err) => set_status(hwnd, &format!("Refresh failed: {err}")),
+    }
+}
+
+unsafe fn cycle_appearance(hwnd: HWND) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return;
+    }
+    let state = &mut *ptr;
+    state.settings.appearance = state.settings.appearance.cycle();
+    state.theme = Theme::resolve(
+        state.settings.glass_clarity,
+        state.settings.glass_backdrop,
+        state.settings.appearance,
+    );
+    if let Ok(button) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_APPEARANCE) {
+        let label = format!("Appearance  ·  {}", state.settings.appearance.label());
+        set_hwnd_text(button, &label);
     }
 }
 

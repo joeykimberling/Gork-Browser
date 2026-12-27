@@ -10,7 +10,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::MARGINS;
@@ -205,12 +207,14 @@ pub fn handle_nccalcsize(
             &mut *(lparam.0 as *mut windows::Win32::UI::WindowsAndMessaging::NCCALCSIZE_PARAMS)
         };
         if unsafe { IsZoomed(hwnd).as_bool() } {
-            let dpi = unsafe { GetDpiForWindow(hwnd) };
-            let frame = scale(8, dpi).max(1);
-            params.rgrc[0].left += frame;
-            params.rgrc[0].top += frame;
-            params.rgrc[0].right -= frame;
-            params.rgrc[0].bottom -= frame;
+            let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
+                params.rgrc[0] = info.rcWork;
+            }
         }
         return LRESULT(0);
     }
@@ -284,29 +288,21 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, chrome: ChromeLayout) -> LRESULT {
         return LRESULT(HTMINBUTTON as isize);
     }
 
-    let viewport = chrome.viewport_card_rect(metrics);
-    if y >= viewport.y
-        && y < viewport.y + VIEWPORT_HEADER_DIP
-        && x >= viewport.x
-        && x < viewport.right()
-    {
-        return LRESULT(HTCAPTION as isize);
-    }
-
     let sidebar = chrome.sidebar_card_rect(metrics);
     if sidebar.width > 0
         && x >= sidebar.x
         && x < sidebar.right()
         && y >= sidebar.y
-        && y < sidebar.y + SIDEBAR_BRAND_TOP_PAD_DIP + 8
+        && y < SIDEBAR_BRAND_TOP_PAD_DIP
     {
         return LRESULT(HTCAPTION as isize);
     }
 
     let rim = chrome.glass_rim_dip();
-    if y < rim + 2 || x < rim || x >= metrics.width_dip - rim {
+    if y < rim || x >= metrics.width_dip - rim || y >= metrics.height_dip - rim {
         return LRESULT(HTCAPTION as isize);
     }
+    let _ = VIEWPORT_HEADER_DIP;
 
     let _ = (CAPTION_BUTTON_HEIGHT_DIP, SIDEBAR_BRAND_HEIGHT_DIP);
     LRESULT(HTCLIENT as isize)

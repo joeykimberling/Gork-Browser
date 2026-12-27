@@ -80,14 +80,12 @@ fn vertical_layout_places_webkit_view_beside_sidebar() {
     });
     assert_eq!(
         card.x,
-        GLASS_RIM_DIP + SIDEBAR_EXPANDED_DIP + gork_core_types::layout::GLASS_GUTTER_DIP
+        SIDEBAR_EXPANDED_DIP + gork_core_types::layout::GLASS_GUTTER_DIP
     );
-    assert_eq!(rect.x, card.x + 1);
-    assert_eq!(
-        rect.y,
-        card.y + gork_core_types::layout::VIEWPORT_HEADER_DIP
-    );
-    assert_eq!(rect.width, card.width - 2);
+    assert_eq!(rect.x, card.x);
+    assert_eq!(rect.y, card.y);
+    assert_eq!(rect.y, GLASS_RIM_DIP);
+    assert_eq!(rect.width, card.width);
 }
 
 #[test]
@@ -99,8 +97,8 @@ fn compact_hidden_sidebar_does_not_keep_sidebar_inset() {
         width_dip: 1120,
         height_dip: 720,
     });
-    assert_eq!(rect.x, GLASS_RIM_DIP + 1);
-    assert_eq!(rect.width, 1120 - GLASS_RIM_DIP - GLASS_RIM_DIP - 2);
+    assert_eq!(rect.x, GLASS_RIM_DIP);
+    assert_eq!(rect.width, 1120 - GLASS_RIM_DIP - GLASS_RIM_DIP);
 }
 
 #[test]
@@ -111,11 +109,8 @@ fn horizontal_layout_uses_slim_header_and_no_sidebar() {
         width_dip: 1120,
         height_dip: 720,
     });
-    assert_eq!(rect.x, GLASS_RIM_DIP + 1);
-    assert_eq!(
-        rect.y,
-        38 + GLASS_RIM_DIP + gork_core_types::layout::VIEWPORT_HEADER_DIP
-    );
+    assert_eq!(rect.x, GLASS_RIM_DIP);
+    assert_eq!(rect.y, 38 + GLASS_RIM_DIP);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 Windows-only WebKit browser with a native Rust Win32 shell, a thin C ABI,
 and a C++20 WebKit2 backend.
 
-Phase 5e restores WebKit2/Split View, native DWM Acrylic glass, a single-line omnibar, and modern pill buttons. The shell is Windows-only.
+Phase 6 ships the Zen + Liquid Glass v4.0 chrome: an 8 DIP bezel, 214 DIP fused sidebar, floating caption capsule, and both Split View WebKit2 panes painting. The shell is Windows-only.
 Platform-independent crates and the C++ core tests also run on Linux. Headless CI
 falls back to airy 22–32% luminous glass when optical capture is unavailable.
 
@@ -21,7 +21,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 
 - Default search: Kagi (`https://kagi.com/search?q=%s`)
 - Zero telemetry; crash/feedback payloads send only after an explicit Send click
-- Default chrome: 236 DIP Liquid Glass sidebar card, 6 DIP gutter, 15 DIP card radius, no bulky top toolbar
+- Default chrome: 214 DIP fused Zen sidebar, 8 DIP glass bezel, floating 88×24 caption capsule, no grey header bar
 - `Ctrl+Shift+V` toggles horizontal top tabs; `Ctrl+B` / `Ctrl+Alt+C` hides the sidebar
 - `Ctrl+L` opens the floating Kagi omnibar; `Ctrl+Shift+F` opens Quick Feedback
 - `Ctrl+Alt+S` toggles split view; `Ctrl+Alt+Left` / `Ctrl+Alt+Right` focus a pane

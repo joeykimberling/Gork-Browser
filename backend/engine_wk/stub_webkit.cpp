@@ -376,6 +376,7 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
     if (it == engine->views.end() || it->second.sleeping)
         return;
 #if defined(_WIN32)
+    SetWindowRgn(it->second.hwnd, nullptr, TRUE);
     SetWindowPos(
         it->second.hwnd,
         nullptr,
@@ -383,10 +384,16 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         rect.y,
         rect.width,
         rect.height,
-        SWP_NOZORDER | SWP_SHOWWINDOW);
+        SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
     ShowWindow(it->second.hwnd, SW_SHOW);
+    SendMessageW(it->second.hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
     InvalidateRect(it->second.hwnd, nullptr, TRUE);
     UpdateWindow(it->second.hwnd);
+    RedrawWindow(
+        it->second.hwnd,
+        nullptr,
+        nullptr,
+        RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
 #else
     (void)rect;
 #endif

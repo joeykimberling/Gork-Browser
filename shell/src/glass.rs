@@ -69,13 +69,11 @@ pub unsafe fn stroke_round(
 }
 
 pub unsafe fn specular_rim(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT, theme: &Theme) {
-    let top = if theme.dark {
-        0.48
-    } else {
-        gork_core_types::SPECULAR_RIM_ALPHA
-    };
-    let bottom = if theme.dark { 0.16 } else { 0.34 };
-    stroke_round(target, shape, colorref(theme.specular, top), 1.0);
+    // Directional liquid-glass rim, lightAngle -120°.
+    let top = if theme.dark { 0.38 } else { 0.78 };
+    let bottom = 0.10;
+    stroke_round(target, shape, colorref(theme.specular, top), 1.5);
+    let _ = gork_core_types::SPECULAR_LIGHT_ANGLE_DEG;
     let inner = rounded(
         shape.rect.left + 0.8,
         shape.rect.top + 0.8,

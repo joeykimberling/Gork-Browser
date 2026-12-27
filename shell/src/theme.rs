@@ -1,5 +1,6 @@
-use gork_core_types::settings::GlassBackdrop;
+use gork_core_types::settings::{AppearanceMode, GlassBackdrop};
 use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 
 #[derive(Clone, Copy, Debug)]
@@ -23,15 +24,23 @@ pub struct Theme {
 
 impl Theme {
     pub fn system(glass_clarity: u8, backdrop: GlassBackdrop) -> Self {
-        let dark = !apps_use_light_theme();
+        Self::resolve(glass_clarity, backdrop, AppearanceMode::System)
+    }
+
+    pub fn resolve(glass_clarity: u8, backdrop: GlassBackdrop, appearance: AppearanceMode) -> Self {
+        let dark = match appearance {
+            AppearanceMode::Dark => true,
+            AppearanceMode::Light => false,
+            AppearanceMode::System => !apps_use_light_theme(),
+        };
         if dark {
             Self {
                 dark,
-                window: rgb(0x1A, 0x1C, 0x22),
-                omnibar: rgb(0x2A, 0x2C, 0x34),
-                active_tab: rgb(0x2E, 0x32, 0x3C),
-                text: rgb(0xF8, 0xFA, 0xFC),
-                secondary: rgb(0x94, 0xA3, 0xB8),
+                window: rgb(0x12, 0x16, 0x1C),
+                omnibar: rgb(0x12, 0x16, 0x1C),
+                active_tab: rgb(0xFF, 0xFF, 0xFF),
+                text: rgb(0xF7, 0xF6, 0xFB),
+                secondary: rgb(0xF7, 0xF6, 0xFB),
                 hairline: rgb(0xFF, 0xFF, 0xFF),
                 accent: rgb(0x10, 0xCE, 0x6A),
                 accent_bright: rgb(0x2E, 0xE8, 0x85),
@@ -43,14 +52,14 @@ impl Theme {
         } else {
             Self {
                 dark,
-                window: rgb(0xF8, 0xFA, 0xFD),
-                omnibar: rgb(0xFF, 0xFF, 0xFF),
+                window: rgb(0xF4, 0xF6, 0xFA),
+                omnibar: rgb(0xF4, 0xF6, 0xFA),
                 active_tab: rgb(0xFF, 0xFF, 0xFF),
-                text: rgb(0x18, 0x1C, 0x24),
-                secondary: rgb(0x4B, 0x55, 0x63),
-                hairline: rgb(0x1A, 0x1A, 0x1A),
-                accent: rgb(0x10, 0xCE, 0x6A),
-                accent_bright: rgb(0x2E, 0xE8, 0x85),
+                text: rgb(0x15, 0x14, 0x1A),
+                secondary: rgb(0x15, 0x14, 0x1A),
+                hairline: rgb(0x00, 0x00, 0x00),
+                accent: rgb(0x0E, 0xA8, 0x58),
+                accent_bright: rgb(0x10, 0xCE, 0x6A),
                 specular: rgb(0xFF, 0xFF, 0xFF),
                 close_hover: rgb(0xE8, 0x11, 0x23),
                 glass_clarity,
@@ -71,42 +80,84 @@ impl Theme {
     }
 
     pub fn card_fill_alpha(self) -> f32 {
+        let clarity = (self.glass_clarity as f32 / 100.0).clamp(0.0, 1.0);
         if self.dark {
-            gork_core_types::DARK_GLASS_CARD_ALPHA
+            (gork_core_types::DARK_GLASS_TINT_ALPHA + clarity * 0.12).min(0.72)
         } else {
-            gork_core_types::SIDEBAR_GLASS_ALPHA
+            (gork_core_types::SIDEBAR_GLASS_ALPHA - clarity * 0.08).max(0.28)
         }
     }
 
     pub fn pill_fill_alpha(self) -> f32 {
         if self.dark {
-            0.11
+            gork_core_types::DARK_TILE_FILL_ALPHA
         } else {
-            gork_core_types::PILL_GLASS_ALPHA
+            gork_core_types::LIGHT_TILE_FILL_ALPHA
         }
     }
 
     pub fn pill_hover_alpha(self) -> f32 {
         if self.dark {
-            0.17
+            gork_core_types::DARK_HOVER_PILL_ALPHA
         } else {
-            0.64
+            gork_core_types::LIGHT_HOVER_PILL_ALPHA
         }
     }
 
     pub fn pill_active_alpha(self) -> f32 {
         if self.dark {
-            0.20
+            gork_core_types::DARK_ACTIVE_TAB_ALPHA
         } else {
-            gork_core_types::PILL_GLASS_ALPHA
+            gork_core_types::LIGHT_ACTIVE_TAB_ALPHA
         }
     }
 
     pub fn hairline_alpha(self) -> f32 {
         if self.dark {
-            0.18
+            gork_core_types::DARK_HAIRLINE_ALPHA
         } else {
-            0.22
+            gork_core_types::LIGHT_HAIRLINE_ALPHA
+        }
+    }
+
+    pub fn glass_fill(self) -> D2D1_COLOR_F {
+        let (r, g, b) = if self.dark {
+            gork_core_types::DARK_GLASS_TINT_RGB
+        } else {
+            gork_core_types::LIGHT_GLASS_TINT_RGB
+        };
+        D2D1_COLOR_F {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: self.card_fill_alpha(),
+        }
+    }
+
+    pub fn tile_fill(self, hover: bool) -> D2D1_COLOR_F {
+        let alpha = if hover {
+            if self.dark {
+                gork_core_types::DARK_TILE_HOVER_ALPHA
+            } else {
+                gork_core_types::LIGHT_TILE_HOVER_ALPHA
+            }
+        } else {
+            self.pill_fill_alpha()
+        };
+        if self.dark {
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: alpha,
+            }
+        } else {
+            D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: alpha,
+            }
         }
     }
 
@@ -132,17 +183,17 @@ impl Theme {
 
     pub fn text_alpha(self) -> f32 {
         if self.dark {
-            0.96
+            gork_core_types::DARK_PRIMARY_TEXT_ALPHA
         } else {
-            1.0
+            gork_core_types::LIGHT_PRIMARY_TEXT_ALPHA
         }
     }
 
     pub fn secondary_alpha(self) -> f32 {
         if self.dark {
-            0.68
+            gork_core_types::DARK_SECONDARY_TEXT_ALPHA
         } else {
-            0.72
+            gork_core_types::LIGHT_SECONDARY_TEXT_ALPHA
         }
     }
 }

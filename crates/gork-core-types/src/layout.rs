@@ -1,52 +1,67 @@
-/// Locked DESIGN_SPEC v3.0 Liquid Glass geometry, in DIP.
+/// Locked DESIGN_SPEC v4.0 Zen + Liquid Glass geometry, in DIP.
 pub const TITLEBAR_HEIGHT_DIP: i32 = 0;
-pub const CAPTION_STRIP_HEIGHT_DIP: i32 = 36;
+pub const CAPTION_STRIP_HEIGHT_DIP: i32 = 24;
 pub const HORIZONTAL_HEADER_DIP: i32 = 38;
 pub const HORIZONTAL_TAB_ROW_DIP: i32 = 32;
 pub const HORIZONTAL_TOOLBAR_DIP: i32 = 36;
-pub const SIDEBAR_EXPANDED_DIP: i32 = 236;
+pub const SIDEBAR_EXPANDED_DIP: i32 = 214;
 pub const SIDEBAR_RAIL_DIP: i32 = 48;
 pub const SIDEBAR_HIDDEN_DIP: i32 = 0;
-pub const SIDEBAR_MIN_DIP: i32 = 180;
-pub const SIDEBAR_MAX_DIP: i32 = 280;
-pub const SIDEBAR_PAD_DIP: i32 = 14;
-pub const SIDEBAR_BRAND_HEIGHT_DIP: i32 = 36;
-pub const SIDEBAR_BRAND_TOP_PAD_DIP: i32 = 12;
-pub const SIDEBAR_NAV_ROW_DIP: i32 = 34;
-pub const SIDEBAR_NAV_TOP_GAP_DIP: i32 = 8;
-pub const SIDEBAR_OMNIBAR_HEIGHT_DIP: i32 = 34;
-pub const SIDEBAR_OMNIBAR_TOP_GAP_DIP: i32 = 10;
-pub const SIDEBAR_ESSENTIALS_TOP_GAP_DIP: i32 = 12;
-pub const SIDEBAR_WORKSPACE_TOP_GAP_DIP: i32 = 16;
-pub const SIDEBAR_WORKSPACE_LABEL_DIP: i32 = 12;
+pub const SIDEBAR_MIN_DIP: i32 = 184;
+pub const SIDEBAR_MAX_DIP: i32 = 260;
+pub const SIDEBAR_PAD_DIP: i32 = 10;
+pub const SIDEBAR_CONTENT_WIDTH_DIP: i32 = 194;
+pub const SIDEBAR_BRAND_HEIGHT_DIP: i32 = 32;
+pub const SIDEBAR_BRAND_TOP_PAD_DIP: i32 = 8;
+pub const SIDEBAR_NAV_ROW_DIP: i32 = 32;
+pub const SIDEBAR_NAV_TOP_GAP_DIP: i32 = 0;
+pub const SIDEBAR_NAV_HIT_DIP: i32 = 26;
+pub const SIDEBAR_NAV_HOVER_RADIUS_DIP: i32 = 6;
+pub const SIDEBAR_OMNIBAR_HEIGHT_DIP: i32 = 32;
+pub const SIDEBAR_OMNIBAR_TOP_GAP_DIP: i32 = 6;
+pub const SIDEBAR_OMNIBAR_PAD_DIP: i32 = 10;
+pub const SIDEBAR_ESSENTIALS_TOP_GAP_DIP: i32 = 8;
+pub const SIDEBAR_WORKSPACE_TOP_GAP_DIP: i32 = 14;
+pub const SIDEBAR_WORKSPACE_LABEL_DIP: i32 = 14;
 pub const SIDEBAR_WORKSPACE_BOTTOM_DIP: i32 = 8;
-pub const SIDEBAR_FOOTER_DIP: i32 = 44;
-pub const SIDEBAR_TAB_ROW_DIP: i32 = 32;
-pub const SIDEBAR_TAB_ACTIVE_DIP: i32 = 34;
+pub const SIDEBAR_FOOTER_DIP: i32 = 36;
+pub const SIDEBAR_TAB_ROW_DIP: i32 = 30;
+pub const SIDEBAR_TAB_ACTIVE_DIP: i32 = 32;
 pub const SIDEBAR_TAB_GAP_DIP: i32 = 4;
-pub const SIDEBAR_NEW_TAB_DIP: i32 = 32;
+pub const SIDEBAR_TAB_RADIUS_DIP: i32 = 6;
+pub const SIDEBAR_NEW_TAB_DIP: i32 = 30;
 pub const SIDEBAR_NEW_TAB_GAP_DIP: i32 = 6;
-pub const SIDEBAR_SPLITTER_DIP: i32 = 4;
-pub const ESSENTIAL_TILE_W_DIP: i32 = 64;
-pub const ESSENTIAL_TILE_H_DIP: i32 = 64;
-pub const ESSENTIAL_GAP_DIP: i32 = 8;
-pub const ESSENTIAL_RADIUS_DIP: i32 = 12;
+pub const SIDEBAR_SPLITTER_DIP: i32 = 8;
+pub const SIDEBAR_HAIRLINE_MARGIN_DIP: i32 = 8;
+pub const ESSENTIAL_TILE_W_DIP: i32 = 60;
+pub const ESSENTIAL_TILE_H_DIP: i32 = 40;
+pub const ESSENTIAL_GAP_DIP: i32 = 6;
+pub const ESSENTIAL_RADIUS_DIP: i32 = 8;
 pub const FLOATING_OMNIBAR_WIDTH_DIP: i32 = 540;
-pub const GLASS_RIM_DIP: i32 = 6;
-pub const GLASS_GUTTER_DIP: i32 = 6;
-pub const CARD_RADIUS_DIP: i32 = 15;
-pub const VIEWPORT_RADIUS_DIP: i32 = 15;
-pub const VIEWPORT_CLIP_RADIUS_DIP: i32 = 14;
-pub const VIEWPORT_HEADER_DIP: i32 = 36;
+/// `--zen-element-separation: 8px`
+pub const ZEN_ELEMENT_SEPARATION_DIP: i32 = 8;
+pub const GLASS_RIM_DIP: i32 = ZEN_ELEMENT_SEPARATION_DIP;
+pub const GLASS_GUTTER_DIP: i32 = ZEN_ELEMENT_SEPARATION_DIP;
+pub const CARD_RADIUS_DIP: i32 = 8;
+pub const VIEWPORT_RADIUS_DIP: i32 = 8;
+pub const VIEWPORT_CLIP_RADIUS_DIP: i32 = 8;
+/// Phase 6 kills the 36 DIP grey viewport header; WebKit starts at the 8 DIP bezel.
+pub const VIEWPORT_HEADER_DIP: i32 = 0;
+pub const CAPTION_CAPSULE_WIDTH_DIP: i32 = 88;
+pub const CAPTION_CAPSULE_HEIGHT_DIP: i32 = 24;
+pub const CAPTION_CAPSULE_RADIUS_DIP: i32 = 12;
+pub const CAPTION_CAPSULE_INSET_DIP: i32 = 12;
+pub const ASK_GORK_ANCHOR_X_DIP: i32 = 226;
+pub const ZEN_VIEWPORT_SHADOW_ALPHA: f32 = 0.24;
 pub const MIN_WINDOW_WIDTH_DIP: i32 = 800;
 pub const MIN_WINDOW_HEIGHT_DIP: i32 = 600;
 pub const DEFAULT_WINDOW_WIDTH_DIP: i32 = 1120;
 pub const DEFAULT_WINDOW_HEIGHT_DIP: i32 = 720;
-pub const OMNIBAR_HEIGHT_DIP: i32 = 34;
+pub const OMNIBAR_HEIGHT_DIP: i32 = 32;
 pub const OMNIBAR_MIN_WIDTH_DIP: i32 = 280;
 pub const OMNIBAR_MAX_WIDTH_DIP: i32 = 680;
-pub const CAPTION_BUTTON_WIDTH_DIP: i32 = 36;
-pub const CAPTION_BUTTON_HEIGHT_DIP: i32 = 32;
+pub const CAPTION_BUTTON_WIDTH_DIP: i32 = 29;
+pub const CAPTION_BUTTON_HEIGHT_DIP: i32 = 24;
 pub const CAPTION_RIGHT_INSET_DIP: i32 = 12;
 pub const HAIRLINE_DIP: i32 = 1;
 pub const COMPACT_HOVER_EDGE_DIP: i32 = 4;
@@ -59,7 +74,7 @@ pub const GLANCE_HEADER_DIP: i32 = 36;
 pub const GLANCE_CARD_RADIUS_DIP: i32 = 14;
 pub const SIDEBAR_FOLDER_INDENT_DIP: i32 = 14;
 pub const ACTION_PILL_RADIUS_DIP: i32 = 10;
-pub const OMNIBAR_PILL_RADIUS_DIP: i32 = 10;
+pub const OMNIBAR_PILL_RADIUS_DIP: i32 = 8;
 pub const SETTINGS_WIDTH_DIP: i32 = 460;
 pub const ASK_GORK_WIDTH_DIP: i32 = 380;
 pub const PASSWORDS_WIDTH_DIP: i32 = 360;
@@ -180,11 +195,7 @@ impl Default for ChromeLayout {
 
 impl ChromeLayout {
     pub fn glass_rim_dip(self) -> i32 {
-        if self.maximized {
-            0
-        } else {
-            GLASS_RIM_DIP
-        }
+        GLASS_RIM_DIP
     }
 
     pub fn header_height_dip(self) -> i32 {
@@ -202,21 +213,21 @@ impl ChromeLayout {
     }
 
     pub fn sidebar_card_rect(self, window: WindowMetrics) -> ContentRect {
-        let rim = self.glass_rim_dip();
         let width = self.sidebar_width();
         if width <= 0 {
             return ContentRect {
-                x: rim,
-                y: rim,
+                x: 0,
+                y: 0,
                 width: 0,
-                height: (window.height_dip - rim * 2).max(0),
+                height: window.height_dip.max(0),
             };
         }
+        // Fused into the single frosted window: no outer card inset or grey frame.
         ContentRect {
-            x: rim,
-            y: rim,
+            x: 0,
+            y: 0,
             width,
-            height: (window.height_dip - rim * 2).max(0),
+            height: window.height_dip.max(0),
         }
     }
 
@@ -226,7 +237,7 @@ impl ChromeLayout {
         let gutter = if sidebar.width > 0 {
             GLASS_GUTTER_DIP
         } else {
-            0
+            rim
         };
         let x = if sidebar.width > 0 {
             sidebar.right() + gutter
@@ -242,48 +253,47 @@ impl ChromeLayout {
         }
     }
 
-    /// WebKit2 child HWND rect, inset inside the right glass card below the caption strip.
+    /// WebKit2 child HWND fills the 8 DIP rounded viewport; no grey header inset.
     pub fn web_content_rect(self, window: WindowMetrics) -> ContentRect {
-        let card = self.viewport_card_rect(window);
-        let header = VIEWPORT_HEADER_DIP.min(card.height.max(0));
+        self.viewport_card_rect(window)
+    }
+
+    pub fn caption_capsule_rect(self, window: WindowMetrics) -> ContentRect {
         ContentRect {
-            x: card.x + 1,
-            y: card.y + header,
-            width: (card.width - 2).max(0),
-            height: (card.height - header - 1).max(0),
+            x: (window.width_dip - CAPTION_CAPSULE_INSET_DIP - CAPTION_CAPSULE_WIDTH_DIP).max(0),
+            y: CAPTION_CAPSULE_INSET_DIP,
+            width: CAPTION_CAPSULE_WIDTH_DIP,
+            height: CAPTION_CAPSULE_HEIGHT_DIP,
         }
     }
 
     pub fn caption_button_rects(self, window: WindowMetrics) -> [ContentRect; 3] {
-        let card = self.viewport_card_rect(window);
-        let top = card.y + ((VIEWPORT_HEADER_DIP - CAPTION_BUTTON_HEIGHT_DIP) / 2).max(0);
-        let close_x = card.right() - CAPTION_RIGHT_INSET_DIP - CAPTION_BUTTON_WIDTH_DIP;
-        let max_x = close_x - CAPTION_BUTTON_WIDTH_DIP;
-        let min_x = max_x - CAPTION_BUTTON_WIDTH_DIP;
+        let capsule = self.caption_capsule_rect(window);
+        let slot = (capsule.width / 3).max(1);
         [
             ContentRect {
-                x: min_x,
-                y: top,
-                width: CAPTION_BUTTON_WIDTH_DIP,
-                height: CAPTION_BUTTON_HEIGHT_DIP,
+                x: capsule.x,
+                y: capsule.y,
+                width: slot,
+                height: capsule.height,
             },
             ContentRect {
-                x: max_x,
-                y: top,
-                width: CAPTION_BUTTON_WIDTH_DIP,
-                height: CAPTION_BUTTON_HEIGHT_DIP,
+                x: capsule.x + slot,
+                y: capsule.y,
+                width: slot,
+                height: capsule.height,
             },
             ContentRect {
-                x: close_x,
-                y: top,
-                width: CAPTION_BUTTON_WIDTH_DIP,
-                height: CAPTION_BUTTON_HEIGHT_DIP,
+                x: capsule.x + slot * 2,
+                y: capsule.y,
+                width: capsule.width - slot * 2,
+                height: capsule.height,
             },
         ]
     }
 
     fn sidebar_inner_x(self) -> i32 {
-        self.glass_rim_dip() + SIDEBAR_PAD_DIP
+        SIDEBAR_PAD_DIP
     }
 
     fn sidebar_inner_width(self) -> i32 {
@@ -294,20 +304,14 @@ impl ChromeLayout {
         let card = self.sidebar_card_rect(window);
         ContentRect {
             x: card.x + SIDEBAR_PAD_DIP,
-            y: card.y + SIDEBAR_BRAND_TOP_PAD_DIP,
+            y: SIDEBAR_BRAND_TOP_PAD_DIP,
             width: (card.width - SIDEBAR_PAD_DIP * 2).max(0),
-            height: SIDEBAR_BRAND_HEIGHT_DIP,
+            height: SIDEBAR_NAV_ROW_DIP,
         }
     }
 
     pub fn action_pill_rect(self, window: WindowMetrics) -> ContentRect {
-        let brand = self.brand_header_rect(window);
-        ContentRect {
-            x: brand.x,
-            y: brand.bottom() + SIDEBAR_NAV_TOP_GAP_DIP,
-            width: brand.width,
-            height: SIDEBAR_NAV_ROW_DIP,
-        }
+        self.brand_header_rect(window)
     }
 
     pub fn omnibar_rect(self, window: WindowMetrics) -> ContentRect {
@@ -341,10 +345,7 @@ impl ChromeLayout {
     }
 
     pub fn essentials_origin_y(self) -> i32 {
-        let rim = self.glass_rim_dip();
-        rim + SIDEBAR_BRAND_TOP_PAD_DIP
-            + SIDEBAR_BRAND_HEIGHT_DIP
-            + SIDEBAR_NAV_TOP_GAP_DIP
+        SIDEBAR_BRAND_TOP_PAD_DIP
             + SIDEBAR_NAV_ROW_DIP
             + SIDEBAR_OMNIBAR_TOP_GAP_DIP
             + SIDEBAR_OMNIBAR_HEIGHT_DIP
@@ -425,7 +426,7 @@ impl ChromeLayout {
         let card = self.sidebar_card_rect(window);
         ContentRect {
             x: card.x,
-            y: card.bottom() - SIDEBAR_FOOTER_DIP,
+            y: (card.bottom() - SIDEBAR_FOOTER_DIP - self.glass_rim_dip()).max(0),
             width: card.width,
             height: SIDEBAR_FOOTER_DIP,
         }

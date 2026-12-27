@@ -16,6 +16,33 @@ pub enum ShareCrashReports {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
+pub enum AppearanceMode {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
+impl AppearanceMode {
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
 pub enum GlassBackdrop {
     /// Desktop Acrylic (`DWMSBT_TRANSIENTWINDOW`).
     #[default]
@@ -47,6 +74,9 @@ pub struct BrowserSettings {
     pub glass_clarity: u8,
     #[serde(default)]
     pub glass_backdrop: GlassBackdrop,
+    /// Light / Dark / System appearance override. System follows Windows.
+    #[serde(default)]
+    pub appearance: AppearanceMode,
     #[serde(default)]
     pub tab_layout: TabLayoutSerde,
     #[serde(default)]
@@ -142,6 +172,7 @@ impl Default for BrowserSettings {
             feedback_webhook_token: String::new(),
             glass_clarity: default_glass_clarity(),
             glass_backdrop: GlassBackdrop::Acrylic,
+            appearance: AppearanceMode::System,
             tab_layout: TabLayoutSerde::Vertical,
             sidebar_mode: SidebarModeSerde::Expanded,
             sidebar_width_dip: SIDEBAR_EXPANDED_DIP,

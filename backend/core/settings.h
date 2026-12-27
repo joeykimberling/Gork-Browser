@@ -12,6 +12,8 @@ struct BrowserSettings {
     ShareCrashReports share_crash_reports = ShareCrashReports::Never;
     bool kagi_suggestions_enabled = false;
     bool telemetry_enabled = false;
+    std::string feedback_webhook_url;
+    std::string feedback_webhook_token;
 
     bool privacy_defaults_hold() const;
 };

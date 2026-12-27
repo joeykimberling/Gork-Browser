@@ -1,4 +1,4 @@
-# Gork Browser CI contract (Phase 1)
+# Gork Browser CI contract (Phase 2)
 
 Browser Ops owns `.github/workflows/`. This file is the build/test contract
 those workflows should call. Do not assume extra flags.

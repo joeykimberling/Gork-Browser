@@ -20,7 +20,7 @@ pub use feedback::{
 };
 pub use layout::{ChromeLayout, ContentRect, SidebarMode, TabLayout, WindowMetrics};
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
-pub use settings::BrowserSettings;
+pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
-pub use tabs::{BrowserSession, Tab, TabId};
+pub use tabs::{BrowserSession, Essential, Tab, TabId, Workspace};
 pub use uia::{control_id, AutomationId};

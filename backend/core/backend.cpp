@@ -32,6 +32,7 @@ struct GorkBackend {
 namespace {
 
 const char kVersion[] = "0.1.0";
+std::string g_webkit_version = "WebKit PORT=Win";
 
 }  // namespace
 
@@ -49,7 +50,7 @@ const char* gork_backend_version(void)
 
 const char* gork_backend_webkit_version(void)
 {
-    return "PORT=Win";
+    return g_webkit_version.c_str();
 }
 
 GorkBackend* gork_backend_create(const GorkBackendConfig* config)
@@ -69,6 +70,10 @@ GorkBackend* gork_backend_create(const GorkBackendConfig* config)
     backend->engine = backend->loader.vtable()->create(data_dir.c_str());
     if (!backend->engine)
         return nullptr;
+    if (backend->loader.vtable()->webkit_version) {
+        if (const char* version = backend->loader.vtable()->webkit_version())
+            g_webkit_version = version;
+    }
     return backend.release();
 }
 

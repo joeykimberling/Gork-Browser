@@ -56,6 +56,8 @@ GorkHwnd engine_create_native_view(
     view.parent = parent;
     view.url = url ? url : "about:blank";
     view.title = view.url;
+    view.history.push_back(view.url);
+    view.history_index = 0;
     if (callbacks)
         view.callbacks = *callbacks;
 
@@ -147,6 +149,54 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     if (it->second.callbacks.on_url_changed)
         it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
     return 1;
+}
+
+void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageGoBack(static_cast<WKPageRef>(it->second.wk_page));
+#else
+    if (it->second.history_index == 0)
+        return;
+    it->second.history_index -= 1;
+    it->second.url = it->second.history[it->second.history_index];
+    it->second.title = it->second.url;
+#endif
+}
+
+void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageGoForward(static_cast<WKPageRef>(it->second.wk_page));
+#else
+    if (it->second.history.empty() || it->second.history_index + 1 >= it->second.history.size())
+        return;
+    it->second.history_index += 1;
+    it->second.url = it->second.history[it->second.history_index];
+    it->second.title = it->second.url;
+#endif
+}
+
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+    it->second.loading = false;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        WKPageStopLoading(static_cast<WKPageRef>(it->second.wk_page));
+#endif
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
 }
 
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)

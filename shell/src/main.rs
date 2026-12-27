@@ -22,11 +22,21 @@ mod app;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod crash_handler;
+#[cfg(windows)]
 mod crash_ui;
+#[cfg(windows)]
+mod credentials;
 #[cfg(windows)]
 mod feedback_ui;
 #[cfg(windows)]
 mod http;
+#[cfg(windows)]
+mod icon;
+#[cfg(windows)]
+mod omnibar_modal;
+#[cfg(windows)]
+mod settings_ui;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]

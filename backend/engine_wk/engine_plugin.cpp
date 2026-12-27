@@ -23,15 +23,27 @@ void destroy_engine(GorkEngine* engine)
     delete engine;
 }
 
-void go_back(GorkEngine*, GorkHwnd) {}
-void go_forward(GorkEngine*, GorkHwnd) {}
+void go_back(GorkEngine* engine, GorkHwnd view)
+{
+    engine_go_back_native_view(engine, view);
+}
+
+void go_forward(GorkEngine* engine, GorkHwnd view)
+{
+    engine_go_forward_native_view(engine, view);
+}
+
 void reload(GorkEngine* engine, GorkHwnd view, int)
 {
     auto it = engine->views.find(view);
     if (it != engine->views.end())
         engine_load_native_url(engine, view, it->second.url.c_str());
 }
-void stop(GorkEngine*, GorkHwnd) {}
+
+void stop(GorkEngine* engine, GorkHwnd view)
+{
+    engine_stop_native_view(engine, view);
+}
 
 int view_is_sleeping(GorkEngine* engine, GorkHwnd view)
 {

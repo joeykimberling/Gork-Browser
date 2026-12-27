@@ -16,6 +16,8 @@ struct EngineView {
     double scroll_y = 0;
     bool sleeping = false;
     bool loading = false;
+    std::vector<std::string> history;
+    size_t history_index = 0;
     GorkViewCallbacks callbacks {};
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
@@ -32,6 +34,9 @@ GorkHwnd engine_create_native_view(GorkEngine* engine, GorkHwnd parent, const ch
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect);
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url);
+void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
+void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_wake_native_view(GorkEngine* engine, GorkHwnd view);
 const char* engine_webkit_version_string(void);

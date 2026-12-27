@@ -1,6 +1,7 @@
 #include "engine_internal.h"
 
 #include <cstring>
+#include <string>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -60,6 +61,8 @@ GorkHwnd engine_create_native_view(
     view.parent = parent;
     view.url = url ? url : "about:blank";
     view.title = view.url;
+    view.history.push_back(view.url);
+    view.history_index = 0;
     if (callbacks)
         view.callbacks = *callbacks;
 
@@ -125,8 +128,16 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         return 0;
     if (it->second.sleeping)
         engine_wake_native_view(engine, view);
-    it->second.url = url ? url : "about:blank";
+    const std::string next = url ? url : "about:blank";
+    if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
+        if (!it->second.history.empty() && it->second.history_index + 1 < it->second.history.size())
+            it->second.history.resize(it->second.history_index + 1);
+        it->second.history.push_back(next);
+        it->second.history_index = it->second.history.size() - 1;
+    }
+    it->second.url = next;
     it->second.title = it->second.url;
+    it->second.loading = false;
     if (it->second.callbacks.on_loading_changed)
         it->second.callbacks.on_loading_changed(it->second.callbacks.user, 1, 0.1);
     if (it->second.callbacks.on_url_changed)
@@ -139,6 +150,54 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     InvalidateRect(it->second.hwnd, nullptr, TRUE);
 #endif
     return 1;
+}
+
+void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || it->second.history_index == 0)
+        return;
+    it->second.history_index -= 1;
+    const std::string url = it->second.history[it->second.history_index];
+    it->second.url = url;
+    it->second.title = url;
+    if (it->second.callbacks.on_url_changed)
+        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
+    if (it->second.callbacks.on_title_changed)
+        it->second.callbacks.on_title_changed(it->second.callbacks.user, it->second.title.c_str());
+#if defined(_WIN32)
+    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+#endif
+}
+
+void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || it->second.history.empty())
+        return;
+    if (it->second.history_index + 1 >= it->second.history.size())
+        return;
+    it->second.history_index += 1;
+    const std::string url = it->second.history[it->second.history_index];
+    it->second.url = url;
+    it->second.title = url;
+    if (it->second.callbacks.on_url_changed)
+        it->second.callbacks.on_url_changed(it->second.callbacks.user, it->second.url.c_str());
+    if (it->second.callbacks.on_title_changed)
+        it->second.callbacks.on_title_changed(it->second.callbacks.user, it->second.title.c_str());
+#if defined(_WIN32)
+    InvalidateRect(it->second.hwnd, nullptr, TRUE);
+#endif
+}
+
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
+    it->second.loading = false;
+    if (it->second.callbacks.on_loading_changed)
+        it->second.callbacks.on_loading_changed(it->second.callbacks.user, 0, 1.0);
 }
 
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)

@@ -81,4 +81,5 @@ pub mod control_id {
     pub const CRASH_COPY: i32 = 1024;
     pub const CRASH_DISMISS: i32 = 1025;
     pub const CRASH_NEVER: i32 = 1026;
+    pub const PIN_ESSENTIAL: i32 = 1027;
 }

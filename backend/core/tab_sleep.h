@@ -27,6 +27,8 @@ class TabSleepController {
 public:
     explicit TabSleepController(uint32_t idle_threshold_ms = 300000);
 
+    void set_idle_threshold_ms(uint32_t idle_threshold_ms) { idle_threshold_ms_ = idle_threshold_ms; }
+
     void on_focus(uint64_t tab_id);
     void on_blur(uint64_t tab_id);
     void on_close(uint64_t tab_id);

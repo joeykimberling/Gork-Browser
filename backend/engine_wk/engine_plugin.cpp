@@ -45,10 +45,20 @@ void stop(GorkEngine* engine, GorkHwnd view)
     engine_stop_native_view(engine, view);
 }
 
+GorkHwnd wake_view(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_wake_native_view(engine, view);
+}
+
 int view_is_sleeping(GorkEngine* engine, GorkHwnd view)
 {
     auto it = engine->views.find(view);
     return it != engine->views.end() && it->second.sleeping ? 1 : 0;
+}
+
+int view_is_loading(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_view_is_loading(engine, view);
 }
 
 const GorkEngineVTable kVTable = {
@@ -64,8 +74,9 @@ const GorkEngineVTable kVTable = {
     &reload,
     &stop,
     &engine_sleep_native_view,
-    &engine_wake_native_view,
+    &wake_view,
     &view_is_sleeping,
+    &view_is_loading,
     &engine_webkit_version_string,
 };
 

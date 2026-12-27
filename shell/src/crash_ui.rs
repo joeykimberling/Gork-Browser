@@ -2,16 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gork_core_types::uia::{control_id, AutomationId};
-use gork_core_types::{build_crash_payload, CrashReportDraft, EnvironmentInfo, SendIntent};
+use gork_core_types::{
+    build_crash_payload, read_crash_metadata, CrashReportDraft, EnvironmentInfo, SendIntent,
+};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassW,
-    SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CS_HREDRAW, CS_VREDRAW,
-    ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, SW_SHOW, WINDOW_EX_STYLE, WM_COMMAND,
-    WM_DESTROY, WM_GETOBJECT, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
+    RegisterClassW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CS_HREDRAW,
+    CS_VREDRAW, ES_MULTILINE, ES_READONLY, GWLP_USERDATA, HMENU, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_PAINT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::http::{copy_to_clipboard, post_json};
@@ -51,7 +53,13 @@ pub struct CrashOpen {
     pub environment: EnvironmentInfo,
     pub last_url: String,
     pub dump_dir: PathBuf,
+    pub user_data_dir: PathBuf,
+    pub hide_report: bool,
 }
+
+pub const WM_CRASH_RESTORE: u32 = 0x8003;
+pub const WM_CRASH_FRESH: u32 = 0x8004;
+pub const WM_CRASH_NEVER: u32 = 0x8005;
 
 pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
     unsafe {
@@ -73,11 +81,15 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
         .ok()?;
         apply_window_icons(hwnd);
         apply_round_corners(hwnd);
-        let timestamp = chrono_like_now();
+        let meta = read_crash_metadata(&open.user_data_dir);
         let draft = CrashReportDraft {
-            timestamp,
-            faulting_module: "gork-browser.exe".into(),
-            stack_summary: read_dump_summary(&open.dump_dir),
+            timestamp: meta.timestamp,
+            faulting_module: meta.faulting_module,
+            stack_summary: if meta.stack_summary.is_empty() {
+                read_dump_summary(&open.dump_dir)
+            } else {
+                meta.stack_summary
+            },
             note: String::new(),
             include_url: false,
             last_active_url: Some(open.last_url.clone()),
@@ -92,9 +104,15 @@ pub fn show_dialog(parent: HWND, open: CrashOpen) -> Option<HWND> {
                 qa_mode: open.qa_mode,
                 draft,
                 reviewing: false,
+                parent,
+                hide_report: open.hide_report,
             })) as isize,
         );
         create_children(hwnd);
+        set_review_visible(hwnd, false);
+        if open.hide_report {
+            hide_ctrl(hwnd, control_id::CRASH_REPORT_REVIEW);
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         Some(hwnd)
     }
@@ -106,6 +124,8 @@ struct CrashState {
     qa_mode: bool,
     draft: CrashReportDraft,
     reviewing: bool,
+    parent: HWND,
+    hide_report: bool,
 }
 
 unsafe fn register() {
@@ -257,14 +277,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 AutomationId::CrashRecoveryBanner
             };
+            let automation = if reviewing(hwnd) {
+                AutomationId::CrashReportReviewButton
+            } else {
+                AutomationId::CrashRecoveryBanner
+            };
+            let _ = id;
             if let Some(result) = handle_getobject(
                 hwnd,
                 wparam,
                 lparam,
-                AutomationId::CrashRecoveryBanner,
+                automation,
                 "Gork Browser closed unexpectedly.",
             ) {
-                let _ = id;
                 return result;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -283,10 +308,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_INCLUDE_URL | ID_NOTE => refresh_preview(hwnd),
                 control_id::CRASH_COPY => copy_preview(hwnd),
                 control_id::CRASH_SEND => send(hwnd),
-                control_id::CRASH_DISMISS | ID_RESTORE | ID_FRESH => {
+                ID_RESTORE => {
+                    notify_parent(hwnd, WM_CRASH_RESTORE);
+                    let _ = DestroyWindow(hwnd);
+                }
+                ID_FRESH => {
+                    notify_parent(hwnd, WM_CRASH_FRESH);
+                    let _ = DestroyWindow(hwnd);
+                }
+                control_id::CRASH_DISMISS => {
                     let _ = DestroyWindow(hwnd);
                 }
                 control_id::CRASH_NEVER => {
+                    notify_parent(hwnd, WM_CRASH_NEVER);
                     let _ = DestroyWindow(hwnd);
                 }
                 _ => {}
@@ -313,9 +347,48 @@ unsafe fn reviewing(hwnd: HWND) -> bool {
 unsafe fn begin_review(hwnd: HWND) {
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CrashState;
     if !ptr.is_null() {
+        if (*ptr).hide_report {
+            return;
+        }
         (*ptr).reviewing = true;
     }
+    set_review_visible(hwnd, true);
     refresh_preview(hwnd);
+}
+
+unsafe fn hide_ctrl(parent: HWND, id: i32) {
+    if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(parent, id) {
+        let _ = ShowWindow(child, SW_HIDE);
+    }
+}
+
+unsafe fn set_review_visible(hwnd: HWND, visible: bool) {
+    let cmd = if visible { SW_SHOW } else { SW_HIDE };
+    for id in [
+        ID_INCLUDE_URL,
+        ID_NOTE,
+        ID_PREVIEW,
+        control_id::CRASH_COPY,
+        control_id::CRASH_DISMISS,
+        control_id::CRASH_SEND,
+    ] {
+        if let Ok(child) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, id) {
+            let _ = ShowWindow(child, cmd);
+        }
+    }
+    if visible {
+        hide_ctrl(hwnd, ID_RESTORE);
+        hide_ctrl(hwnd, ID_FRESH);
+        hide_ctrl(hwnd, control_id::CRASH_REPORT_REVIEW);
+    }
+}
+
+unsafe fn notify_parent(hwnd: HWND, msg: u32) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CrashState;
+    if ptr.is_null() {
+        return;
+    }
+    let _ = PostMessageW((*ptr).parent, msg, WPARAM(0), LPARAM(0));
 }
 
 unsafe fn current_draft(hwnd: HWND) -> Option<CrashReportDraft> {
@@ -394,13 +467,4 @@ fn read_dump_summary(dump_dir: &Path) -> String {
         Ok(meta) => format!("minidump {} ({} bytes)", path.display(), meta.len()),
         Err(_) => "no local minidump on disk".into(),
     }
-}
-
-fn chrono_like_now() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("{secs}")
 }

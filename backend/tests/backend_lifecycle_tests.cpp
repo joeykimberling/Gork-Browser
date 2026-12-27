@@ -1,0 +1,77 @@
+#include "gork_backend.h"
+
+#include <chrono>
+#include <iostream>
+#include <thread>
+
+namespace {
+
+int g_fails = 0;
+int g_loading = 0;
+int g_load_finished = 0;
+
+void expect(bool cond, const char* msg)
+{
+    if (!cond) {
+        std::cerr << "FAIL: " << msg << "\n";
+        ++g_fails;
+    }
+}
+
+void on_loading(void*, int loading, double)
+{
+    g_loading = loading;
+    if (!loading)
+        ++g_load_finished;
+}
+
+}  // namespace
+
+int main()
+{
+    GorkBackendConfig config {};
+    config.abi_version = GORK_BACKEND_ABI_VERSION;
+    config.user_data_dir = "gork-lifecycle-profile";
+    config.qa_mode = 1;
+    GorkBackend* backend = gork_backend_create(&config);
+    expect(backend != nullptr, "backend creates");
+    if (!backend)
+        return 1;
+
+    gork_backend_set_idle_threshold_ms(backend, 50);
+
+    GorkViewCallbacks callbacks {};
+    callbacks.on_loading_changed = &on_loading;
+    GorkHwnd view = gork_backend_create_view(backend, nullptr, "https://kagi.com", &callbacks);
+    expect(view != nullptr, "view creates");
+
+    gork_backend_set_view_focused(backend, view, 0);
+    expect(!gork_backend_view_is_sleeping(backend, view), "blur does not immediately sleep");
+    gork_backend_tick_idle(backend, 40);
+    expect(!gork_backend_view_is_sleeping(backend, view), "idle view stays awake before threshold");
+    gork_backend_tick_idle(backend, 20);
+    expect(gork_backend_view_is_sleeping(backend, view), "idle view sleeps after threshold");
+
+    gork_backend_set_view_focused(backend, view, 1);
+    GorkHwnd live = gork_backend_live_view(backend, view);
+    expect(live != nullptr, "wake returns a live view");
+    expect(!gork_backend_view_is_sleeping(backend, live), "focused view wakes");
+
+    g_loading = 0;
+    g_load_finished = 0;
+    expect(gork_backend_load_url(backend, live, "https://example.com") == 1, "load starts");
+    expect(gork_backend_view_is_loading(backend, live) == 1, "view stays loading while in flight");
+    gork_backend_stop(backend, live);
+    expect(gork_backend_view_is_loading(backend, live) == 0, "stop clears loading");
+    expect(g_loading == 0, "stop reports load finished");
+
+    gork_backend_destroy_view(backend, live);
+    gork_backend_destroy(backend);
+
+    if (g_fails) {
+        std::cerr << g_fails << " checks failed\n";
+        return 1;
+    }
+    std::cout << "backend_lifecycle_tests passed\n";
+    return 0;
+}

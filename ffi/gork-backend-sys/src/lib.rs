@@ -58,3 +58,7 @@ pub type FnReload = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int);
 pub type FnViewFlag = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> c_int;
 pub type FnWriteMinidump = unsafe extern "C" fn(*const c_char, c_int) -> c_int;
 pub type FnTickIdle = unsafe extern "C" fn(*mut GorkBackend, u32);
+pub type FnWakeHwnd = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> GorkHwnd;
+pub type FnLiveView = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> GorkHwnd;
+pub type FnSetFocused = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int);
+pub type FnSetIdle = unsafe extern "C" fn(*mut GorkBackend, u32);

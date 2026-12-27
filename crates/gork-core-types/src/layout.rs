@@ -196,4 +196,16 @@ impl ChromeLayout {
     pub fn clamp_sidebar_width(width: i32) -> i32 {
         width.clamp(SIDEBAR_MIN_DIP, SIDEBAR_MAX_DIP)
     }
+
+    pub fn essential_tile_rect(self, index: usize) -> ContentRect {
+        let col = (index % 3) as i32;
+        let row = (index / 3) as i32;
+        let y0 = SIDEBAR_NAV_ROW_DIP + 6 + SIDEBAR_OMNIBAR_HEIGHT_DIP + 8;
+        ContentRect {
+            x: 8 + col * (ESSENTIAL_TILE_W_DIP + ESSENTIAL_GAP_DIP),
+            y: y0 + row * (ESSENTIAL_TILE_H_DIP + ESSENTIAL_GAP_DIP),
+            width: ESSENTIAL_TILE_W_DIP,
+            height: ESSENTIAL_TILE_H_DIP,
+        }
+    }
 }

@@ -3,6 +3,13 @@
 #include <cstring>
 #include <string>
 
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 namespace {
 
 GorkEngine* create_engine(const char* user_data_dir)
@@ -22,6 +29,19 @@ void destroy_engine(GorkEngine* engine)
         engine_destroy_native_view(engine, it->second.hwnd);
     }
     engine_release_shared(engine);
+#if defined(_WIN32)
+    // Drain HWND/COM callbacks posted during WKView/WKContext release before
+    // gork_backend_destroy FreeLibrary's this plugin.
+    MSG msg;
+    for (int i = 0; i < 1024 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+        if (msg.message == WM_QUIT) {
+            PostQuitMessage(static_cast<int>(msg.wParam));
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+#endif
     delete engine;
 }
 

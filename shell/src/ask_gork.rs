@@ -14,9 +14,9 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect,
-    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HMENU, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WNDCLASSW, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
+    HMENU, WM_CLOSE, WM_DESTROY, WM_NCDESTROY, WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;

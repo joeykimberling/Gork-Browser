@@ -1397,7 +1397,7 @@ impl App {
     }
 
     fn attach_settings_view(&mut self) {
-        let Some(ui) = self.settings_ui.as_ref() else {
+        let Some(parent) = self.settings_ui.as_ref().map(|ui| ui.hwnd()) else {
             return;
         };
         if self.backend.is_none() {
@@ -1418,7 +1418,6 @@ impl App {
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
-        let parent = ui.hwnd();
         let created = {
             let backend = self.backend.as_ref().expect("backend");
             unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }
@@ -1516,7 +1515,7 @@ impl App {
     }
 
     fn attach_ask_gork_view(&mut self) {
-        let Some(ui) = self.ask_gork_ui.as_ref() else {
+        let Some(parent) = self.ask_gork_ui.as_ref().map(|ui| ui.hwnd()) else {
             return;
         };
         if self.backend.is_none() {
@@ -1537,7 +1536,6 @@ impl App {
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
-        let parent = ui.hwnd();
         let created = {
             let backend = self.backend.as_ref().expect("backend");
             unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }

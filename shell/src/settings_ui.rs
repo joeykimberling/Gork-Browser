@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
 use gork_core_types::settings::{AppearanceMode, BrowserSettings};
@@ -89,7 +89,7 @@ impl SettingsWindow {
     }
 }
 
-pub fn boot_script(user_data_dir: &PathBuf, settings: &BrowserSettings, dark: bool) -> String {
+pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool) -> String {
     let apple = detect_apple_passwords();
     let count = PasswordVault::open(user_data_dir)
         .map(|vault| vault.count())

@@ -60,12 +60,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
-    WM_WINDOWPOSCHANGED, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -74,7 +73,6 @@ use crate::ask_gork::{
     WM_ASK_GORK_SUMMARIZE,
 };
 use crate::backend_ffi::{autofill_credentials, extract_page_context};
-use crate::caption_popup::CaptionPopup;
 use crate::chrome::{ChromePainter, HoverTarget};
 use crate::crash_handler;
 use crate::crash_ui::{
@@ -153,7 +151,6 @@ struct App {
     omnibar_modal: Option<OmnibarModal>,
     settings_ui: Option<SettingsWindow>,
     overlay: HWND,
-    caption: Option<CaptionPopup>,
     loading: bool,
     shutdown_done: bool,
     callback_ctxs: HashMap<TabId, *mut ViewCallbackCtx>,
@@ -372,7 +369,6 @@ impl App {
             omnibar_modal: None,
             settings_ui: None,
             overlay: HWND::default(),
-            caption: None,
             loading: false,
             shutdown_done: false,
             callback_ctxs: HashMap::new(),
@@ -411,8 +407,6 @@ impl App {
         self.create_ui_font();
         self.create_chrome_children()?;
         let _ = write_bundled_ui(&self.user_data_dir);
-        self.caption = CaptionPopup::create(self.hwnd);
-        self.sync_caption_popup();
         if previous_session_crashed(&self.user_data_dir) {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
@@ -739,14 +733,7 @@ impl App {
         }
         self.layout_web_views(dpi, metrics);
         self.sync_view_visibility();
-        self.sync_caption_popup();
         self.log_split_diagnostics();
-    }
-
-    fn sync_caption_popup(&self) {
-        if let Some(caption) = &self.caption {
-            caption.sync(self.hwnd, self.theme.dark);
-        }
     }
 
     fn log_split_diagnostics(&self) {
@@ -2456,10 +2443,6 @@ impl App {
             let _ = KillTimer(self.hwnd, IDLE_TIMER);
         }
         self.hide_overlay();
-        if let Some(caption) = self.caption.as_mut() {
-            caption.destroy();
-        }
-        self.caption = None;
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
@@ -2925,28 +2908,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ViewVisibilityAction::Hide => {
                     app.blur_active_view();
                     app.hide_all_views();
-                    if let Some(caption) = &app.caption {
-                        caption.hide();
-                    }
                 }
                 ViewVisibilityAction::ShowAndFocus => {
                     apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
                     app.focus_active_view();
-                    app.sync_caption_popup();
                 }
-            }
-            LRESULT(0)
-        }
-        WM_MOVE | WM_WINDOWPOSCHANGED | WM_SHOWWINDOW => {
-            app.sync_caption_popup();
-            if msg == WM_SHOWWINDOW && wparam.0 == 0 {
-                if let Some(caption) = &app.caption {
-                    caption.hide();
-                }
-            }
-            if msg == WM_SIZE {
-                app.painter.discard();
-                app.layout_children();
             }
             LRESULT(0)
         }

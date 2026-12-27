@@ -64,7 +64,9 @@ pub fn ask_gork_page_url(user_data_dir: &Path, boot_js: &str) -> String {
     file_url(&path)
 }
 
-pub fn parse_gork_ui(url: &str) -> Option<(String, String, Vec<(String, String)>)> {
+pub type GorkUiAction = (String, String, Vec<(String, String)>);
+
+pub fn parse_gork_ui(url: &str) -> Option<GorkUiAction> {
     let rest = url.strip_prefix("gork-ui://")?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, action) = path.split_once('/').unwrap_or((path, ""));

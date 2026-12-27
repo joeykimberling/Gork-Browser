@@ -48,13 +48,13 @@ pub fn hover_target(
     let chrome = session.chrome;
     let buttons = chrome.caption_button_rects(metrics);
     if rect_contains(buttons[0], x, y) {
-        return HoverTarget::CaptionMin;
+        return HoverTarget::CaptionClose;
     }
     if rect_contains(buttons[1], x, y) {
-        return HoverTarget::CaptionMax;
+        return HoverTarget::CaptionMin;
     }
     if rect_contains(buttons[2], x, y) {
-        return HoverTarget::CaptionClose;
+        return HoverTarget::CaptionMax;
     }
     if let Some(split) = &session.split {
         let panes = gork_core_types::split_layout(chrome.web_content_rect(metrics), split.ratio);

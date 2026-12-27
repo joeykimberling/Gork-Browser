@@ -24,8 +24,6 @@ mod ask_gork;
 #[cfg(windows)]
 mod backend_ffi;
 #[cfg(windows)]
-mod caption_popup;
-#[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
 mod crash_handler;

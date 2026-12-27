@@ -1,6 +1,5 @@
 use gork_core_types::layout::{
-    ChromeLayout, WindowMetrics, ASK_GORK_ANCHOR_X_DIP, CAPTION_CAPSULE_HEIGHT_DIP,
-    CAPTION_CAPSULE_WIDTH_DIP,
+    ChromeLayout, WindowMetrics, ASK_GORK_ANCHOR_X_DIP, SIDEBAR_EXPANDED_DIP,
 };
 use gork_core_types::visual::ask_gork_popover_rect;
 use gork_core_types::BrowserSession;
@@ -19,25 +18,25 @@ fn read_repo(rel: &str) -> String {
 }
 
 #[test]
-fn caption_capsule_is_hosted_in_an_owned_layered_popup() {
+fn window_controls_sit_in_the_sidebar_top_left() {
     let app = read_repo("shell/src/app.rs");
-    let popup = read_repo("shell/src/caption_popup.rs");
-    assert!(app.contains("CaptionPopup::create"));
-    assert!(app.contains("WM_MOVE | WM_WINDOWPOSCHANGED | WM_SHOWWINDOW"));
-    assert!(app.contains("sync_caption_popup"));
-    assert!(popup.contains("WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE"));
-    assert!(popup.contains("WS_POPUP"));
-    assert!(popup.contains("UpdateLayeredWindow"));
-    assert!(popup.contains("SC_MINIMIZE"));
-    assert!(popup.contains("WM_CLOSE"));
-    assert!(popup.contains("0xE8"));
+    assert!(!app.contains("CaptionPopup"));
+    assert!(!std::path::Path::new(&repo_root().join("shell/src/caption_popup.rs")).exists());
+    let titlebar = read_repo("shell/src/titlebar.rs");
+    assert!(titlebar.contains("HTCLOSE"));
+    assert!(titlebar.contains("HTMINBUTTON"));
+    assert!(titlebar.contains("HTMAXBUTTON"));
     let chrome = ChromeLayout::default();
-    let capsule = chrome.caption_capsule_rect(WindowMetrics {
+    let metrics = WindowMetrics {
         width_dip: 1120,
         height_dip: 720,
-    });
-    assert_eq!(capsule.width, CAPTION_CAPSULE_WIDTH_DIP);
-    assert_eq!(capsule.height, CAPTION_CAPSULE_HEIGHT_DIP);
+    };
+    let buttons = chrome.caption_button_rects(metrics);
+    assert_eq!(buttons[0].x, 10);
+    assert_eq!(buttons[0].y, 8);
+    assert!(buttons[2].right() < SIDEBAR_EXPANDED_DIP);
+    let nav = chrome.action_pill_rect(metrics);
+    assert!(nav.y >= buttons[0].bottom());
 }
 
 #[test]

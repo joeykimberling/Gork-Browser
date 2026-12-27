@@ -196,3 +196,35 @@ extern "C" void GorkEngineHideFindUi(GorkEngine* engine, GorkHwnd view)
 {
     engine_hide_find_ui(engine, view);
 }
+
+extern "C" void GorkEngineSetFindCountCallback(
+    GorkEngine* engine,
+    GorkFindCountFn callback,
+    void* user)
+{
+    engine_set_find_count_callback(engine, callback, user);
+}
+
+void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->find_count_cb = callback;
+    engine->find_count_user = user;
+}
+
+void engine_notify_find_count(GorkEngine* engine, unsigned count)
+{
+    if (!engine)
+        return;
+    GorkFindCountFn cb = nullptr;
+    void* user = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        cb = engine->find_count_cb;
+        user = engine->find_count_user;
+    }
+    if (cb)
+        cb(user, count);
+}

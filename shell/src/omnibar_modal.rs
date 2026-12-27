@@ -1,10 +1,12 @@
 use gork_core_types::layout::FLOATING_OMNIBAR_WIDTH_DIP;
 use gork_core_types::uia::AutomationId;
-use gork_core_types::{resolve_omnibar, BrowserSession};
+use gork_core_types::{
+    resolve_omnibar, suggest, AutocompleteSuggestion, BookmarkStore, BrowserSession, HistoryStore,
+};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
@@ -30,10 +32,18 @@ pub struct OmnibarModal {
 struct ModalState {
     parent: HWND,
     edit_proc: isize,
+    items: Vec<AutocompleteSuggestion>,
+    selected: usize,
 }
 
 impl OmnibarModal {
-    pub fn open(parent: HWND, current: &str, session: &BrowserSession) -> Option<Self> {
+    pub fn open(
+        parent: HWND,
+        current: &str,
+        session: &BrowserSession,
+        history: &HistoryStore,
+        bookmarks: &BookmarkStore,
+    ) -> Option<Self> {
         unsafe {
             register();
             let dpi = GetDpiForWindow(parent);
@@ -66,6 +76,8 @@ impl OmnibarModal {
                 Box::into_raw(Box::new(ModalState {
                     parent,
                     edit_proc: 0,
+                    items: suggest(current, session, history, bookmarks),
+                    selected: 0,
                 })) as isize,
             );
             let input = CreateWindowExW(
@@ -88,7 +100,7 @@ impl OmnibarModal {
             if let Some(state) = modal_state(hwnd) {
                 state.edit_proc = prev;
             }
-            let matches = local_matches(session, current);
+            let matches = local_matches(session, current, history, bookmarks);
             let _ = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
@@ -119,30 +131,26 @@ impl OmnibarModal {
     }
 }
 
-fn local_matches(session: &BrowserSession, query: &str) -> String {
-    let mut lines = Vec::new();
-    let resolved = resolve_omnibar(query);
-    if let Some(url) = resolved.target_url() {
-        lines.push(format!("Go  {url}"));
+fn local_matches(
+    session: &BrowserSession,
+    query: &str,
+    history: &HistoryStore,
+    bookmarks: &BookmarkStore,
+) -> String {
+    let items = suggest(query, session, history, bookmarks);
+    if items.is_empty() {
+        let resolved = resolve_omnibar(query);
+        return resolved
+            .target_url()
+            .map(|url| format!("Go  {url}"))
+            .unwrap_or_default();
     }
-    for tab in &session.tabs {
-        if query.is_empty()
-            || tab
-                .title
-                .to_ascii_lowercase()
-                .contains(&query.to_ascii_lowercase())
-            || tab
-                .url
-                .to_ascii_lowercase()
-                .contains(&query.to_ascii_lowercase())
-        {
-            lines.push(format!("Tab  {} — {}", tab.title, tab.url));
-        }
-    }
-    if query.starts_with('!') {
-        lines.push("Kagi Bang".into());
-    }
-    lines.join("\n")
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| format!("{}. {}  {}", i + 1, item.title, item.subtitle))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 unsafe fn register() {
@@ -178,6 +186,16 @@ unsafe extern "system" fn edit_proc(
         }
         if wparam.0 as u16 == VK_RETURN.0 {
             commit(parent);
+            return LRESULT(0);
+        }
+        if wparam.0 as u16 == VK_DOWN.0 || wparam.0 as u16 == VK_UP.0 {
+            if let Some(state) = modal_state(parent) {
+                if !state.items.is_empty() {
+                    let delta = if wparam.0 as u16 == VK_DOWN.0 { 1 } else { -1 };
+                    let len = state.items.len() as isize;
+                    state.selected = (state.selected as isize + delta).rem_euclid(len) as usize;
+                }
+            }
             return LRESULT(0);
         }
     }
@@ -253,8 +271,11 @@ unsafe fn commit(hwnd: HWND) {
         return;
     }
     let parent = (*ptr).parent;
-    if let Some(url) = resolve_omnibar(&text).target_url() {
-        let boxed = Box::into_raw(Box::new(url.to_string()));
+    let chosen = modal_state(hwnd)
+        .and_then(|state| state.items.get(state.selected).map(|item| item.url.clone()));
+    let url = chosen.or_else(|| resolve_omnibar(&text).target_url().map(str::to_string));
+    if let Some(url) = url {
+        let boxed = Box::into_raw(Box::new(url));
         let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
             parent,
             WM_OMNIBAR_NAVIGATE,

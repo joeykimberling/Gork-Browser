@@ -1432,29 +1432,38 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
         auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
         if (!eng)
             return;
-        std::lock_guard<std::mutex> lock(eng->stub_mu);
-        if (EngineView* item = find_view_by_page(eng, page_ref)) {
-            item->find_matches = match_count;
-            item->find_active = match_count == 0 ? 0 : 1;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            if (EngineView* item = find_view_by_page(eng, page_ref)) {
+                item->find_matches = match_count;
+                item->find_active = match_count == 0 ? 0 : 1;
+            }
         }
+        engine_notify_find_count(eng, match_count);
     };
     client.didFailToFindString = [](WKPageRef page_ref, WKStringRef, const void* info) {
         auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
         if (!eng)
             return;
-        std::lock_guard<std::mutex> lock(eng->stub_mu);
-        if (EngineView* item = find_view_by_page(eng, page_ref)) {
-            item->find_matches = 0;
-            item->find_active = 0;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            if (EngineView* item = find_view_by_page(eng, page_ref)) {
+                item->find_matches = 0;
+                item->find_active = 0;
+            }
         }
+        engine_notify_find_count(eng, 0);
     };
     client.didCountStringMatches = [](WKPageRef page_ref, WKStringRef, unsigned match_count, const void* info) {
         auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
         if (!eng)
             return;
-        std::lock_guard<std::mutex> lock(eng->stub_mu);
-        if (EngineView* item = find_view_by_page(eng, page_ref))
-            item->find_matches = match_count;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            if (EngineView* item = find_view_by_page(eng, page_ref))
+                item->find_matches = match_count;
+        }
+        engine_notify_find_count(eng, match_count);
     };
     WKPageSetPageFindClient(page, &client.base);
 }

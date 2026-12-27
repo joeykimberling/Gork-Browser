@@ -807,18 +807,21 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
 {
     if (!engine || !view || !query)
         return 0;
-    std::lock_guard<std::mutex> lock(engine->stub_mu);
-    auto it = engine->views.find(view);
-    if (it == engine->views.end())
-        return 0;
-    const std::string hay = "Gork WebKit stub view";
     unsigned count = 0;
-    if (query[0]) {
-        for (size_t pos = 0; (pos = hay.find(query, pos)) != std::string::npos; pos += 1)
-            ++count;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        const std::string hay = "Gork WebKit stub view";
+        if (query[0]) {
+            for (size_t pos = 0; (pos = hay.find(query, pos)) != std::string::npos; pos += 1)
+                ++count;
+        }
+        it->second.find_matches = count;
+        it->second.find_active = count == 0 ? 0 : 1;
     }
-    it->second.find_matches = count;
-    it->second.find_active = count == 0 ? 0 : 1;
+    engine_notify_find_count(engine, count);
     return 1;
 }
 

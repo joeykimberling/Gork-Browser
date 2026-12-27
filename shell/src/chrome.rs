@@ -596,6 +596,26 @@ impl ChromePainter {
                 continue;
             }
             match row_model {
+                SidebarRow::PinnedDivider => {
+                    if let Ok(brush) = target.CreateSolidColorBrush(
+                        &colorref(theme.hairline, theme.hairline_alpha()),
+                        None,
+                    ) {
+                        target.DrawLine(
+                            windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
+                                x: scale(row.x + 8, dpi) as f32,
+                                y: scale(row.y + row.height / 2, dpi) as f32,
+                            },
+                            windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
+                                x: scale(row.right() - 8, dpi) as f32,
+                                y: scale(row.y + row.height / 2, dpi) as f32,
+                            },
+                            &brush,
+                            1.0,
+                            None,
+                        );
+                    }
+                }
                 SidebarRow::Folder {
                     name,
                     collapsed,
@@ -619,12 +639,12 @@ impl ChromePainter {
                         false,
                     )?;
                 }
-                SidebarRow::Tab { tab_id, .. } => {
-                    let title = session
-                        .tab(tab_id)
-                        .map(|t| t.title.as_str())
-                        .unwrap_or("New Tab");
+                SidebarRow::Tab { tab_id, pinned, .. } => {
+                    let tab = session.tab(tab_id);
+                    let title = tab.map(|t| t.title.as_str()).unwrap_or("New Tab");
+                    let unloaded = tab.map(|t| t.sleeping).unwrap_or(false);
                     let active = session.active == Some(tab_id);
+                    let _ = pinned;
                     let hovered = matches!(hover, HoverTarget::Tab(i) | HoverTarget::TabClose(i) if i == index);
                     if active {
                         let mut active_row = row;
@@ -674,7 +694,14 @@ impl ChromePainter {
                         target,
                         title,
                         dip_text_rect(row, dpi, 20.0, 28.0),
-                        colorref(theme.text, theme.text_alpha()),
+                        colorref(
+                            theme.text,
+                            if unloaded {
+                                theme.text_alpha() * 0.45
+                            } else {
+                                theme.text_alpha()
+                            },
+                        ),
                         13.0,
                         if active {
                             TypeWeight::Medium
@@ -683,6 +710,23 @@ impl ChromePainter {
                         },
                         false,
                     )?;
+                    if unloaded {
+                        draw_text(
+                            &self.dwrite,
+                            target,
+                            "◌",
+                            rect(
+                                scale(row.x + 8, dpi) as f32,
+                                scale(row.y, dpi) as f32,
+                                scale(row.x + 20, dpi) as f32,
+                                scale(row.bottom(), dpi) as f32,
+                            ),
+                            colorref(theme.secondary, theme.secondary_alpha() * 0.7),
+                            11.0,
+                            TypeWeight::Regular,
+                            false,
+                        )?;
+                    }
                     if active || hovered {
                         let cx = scale(row.right() - 16, dpi) as f32;
                         let cy = scale(row.y + row.height / 2, dpi) as f32;

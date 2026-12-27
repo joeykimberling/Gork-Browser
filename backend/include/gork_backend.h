@@ -111,6 +111,11 @@ GORK_API int gork_backend_find_in_page(
     int match_case);
 GORK_API unsigned gork_backend_find_match_count(GorkBackend* backend, GorkHwnd view);
 GORK_API void gork_backend_hide_find_ui(GorkBackend* backend, GorkHwnd view);
+typedef void (*GorkFindCountFn)(void* user, unsigned count);
+GORK_API void gork_backend_set_find_count_callback(
+    GorkBackend* backend,
+    GorkFindCountFn callback,
+    void* user);
 
 GORK_API int gork_autofill_credentials(
     GorkBackend* handle,

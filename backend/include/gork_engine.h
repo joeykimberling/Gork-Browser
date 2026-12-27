@@ -57,6 +57,11 @@ GORK_ENGINE_API int GorkEngineFindInPage(
     int match_case);
 GORK_ENGINE_API unsigned GorkEngineFindMatchCount(GorkEngine* engine, GorkHwnd view);
 GORK_ENGINE_API void GorkEngineHideFindUi(GorkEngine* engine, GorkHwnd view);
+typedef void (*GorkFindCountFn)(void* user, unsigned count);
+GORK_ENGINE_API void GorkEngineSetFindCountCallback(
+    GorkEngine* engine,
+    GorkFindCountFn callback,
+    void* user);
 
 #ifdef __cplusplus
 }

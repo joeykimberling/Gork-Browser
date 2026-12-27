@@ -11,64 +11,137 @@ pub enum SidebarRow {
         name: String,
         collapsed: bool,
         tab_count: usize,
+        depth: usize,
     },
     Tab {
         tab_id: TabId,
         indent: bool,
+        depth: usize,
+        pinned: bool,
     },
+    PinnedDivider,
 }
 
 impl SidebarRow {
     pub fn indent_dip(&self) -> i32 {
         match self {
-            Self::Tab { indent: true, .. } => SIDEBAR_FOLDER_INDENT_DIP,
-            Self::Folder { .. } | Self::Tab { indent: false, .. } => 0,
+            Self::Tab { depth, indent, .. } => {
+                if *indent || *depth > 0 {
+                    SIDEBAR_FOLDER_INDENT_DIP * (*depth as i32).max(1)
+                } else {
+                    0
+                }
+            }
+            Self::Folder { depth, .. } => SIDEBAR_FOLDER_INDENT_DIP * (*depth as i32),
+            Self::PinnedDivider => 0,
         }
     }
 }
 
-/// Folder-aware sidebar rows. Collapsed folders hide member tabs.
+/// Folder-aware sidebar rows. Pinned tabs sit above a hairline divider.
 pub fn sidebar_rows(session: &BrowserSession) -> Vec<SidebarRow> {
     let mut rows = Vec::new();
+    let pinned: Vec<TabId> = session
+        .tabs
+        .iter()
+        .filter(|tab| tab.pinned)
+        .map(|tab| tab.id)
+        .collect();
+    for id in &pinned {
+        rows.push(SidebarRow::Tab {
+            tab_id: *id,
+            indent: false,
+            depth: 0,
+            pinned: true,
+        });
+    }
+    if !pinned.is_empty() {
+        rows.push(SidebarRow::PinnedDivider);
+    }
+
     let mut emitted_folders = Vec::new();
     for tab in &session.tabs {
+        if tab.pinned {
+            continue;
+        }
         if let Some(folder) = session.folder_for_tab(tab.id) {
-            if emitted_folders.contains(&folder.id) {
+            let root = root_folder(session, folder);
+            if emitted_folders.contains(&root.id) {
                 continue;
             }
-            emitted_folders.push(folder.id);
-            rows.push(folder_row(folder));
-            if !folder.collapsed {
-                for member in &folder.tab_ids {
-                    if session.tabs.iter().any(|t| t.id == *member) {
-                        rows.push(SidebarRow::Tab {
-                            tab_id: *member,
-                            indent: true,
-                        });
-                    }
-                }
-            }
+            emit_folder(session, root, 0, &mut rows, &mut emitted_folders);
         } else {
             rows.push(SidebarRow::Tab {
                 tab_id: tab.id,
                 indent: false,
+                depth: 0,
+                pinned: false,
             });
         }
     }
     for folder in &session.folders {
-        if !emitted_folders.contains(&folder.id) {
-            rows.push(folder_row(folder));
+        if folder.parent_id.is_none() && !emitted_folders.contains(&folder.id) {
+            emit_folder(session, folder, 0, &mut rows, &mut emitted_folders);
         }
     }
     rows
 }
 
-fn folder_row(folder: &TabFolder) -> SidebarRow {
+fn root_folder<'a>(session: &'a BrowserSession, folder: &'a TabFolder) -> &'a TabFolder {
+    let mut current = folder;
+    let mut guard = 0;
+    while let Some(parent_id) = current.parent_id {
+        guard += 1;
+        if guard > 8 {
+            break;
+        }
+        match session.folders.iter().find(|item| item.id == parent_id) {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    current
+}
+
+fn emit_folder(
+    session: &BrowserSession,
+    folder: &TabFolder,
+    depth: usize,
+    rows: &mut Vec<SidebarRow>,
+    emitted: &mut Vec<u64>,
+) {
+    if emitted.contains(&folder.id) {
+        return;
+    }
+    emitted.push(folder.id);
+    rows.push(folder_row(folder, depth));
+    if folder.collapsed {
+        return;
+    }
+    for child_id in &folder.child_folder_ids {
+        if let Some(child) = session.folders.iter().find(|item| item.id == *child_id) {
+            emit_folder(session, child, depth + 1, rows, emitted);
+        }
+    }
+    for member in &folder.tab_ids {
+        if session.tabs.iter().any(|t| t.id == *member && !t.pinned) {
+            rows.push(SidebarRow::Tab {
+                tab_id: *member,
+                indent: true,
+                depth: depth + 1,
+                pinned: false,
+            });
+        }
+    }
+}
+
+fn folder_row(folder: &TabFolder, depth: usize) -> SidebarRow {
     SidebarRow::Folder {
         folder_id: folder.id,
         name: folder.name.clone(),
         collapsed: folder.collapsed,
         tab_count: folder.tab_ids.len(),
+        depth,
     }
 }
 
@@ -93,10 +166,13 @@ pub fn hit_test_sidebar(session: &BrowserSession, x: i32, y: i32) -> Option<Side
     for (index, row) in sidebar_rows(session).into_iter().enumerate() {
         let rect = sidebar_row_rect(session.chrome, has_essentials, index, row.indent_dip());
         if x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height {
-            return Some(match row {
-                SidebarRow::Folder { folder_id, .. } => SidebarHit::Folder(folder_id),
-                SidebarRow::Tab { tab_id, .. } => SidebarHit::Tab(tab_id),
-            });
+            match row {
+                SidebarRow::Folder { folder_id, .. } => {
+                    return Some(SidebarHit::Folder(folder_id));
+                }
+                SidebarRow::Tab { tab_id, .. } => return Some(SidebarHit::Tab(tab_id)),
+                SidebarRow::PinnedDivider => continue,
+            }
         }
     }
     None
@@ -121,6 +197,7 @@ pub enum LiquidSidebarHit {
     AskGork,
     Feedback,
     Workspace,
+    WorkspaceLabel,
 }
 
 const PAINTED_ESSENTIALS: bool = true;
@@ -252,6 +329,11 @@ pub fn hit_test_liquid_sidebar(
         }
     }
 
+    let label = chrome.workspace_label_rect(PAINTED_ESSENTIALS);
+    if rect_contains(label, x, y.saturating_add(tab_scroll)) || rect_contains(label, x, y) {
+        return Some(LiquidSidebarHit::WorkspaceLabel);
+    }
+
     let footer = chrome.footer_rect(metrics);
     if y >= footer.y {
         if x <= footer.x + 46 {
@@ -277,16 +359,19 @@ pub fn hit_test_liquid_sidebar(
         if y >= footer.y || !rect_contains(rect, x, y) {
             continue;
         }
-        return Some(match row {
-            SidebarRow::Folder { folder_id, .. } => LiquidSidebarHit::Folder(*folder_id),
+        match row {
+            SidebarRow::Folder { folder_id, .. } => {
+                return Some(LiquidSidebarHit::Folder(*folder_id));
+            }
             SidebarRow::Tab { tab_id, .. } => {
-                if x >= rect.right() - TAB_CLOSE_HIT_DIP {
+                return Some(if x >= rect.right() - TAB_CLOSE_HIT_DIP {
                     LiquidSidebarHit::TabClose { index, id: *tab_id }
                 } else {
                     LiquidSidebarHit::Tab { index, id: *tab_id }
-                }
+                });
             }
-        });
+            SidebarRow::PinnedDivider => continue,
+        }
     }
 
     let mut new_tab = chrome.new_tab_row_rect(rows.len(), PAINTED_ESSENTIALS);
@@ -295,4 +380,32 @@ pub fn hit_test_liquid_sidebar(
         return Some(LiquidSidebarHit::NewTab);
     }
     None
+}
+
+pub fn drop_target_at(
+    session: &BrowserSession,
+    x: i32,
+    y: i32,
+    metrics: WindowMetrics,
+    tab_scroll: i32,
+) -> Option<crate::tabs::DropTarget> {
+    match hit_test_liquid_sidebar(session, x, y, metrics, tab_scroll) {
+        Some(LiquidSidebarHit::Essential(index)) => {
+            Some(crate::tabs::DropTarget::Essential { index })
+        }
+        Some(LiquidSidebarHit::Folder(id)) => Some(crate::tabs::DropTarget::Folder { id }),
+        Some(LiquidSidebarHit::Tab { id, .. }) => {
+            let after = true;
+            Some(crate::tabs::DropTarget::Tab { id, after })
+        }
+        Some(LiquidSidebarHit::NewTab) => Some(crate::tabs::DropTarget::Unpinned),
+        _ => {
+            for i in 0..6 {
+                if rect_contains(session.chrome.essential_tile_rect(i), x, y) {
+                    return Some(crate::tabs::DropTarget::EssentialsZone);
+                }
+            }
+            None
+        }
+    }
 }

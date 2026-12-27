@@ -22,6 +22,8 @@ mod app;
 #[cfg(windows)]
 mod ask_gork;
 #[cfg(windows)]
+mod autocomplete_ui;
+#[cfg(windows)]
 mod backend_ffi;
 #[cfg(windows)]
 mod chrome;

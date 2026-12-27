@@ -75,6 +75,9 @@ pub type FnFindInPage =
     unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, c_int, c_int) -> c_int;
 pub type FnFindMatchCount = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> u32;
 pub type FnHideFindUi = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);
+pub type GorkFindCountFn = unsafe extern "C" fn(*mut c_void, u32);
+pub type FnSetFindCountCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkFindCountFn>, *mut c_void);
 
 pub type FnAutofillCredentials = unsafe extern "C" fn(
     *mut GorkBackend,

@@ -49,7 +49,7 @@ impl HistoryStore {
             });
         }
         self.entries
-            .sort_by(|a, b| b.last_visited_unix.cmp(&a.last_visited_unix));
+            .sort_by_key(|entry| std::cmp::Reverse(entry.last_visited_unix));
         if self.entries.len() > HISTORY_CAP {
             self.entries.truncate(HISTORY_CAP);
         }

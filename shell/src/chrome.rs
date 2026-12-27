@@ -644,7 +644,23 @@ impl ChromePainter {
                     let title = tab.map(|t| t.title.as_str()).unwrap_or("New Tab");
                     let unloaded = tab.map(|t| t.sleeping).unwrap_or(false);
                     let active = session.active == Some(tab_id);
-                    let _ = pinned;
+                    if pinned && !unloaded {
+                        draw_text(
+                            &self.dwrite,
+                            target,
+                            "•",
+                            rect(
+                                scale(row.x + 8, dpi) as f32,
+                                scale(row.y, dpi) as f32,
+                                scale(row.x + 18, dpi) as f32,
+                                scale(row.bottom(), dpi) as f32,
+                            ),
+                            colorref(theme.accent, 0.9),
+                            12.0,
+                            TypeWeight::Medium,
+                            false,
+                        )?;
+                    }
                     let hovered = matches!(hover, HoverTarget::Tab(i) | HoverTarget::TabClose(i) if i == index);
                     if active {
                         let mut active_row = row;

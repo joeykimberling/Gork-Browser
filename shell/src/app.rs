@@ -27,8 +27,8 @@ use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
     clear_session, load_bookmarks, load_history, load_session, parse_cli, resolve_omnibar,
     save_bookmarks, save_history, save_session, should_restore_session, should_sync_omnibar,
-    AutocompleteState, BookmarkStore, BrowserSession, CliArgs, DropTarget, EnvironmentInfo,
-    HistoryStore, SplitPane, TabId, WORKSPACE_ICONS,
+    AutocompleteState, BookmarkStore, BrowserSession, CliArgs, EnvironmentInfo, HistoryStore,
+    SplitPane, TabId, WORKSPACE_ICONS,
 };
 use gork_passwords::{
     detect_apple_passwords, normalized_https_origin, origins_match, zeroize_string,
@@ -1276,15 +1276,10 @@ impl App {
     }
 
     fn close_tab_ui(&mut self, id: TabId, force: bool) {
-        let pinned = self.session.tab(id).is_some_and(|tab| tab.pinned);
-        if pinned && !force {
-            self.destroy_tab_view(id);
-            self.session.close_tab(id);
-        } else if force {
-            self.destroy_tab_view(id);
+        self.destroy_tab_view(id);
+        if force {
             self.session.close_tab_force(id);
         } else {
-            self.destroy_tab_view(id);
             self.session.close_tab(id);
         }
         self.mark_session_dirty();

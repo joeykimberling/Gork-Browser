@@ -70,6 +70,7 @@ struct Api {
     adblock_enabled: FnAdblockEnabled,
     set_adblock_domains: FnSetAdblockDomains,
     url_is_blocked: FnUrlBlocked,
+    extract_page_context: FnExtractPageContext,
 }
 
 pub struct Backend {
@@ -192,6 +193,7 @@ impl Api {
             adblock_enabled: *load(lib, b"gork_backend_adblock_enabled\0")?,
             set_adblock_domains: *load(lib, b"gork_backend_set_adblock_domains\0")?,
             url_is_blocked: *load(lib, b"gork_backend_url_is_blocked\0")?,
+            extract_page_context: *load(lib, b"gork_extract_page_context\0")?,
         })
     }
 }
@@ -321,6 +323,30 @@ impl Backend {
             return false;
         };
         unsafe { (self.api().url_is_blocked)(self.raw, url.as_ptr()) != 0 }
+    }
+
+    /// On-demand bounded page text. Call only after an explicit This Page Ask Gork action.
+    pub fn extract_page_context(
+        &self,
+        view: ViewHandle,
+        max_chars: u32,
+    ) -> Result<String, BackendError> {
+        let cap = max_chars.clamp(1, 16_384);
+        let mut buf = vec![0u8; (cap as usize).saturating_mul(4).saturating_add(1)];
+        let written = unsafe {
+            (self.api().extract_page_context)(
+                self.raw,
+                view.0,
+                cap,
+                buf.as_mut_ptr() as *mut std::os::raw::c_char,
+                buf.len() as u32,
+            )
+        };
+        if written < 0 {
+            return Err(BackendError::CreateFailed);
+        }
+        let end = (written as usize).min(buf.len().saturating_sub(1));
+        Ok(String::from_utf8_lossy(&buf[..end]).into_owned())
     }
 }
 

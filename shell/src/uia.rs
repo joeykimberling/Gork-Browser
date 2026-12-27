@@ -67,10 +67,10 @@ pub fn handle_getobject(
         return None;
     }
     let control_type = match id {
-        AutomationId::OmnibarInput => UIA_EditControlTypeId.0,
-        AutomationId::FeedbackModal | AutomationId::CrashRecoveryBanner => {
-            UIA_WindowControlTypeId.0
-        }
+        AutomationId::OmnibarInput | AutomationId::AskGorkInput => UIA_EditControlTypeId.0,
+        AutomationId::FeedbackModal
+        | AutomationId::CrashRecoveryBanner
+        | AutomationId::AskGorkDropdown => UIA_WindowControlTypeId.0,
         _ => UIA_PaneControlTypeId.0,
     };
     let provider: IRawElementProviderSimple = UiaProvider::new(hwnd, id, name, control_type).into();

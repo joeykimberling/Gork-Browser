@@ -26,6 +26,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 - `Ctrl+Alt+S` toggles split view; `Ctrl+Alt+Left` / `Ctrl+Alt+Right` focus a pane
 - `Ctrl+Shift+G` opens Glance preview; `Ctrl+Shift+E` expands Glance to a tab; `Esc` closes Glance
 - `Ctrl+Alt+F` creates a tab folder from the active tab
+- `Ctrl+Shift+A` opens Ask Gork; `Esc` dismisses the dropdown
 - Official `gork-browser.ico` is embedded in `gork-browser.exe`
 
 ## Layout

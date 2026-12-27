@@ -33,6 +33,7 @@ fn header_contains_no_cef_methods() {
     assert!(header.contains("gork_backend_create_view"));
     assert!(header.contains("gork_backend_set_adblock_enabled"));
     assert!(header.contains("gork_backend_set_adblock_domains"));
+    assert!(header.contains("gork_extract_page_context"));
     assert!(header.contains("extern \"C\""));
     assert!(!header.to_ascii_lowercase().contains("cef"));
     assert!(!header.contains("--engine"));

@@ -20,6 +20,10 @@ extern crate windows_core;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]
+mod ask_gork;
+#[cfg(windows)]
+mod backend_ffi;
+#[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
 mod crash_handler;

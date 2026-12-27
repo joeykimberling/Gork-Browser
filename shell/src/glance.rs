@@ -1,12 +1,18 @@
 use gork_core_types::layout::{glance_layout, WindowMetrics};
 use gork_core_types::BrowserSession;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    GetStockObject, SelectObject, SetBkMode, SetTextColor, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_SINGLELINE, DT_VCENTER, HBRUSH, PAINTSTRUCT, TRANSPARENT, WHITE_BRUSH,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, LoadCursorW, MoveWindow,
-    RegisterClassW, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, SW_HIDE, SW_SHOW,
-    WINDOW_EX_STYLE, WM_LBUTTONDOWN, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowTextW, LoadCursorW,
+    MoveWindow, RegisterClassW, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, IDC_ARROW, SW_HIDE,
+    SW_SHOW, WINDOW_EX_STYLE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_PAINT, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_VISIBLE,
 };
 
 use crate::layout::dip_rect_contains_px;
@@ -60,6 +66,7 @@ impl GlanceChrome {
                 windows::core::PCWSTR(wide.as_ptr()),
             );
             let _ = ShowWindow(self.header, SW_SHOW);
+            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(self.header, None, true);
             raise(self.header);
         }
     }
@@ -127,11 +134,99 @@ unsafe fn register_class() -> windows::core::Result<()> {
         lpfnWndProc: Some(glance_proc),
         hInstance: windows::Win32::System::LibraryLoader::GetModuleHandleW(None)?.into(),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
         lpszClassName: GLANCE_CLASS,
         ..Default::default()
     };
     let _ = RegisterClassW(&class);
     Ok(())
+}
+
+fn header_zones(client: RECT, dpi: u32) -> (i32, i32) {
+    let close_zone = scale(32, dpi);
+    let expand_zone = scale(140, dpi);
+    let _ = client;
+    (close_zone, expand_zone)
+}
+
+unsafe fn paint_header(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let dpi = GetDpiForWindow(hwnd);
+    let (close_zone, expand_zone) = header_zones(client, dpi);
+
+    let bg = CreateSolidBrush(COLORREF(0x002B2B2B));
+    let _ = FillRect(hdc, &client, bg);
+    let _ = DeleteObject(bg);
+
+    let font = CreateFontW(
+        -scale(13, dpi),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        w!("Segoe UI"),
+    );
+    let old_font = SelectObject(hdc, font);
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+
+    let mut title = [0u16; 512];
+    let len = GetWindowTextW(hwnd, &mut title);
+    let mut title_rect = RECT {
+        left: scale(10, dpi),
+        top: 0,
+        right: (client.right - expand_zone).max(scale(10, dpi) + 8),
+        bottom: client.bottom,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut title[..len as usize],
+        &mut title_rect,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    let mut expand_label: Vec<u16> = "Expand to Tab".encode_utf16().collect();
+    let mut expand_rect = RECT {
+        left: client.right - expand_zone,
+        top: 0,
+        right: client.right - close_zone,
+        bottom: client.bottom,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut expand_label,
+        &mut expand_rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    let mut close_label: Vec<u16> = "×".encode_utf16().collect();
+    let mut close_rect = RECT {
+        left: client.right - close_zone,
+        top: 0,
+        right: client.right,
+        bottom: client.bottom,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut close_label,
+        &mut close_rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    let _ = SelectObject(hdc, old_font);
+    let _ = DeleteObject(font);
+    let _ = EndPaint(hwnd, &ps);
 }
 
 unsafe extern "system" fn glance_proc(
@@ -141,6 +236,11 @@ unsafe extern "system" fn glance_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            paint_header(hwnd);
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let parent =
                 windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap_or_default();
@@ -148,8 +248,7 @@ unsafe extern "system" fn glance_proc(
             let mut client = windows::Win32::Foundation::RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
             let dpi = GetDpiForWindow(hwnd);
-            let close_zone = scale(32, dpi);
-            let expand_zone = scale(140, dpi);
+            let (close_zone, expand_zone) = header_zones(client, dpi);
             let message = if x >= client.right - close_zone {
                 WM_GLANCE_CLOSE
             } else if x >= client.right - expand_zone {

@@ -1,4 +1,5 @@
 #include "engine_internal.h"
+#include "page_context.h"
 
 #include <algorithm>
 #include <chrono>
@@ -454,6 +455,34 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
     std::lock_guard<std::mutex> lock(engine->stub_mu);
     auto it = engine->views.find(view);
     return it != engine->views.end() && it->second.loading ? 1 : 0;
+}
+
+int engine_extract_page_context(
+    GorkEngine* engine,
+    GorkHwnd view,
+    uint32_t max_chars,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!out_buf || out_buf_len == 0)
+        return -1;
+    out_buf[0] = '\0';
+    if (!engine || !view)
+        return -1;
+    std::string url;
+    std::string title;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return -1;
+        url = it->second.url;
+        title = it->second.title;
+    }
+    const std::string text =
+        "Gork stub page context\nURL: " + url + "\nTitle: " + title
+        + "\nVisible text for Ask Gork extraction tests.";
+    return gork_copy_page_context(text, max_chars, out_buf, out_buf_len);
 }
 
 const char* engine_webkit_version_string(void)

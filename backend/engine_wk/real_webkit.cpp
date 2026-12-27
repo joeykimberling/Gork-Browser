@@ -7,8 +7,13 @@
 
 #include "engine_internal.h"
 #include "memory_config.h"
+#include "page_context.h"
 
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
 #  include <WebKit/WKContextConfigurationRef.h>
 #  include <WebKit/WKContextRef.h>
 #  include <WebKit/WKPageConfigurationRef.h>
@@ -20,8 +25,21 @@
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
 #  include <WebKit/WebKit2_C.h>
+#  if defined(__has_include)
+#    if __has_include(<WebKit/WKSerializedScriptValue.h>)
+#      include <WebKit/WKSerializedScriptValue.h>
+#      define GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE 1
+#    endif
+#    if __has_include(<JavaScriptCore/JavaScript.h>)
+#      include <JavaScriptCore/JavaScript.h>
+#      define GORK_HAS_JAVASCRIPTCORE 1
+#    endif
+#  endif
 #endif
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 
 #if defined(_WIN32)
@@ -42,6 +60,131 @@ std::string from_wk(WKStringRef value)
     if (n > 0)
         out.resize(n - 1);
     return out;
+}
+
+struct JsExtractWait {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+    std::string text;
+};
+
+void finish_js_wait(JsExtractWait* wait, std::string text)
+{
+    if (!wait)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(wait->mu);
+        wait->text = std::move(text);
+        wait->done = true;
+    }
+    wait->cv.notify_all();
+}
+
+bool wait_for_js(JsExtractWait* wait, uint32_t timeout_ms)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        {
+            std::unique_lock<std::mutex> lock(wait->mu);
+            if (wait->done)
+                return true;
+        }
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        std::unique_lock<std::mutex> lock(wait->mu);
+        wait->cv.wait_for(lock, std::chrono::milliseconds(10), [&] { return wait->done; });
+        if (wait->done)
+            return true;
+    }
+    std::lock_guard<std::mutex> lock(wait->mu);
+    return wait->done;
+}
+
+std::string bounded_extract_script(uint32_t max_chars)
+{
+    return std::string("(function(){try{var t=document.body?document.body.innerText:'';")
+        + "if(!t&&document.documentElement)t=document.documentElement.innerText||'';"
+        + "t=String(t||'');if(t.length>" + std::to_string(max_chars) + ")t=t.slice(0,"
+        + std::to_string(max_chars) + ");return t;}catch(e){return '';}})()";
+}
+
+#if defined(GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE) && defined(GORK_HAS_JAVASCRIPTCORE)
+void on_run_javascript(WKSerializedScriptValueRef result, WKErrorRef, void* context)
+{
+    auto* wait = static_cast<JsExtractWait*>(context);
+    std::string text;
+    if (result) {
+        JSGlobalContextRef script_context = JSGlobalContextCreate(nullptr);
+        if (script_context) {
+            JSValueRef value = WKSerializedScriptValueDeserialize(result, script_context, nullptr);
+            if (value) {
+                JSStringRef js_string = JSValueToStringCopy(script_context, value, nullptr);
+                if (js_string) {
+                    const size_t max = JSStringGetMaximumUTF8CStringSize(js_string);
+                    std::string buffer(max, '\0');
+                    const size_t n = JSStringGetUTF8CString(js_string, buffer.data(), max);
+                    if (n > 0)
+                        buffer.resize(n - 1);
+                    text = std::move(buffer);
+                    JSStringRelease(js_string);
+                }
+            }
+            JSGlobalContextRelease(script_context);
+        }
+    }
+    finish_js_wait(wait, std::move(text));
+}
+#endif
+
+void on_evaluate_javascript(WKTypeRef result, WKErrorRef, void* context)
+{
+    auto* wait = static_cast<JsExtractWait*>(context);
+    std::string text;
+    if (result && WKGetTypeID(result) == WKStringGetTypeID())
+        text = from_wk(static_cast<WKStringRef>(const_cast<void*>(result)));
+    finish_js_wait(wait, std::move(text));
+}
+
+std::string run_extract_javascript(WKPageRef page, uint32_t max_chars)
+{
+    if (!page)
+        return {};
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return {};
+
+    JsExtractWait wait;
+    const std::string script = bounded_extract_script(max_chars);
+    WKStringRef wk_script = wk_string(script);
+
+#if defined(GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE) && defined(GORK_HAS_JAVASCRIPTCORE)
+    using RunJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKSerializedScriptValueRef, WKErrorRef, void*));
+    auto run_js = reinterpret_cast<RunJsFn>(GetProcAddress(webkit, "WKPageRunJavaScriptInMainFrame"));
+    if (run_js) {
+        run_js(page, wk_script, &wait, &on_run_javascript);
+        const bool ok = wait_for_js(&wait, 2000);
+        WKRelease(wk_script);
+        return ok ? wait.text : std::string();
+    }
+#endif
+
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    if (eval_js) {
+        eval_js(page, wk_script, &wait, &on_evaluate_javascript);
+        const bool ok = wait_for_js(&wait, 2000);
+        WKRelease(wk_script);
+        return ok ? wait.text : std::string();
+    }
+
+    WKRelease(wk_script);
+    return {};
 }
 
 }  // namespace
@@ -358,6 +501,33 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
 }
 
 void engine_prepare_destroy(GorkEngine*) {}
+
+int engine_extract_page_context(
+    GorkEngine* engine,
+    GorkHwnd view,
+    uint32_t max_chars,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!out_buf || out_buf_len == 0)
+        return -1;
+    out_buf[0] = '\0';
+    if (!engine || !view)
+        return -1;
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return -1;
+
+    std::string text;
+#if defined(_WIN32)
+    if (it->second.wk_page)
+        text = run_extract_javascript(static_cast<WKPageRef>(it->second.wk_page), gork_clamp_max_chars(max_chars));
+#endif
+    if (text.empty()) {
+        text = "URL: " + it->second.url + "\nTitle: " + it->second.title;
+    }
+    return gork_copy_page_context(text, max_chars, out_buf, out_buf_len);
+}
 
 const char* engine_webkit_version_string(void)
 {

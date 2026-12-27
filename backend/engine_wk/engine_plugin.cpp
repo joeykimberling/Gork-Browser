@@ -44,6 +44,16 @@ int last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
     return engine_last_reload_bypass_cache(engine, view);
 }
 
+int extract_page_context(
+    GorkEngine* engine,
+    GorkHwnd view,
+    uint32_t max_chars,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    return engine_extract_page_context(engine, view, max_chars, out_buf, out_buf_len);
+}
+
 void stop(GorkEngine* engine, GorkHwnd view)
 {
     engine_stop_native_view(engine, view);
@@ -103,6 +113,7 @@ const GorkEngineVTable kVTable = {
     &set_adblock_domains,
     &url_is_blocked,
     &last_reload_bypass_cache,
+    &extract_page_context,
 };
 
 }  // namespace

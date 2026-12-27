@@ -303,6 +303,23 @@ int gork_backend_last_reload_bypass_cache(GorkBackend* backend, GorkHwnd view)
         backend->engine, backend->resolve(view));
 }
 
+int gork_extract_page_context(
+    GorkBackend* handle,
+    GorkHwnd view,
+    uint32_t max_chars,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!out_buf || out_buf_len == 0)
+        return -1;
+    out_buf[0] = '\0';
+    if (!handle || !handle->engine || !handle->loader.vtable()
+        || !handle->loader.vtable()->extract_page_context)
+        return -1;
+    return handle->loader.vtable()->extract_page_context(
+        handle->engine, handle->resolve(view), max_chars, out_buf, out_buf_len);
+}
+
 void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)
 {
     if (!backend)

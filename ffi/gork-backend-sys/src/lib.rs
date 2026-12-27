@@ -66,3 +66,5 @@ pub type FnSetAdblockEnabled = unsafe extern "C" fn(*mut GorkBackend, c_int);
 pub type FnAdblockEnabled = unsafe extern "C" fn(*mut GorkBackend) -> c_int;
 pub type FnSetAdblockDomains = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;
 pub type FnUrlBlocked = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;
+pub type FnExtractPageContext =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, u32, *mut c_char, u32) -> c_int;

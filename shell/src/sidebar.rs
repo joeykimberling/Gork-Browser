@@ -11,6 +11,7 @@ pub enum SidebarClick {
     Tab(TabId),
     Essential(usize),
     WorkspaceCycle,
+    AskGork,
 }
 
 /// Pixel-space sidebar hit test, including folder headers and indented tabs.
@@ -48,6 +49,14 @@ pub fn hit_test_sidebar_px(
         });
     }
     let footer_y = client_bottom_px - scale(SIDEBAR_FOOTER_DIP, dpi);
+    let ask_top = footer_y - scale(28, dpi);
+    if y_px >= ask_top
+        && y_px < footer_y
+        && x_px >= scale(8, dpi)
+        && x_px <= sidebar - scale(8, dpi)
+    {
+        return Some(SidebarClick::AskGork);
+    }
     if y_px >= footer_y {
         let dots_left = sidebar / 2 - scale(16, dpi);
         if x_px >= dots_left && x_px <= dots_left + scale(32, dpi) {

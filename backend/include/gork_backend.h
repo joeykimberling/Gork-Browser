@@ -88,6 +88,15 @@ GORK_API int gork_backend_set_adblock_domains(GorkBackend* backend, const char* 
 GORK_API int gork_backend_url_is_blocked(GorkBackend* backend, const char* url);
 GORK_API int gork_backend_last_reload_bypass_cache(GorkBackend* backend, GorkHwnd view);
 
+/* On-demand bounded page text. Call only after an explicit This Page Ask Gork action.
+   max_chars is capped at 16384. Returns bytes written excluding NUL, or -1 on error. */
+GORK_API int gork_extract_page_context(
+    GorkBackend* handle,
+    GorkHwnd view,
+    uint32_t max_chars,
+    char* out_buf,
+    uint32_t out_buf_len);
+
 #ifdef __cplusplus
 }
 #endif

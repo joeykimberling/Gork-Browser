@@ -36,6 +36,9 @@ if (-not ('GorkUiShotNative' -as [type])) {
     [void][System.Drawing.Graphics]
     [void][System.Drawing.Rectangle]
     [void][System.Drawing.Imaging.BitmapData]
+    [void][System.Threading.Thread]
+    [void][System.Threading.ManualResetEvent]
+    [void][System.Windows.Forms.Form]
     $refAsms = @(
         [AppDomain]::CurrentDomain.GetAssemblies() |
             ForEach-Object {
@@ -43,10 +46,41 @@ if (-not ('GorkUiShotNative' -as [type])) {
             } |
             Where-Object { $_ }
     ) | Select-Object -Unique
-    $winFormsLoc = [System.Windows.Forms.Form].Assembly.Location
-    $drawingLoc = [System.Drawing.Bitmap].Assembly.Location
-    if ($winFormsLoc) { $refAsms = @($refAsms + $winFormsLoc) }
-    if ($drawingLoc) { $refAsms = @($refAsms + $drawingLoc) }
+    foreach ($asm in @(
+            [object].Assembly,
+            [System.Threading.Thread].Assembly,
+            [System.Threading.ManualResetEvent].Assembly,
+            [System.Windows.Forms.Form].Assembly,
+            [System.Drawing.Bitmap].Assembly
+        )) {
+        try {
+            if ($asm.Location) { $refAsms = @($refAsms + $asm.Location) }
+        }
+        catch { }
+    }
+    $runtimeDir = $null
+    try { $runtimeDir = [System.IO.Path]::GetDirectoryName([object].Assembly.Location) } catch { }
+    if (-not $runtimeDir) {
+        try { $runtimeDir = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory() } catch { }
+    }
+    if ($runtimeDir) {
+        foreach ($name in @(
+                'System.Private.CoreLib.dll',
+                'System.Runtime.dll',
+                'System.Threading.dll',
+                'System.Threading.Thread.dll',
+                'System.Collections.dll',
+                'System.Windows.Forms.dll',
+                'System.Windows.Forms.Primitives.dll',
+                'System.Drawing.dll',
+                'System.Drawing.Common.dll',
+                'System.Drawing.Primitives.dll',
+                'System.Private.Windows.Core.dll'
+            )) {
+            $candidate = Join-Path $runtimeDir $name
+            if (Test-Path -LiteralPath $candidate) { $refAsms = @($refAsms + $candidate) }
+        }
+    }
     $refAsms = @($refAsms | Select-Object -Unique)
     Add-Type -ReferencedAssemblies $refAsms -TypeDefinition @"
 using System;
@@ -149,13 +183,13 @@ public sealed class GorkUiShotBackdrop {
     private readonly ManualResetEvent _ready = new ManualResetEvent(false);
     private Exception _startError;
     public Form Form { get; private set; }
-    public Thread Thread { get; private set; }
+    public Thread StaThread { get; private set; }
     public IntPtr Handle { get; private set; }
     public bool Visible { get; private set; }
 
     public void Start(string wallpaperPath, int x, int y, int width, int height) {
         if (string.IsNullOrEmpty(wallpaperPath)) throw new ArgumentNullException("wallpaperPath");
-        Thread = new Thread(() => {
+        StaThread = new Thread(() => {
             try {
                 using (Image loaded = Image.FromFile(wallpaperPath)) {
                     _image = new Bitmap(loaded);
@@ -185,9 +219,9 @@ public sealed class GorkUiShotBackdrop {
                 _ready.Set();
             }
         });
-        Thread.IsBackground = true;
-        Thread.SetApartmentState(ApartmentState.STA);
-        Thread.Start();
+        StaThread.IsBackground = true;
+        StaThread.SetApartmentState(ApartmentState.STA);
+        StaThread.Start();
         if (!_ready.WaitOne(10000)) {
             throw new TimeoutException("Wallpaper backdrop form did not become visible");
         }
@@ -211,8 +245,8 @@ public sealed class GorkUiShotBackdrop {
             }
         }
         catch { }
-        if (Thread != null && Thread.IsAlive) {
-            Thread.Join(3000);
+        if (StaThread != null && StaThread.IsAlive) {
+            StaThread.Join(3000);
         }
         try {
             if (_image != null) {
@@ -547,7 +581,7 @@ function Stop-CiBackdrop {
     Write-CaptureLog "stopping wallpaper backdrop"
     if ($script:BackdropHost) {
         $form = $script:BackdropHost.Form
-        $thread = $script:BackdropHost.Thread
+        $thread = $script:BackdropHost.StaThread
         if ($form) {
             try {
                 [void]$form.BeginInvoke([Action] { $form.Close() })

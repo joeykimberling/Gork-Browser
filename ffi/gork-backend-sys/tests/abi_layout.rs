@@ -6,7 +6,11 @@ use gork_backend_sys::{
 
 #[test]
 fn abi_version_matches_header() {
-    assert_eq!(GORK_BACKEND_ABI_VERSION, 1);
+    assert_eq!(GORK_BACKEND_ABI_VERSION, 2);
+    let header = include_str!("../../../backend/include/gork_backend.h");
+    assert!(header.contains("#define GORK_BACKEND_ABI_VERSION 2"));
+    let engine = include_str!("../../../backend/include/gork_engine.h");
+    assert!(engine.contains("#define GORK_ENGINE_ABI_VERSION 2"));
 }
 
 #[test]

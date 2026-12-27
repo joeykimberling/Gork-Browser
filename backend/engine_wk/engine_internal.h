@@ -3,8 +3,10 @@
 #include "adblock.h"
 #include "gork_engine.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,10 +37,16 @@ struct EngineView {
 };
 
 #if !defined(GORK_USE_STUB_WEBKIT)
+struct MemoryCacheGate {
+    std::atomic<bool> destroying{false};
+    std::atomic<int> pending{0};
+};
+
 struct EngineWebKitShared {
     void* context = nullptr;
     void* data_store = nullptr;
     void* preferences = nullptr;
+    std::shared_ptr<MemoryCacheGate> cache_gate;
 };
 #endif
 

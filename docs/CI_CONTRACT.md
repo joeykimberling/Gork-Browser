@@ -16,6 +16,9 @@ those workflows should call. Do not assume extra flags.
 Place both DLLs next to `gork-browser.exe`. The shell loads them with
 `LoadLibrary`; it does not link them at compile time.
 
+Backend and engine ABI version is `2` (`GORK_BACKEND_ABI_VERSION` and
+`GORK_ENGINE_ABI_VERSION`). Runtime checks reject ABI version `1`.
+
 Default profile directory when `--user-data-dir` is omitted:
 `%LOCALAPPDATA%\GorkBrowser`.
 

@@ -47,6 +47,7 @@
 #  endif
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -539,13 +540,65 @@ bool ensure_shared_webkit(GorkEngine* engine)
     engine->webkit.context = const_cast<void*>(static_cast<const void*>(context));
     engine->webkit.data_store = const_cast<void*>(static_cast<const void*>(store));
     engine->webkit.preferences = const_cast<void*>(static_cast<const void*>(prefs));
+    if (!engine->webkit.cache_gate)
+        engine->webkit.cache_gate = std::make_shared<MemoryCacheGate>();
     return context && store && prefs;
+}
+
+constexpr uint32_t kMemoryCacheDrainTimeoutMs = 500;
+
+struct MemoryCacheRemovalCookie {
+    std::shared_ptr<MemoryCacheGate> gate;
+};
+
+void pump_pending_messages(bool& saw_quit, WPARAM& quit_wparam)
+{
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            saw_quit = true;
+            quit_wparam = msg.wParam;
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+void drain_memory_cache_removals(GorkEngine* engine)
+{
+    if (!engine || !engine->webkit.cache_gate)
+        return;
+    bool saw_quit = false;
+    WPARAM quit_wparam = 0;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kMemoryCacheDrainTimeoutMs);
+    while (engine->webkit.cache_gate->pending.load(std::memory_order_acquire) > 0
+           && std::chrono::steady_clock::now() < deadline) {
+        pump_pending_messages(saw_quit, quit_wparam);
+        if (engine->webkit.cache_gate->pending.load(std::memory_order_acquire) <= 0)
+            break;
+        Sleep(1);
+    }
+    if (saw_quit)
+        PostQuitMessage(static_cast<int>(quit_wparam));
+}
+
+void mark_webkit_destroying(GorkEngine* engine)
+{
+    if (!engine)
+        return;
+    if (!engine->webkit.cache_gate)
+        engine->webkit.cache_gate = std::make_shared<MemoryCacheGate>();
+    engine->webkit.cache_gate->destroying.store(true, std::memory_order_release);
 }
 
 void release_shared_webkit(GorkEngine* engine)
 {
     if (!engine)
         return;
+    mark_webkit_destroying(engine);
+    drain_memory_cache_removals(engine);
     if (engine->webkit.preferences) {
         WKRelease(static_cast<WKPreferencesRef>(engine->webkit.preferences));
         engine->webkit.preferences = nullptr;
@@ -586,11 +639,46 @@ bool any_view_awake(GorkEngine* engine)
     return false;
 }
 
-void on_memory_caches_removed(void*) {}
+void on_memory_caches_removed(void* context)
+{
+    std::unique_ptr<MemoryCacheRemovalCookie> cookie(
+        static_cast<MemoryCacheRemovalCookie*>(context));
+    if (!cookie || !cookie->gate)
+        return;
+    cookie->gate->pending.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+void start_memory_cache_removal(GorkEngine* engine, WKWebsiteDataStoreRef store)
+{
+    if (!engine || !store)
+        return;
+    if (!engine->webkit.cache_gate)
+        engine->webkit.cache_gate = std::make_shared<MemoryCacheGate>();
+    auto gate = engine->webkit.cache_gate;
+    if (gate->destroying.load(std::memory_order_acquire))
+        return;
+    int expected = 0;
+    if (!gate->pending.compare_exchange_strong(
+            expected, 1, std::memory_order_acq_rel, std::memory_order_acquire))
+        return;
+    if (gate->destroying.load(std::memory_order_acquire)) {
+        gate->pending.store(0, std::memory_order_release);
+        return;
+    }
+
+    // Pinned WKWebsiteDataStoreRef.h requires a callback; WebKit always invokes
+    // it. The cookie holds a shared gate so completion never touches a dangling
+    // GorkEngine*, and teardown drains this IPC before the plugin DLL unloads.
+    auto* cookie = new MemoryCacheRemovalCookie{gate};
+    WKWebsiteDataStoreRemoveMemoryCaches(store, cookie, &on_memory_caches_removed);
+}
 
 void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
 {
     if (!engine)
+        return;
+    if (engine->webkit.cache_gate
+        && engine->webkit.cache_gate->destroying.load(std::memory_order_acquire))
         return;
     const auto memory = gork::WebKitMemoryConfig::defaults();
     if (!memory.idle_trim_enabled)
@@ -619,8 +707,7 @@ void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
     if (!clear_resource_caches)
         return;
 
-    if (WKWebsiteDataStoreRef store = shared_store(engine))
-        WKWebsiteDataStoreRemoveMemoryCaches(store, nullptr, &on_memory_caches_removed);
+    start_memory_cache_removal(engine, shared_store(engine));
 }
 
 }  // namespace
@@ -965,7 +1052,6 @@ void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)
     }
     if (hwnd)
         ShowWindow(hwnd, SW_HIDE);
-    trim_webkit_memory(engine, true);
 #endif
 }
 
@@ -996,7 +1082,15 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
     return it != engine->views.end() && it->second.loading ? 1 : 0;
 }
 
-void engine_prepare_destroy(GorkEngine*) {}
+void engine_prepare_destroy(GorkEngine* engine)
+{
+#if defined(_WIN32)
+    mark_webkit_destroying(engine);
+    drain_memory_cache_removals(engine);
+#else
+    (void)engine;
+#endif
+}
 
 void engine_release_shared(GorkEngine* engine)
 {

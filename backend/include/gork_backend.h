@@ -23,7 +23,7 @@ typedef void* GorkHwnd;
 #  define GORK_API
 #endif
 
-#define GORK_BACKEND_ABI_VERSION 1
+#define GORK_BACKEND_ABI_VERSION 2
 
 typedef struct GorkBackend GorkBackend;
 

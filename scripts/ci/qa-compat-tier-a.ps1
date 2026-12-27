@@ -186,13 +186,153 @@ try {
         Add-QaCase -Summary $summary -Id 'A-CYCLES' -Status 'pass' -Reason "cycles=$cycles"
     }
 
+    $ramStatus = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
+    $summary.ram.status = $ramStatus
+
     $pids = Get-QaDescendantPids -RootPid $proc.Id
     $sample = @(Get-QaProcessSample -Pids $pids)
-    $summary.ram.single_tab_tree_pws_mib = Get-QaMetricSum -Rows $sample -Property private_working_set_mib
-    $summary.ram.status = $(if (Test-GorkRamBaselineReady) { 'pending' } else { 'record_only' })
-    Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @(
-        @{ id = 'R2'; name = 'active_single_tab'; sampled_at = Get-QaNow; processes = $sample; status = $summary.ram.status }
+    $singleTotals = Get-QaRamRoleTotals -Rows $sample
+    $summary.ram.single_tab_tree_pws_mib = $singleTotals.tree_total.private_working_set_mib
+    $summary.ram.single_tab_shell_pws_mib = $singleTotals.shell.private_working_set_mib
+    $summary.ram.single_tab_tree_ws_mib = $singleTotals.tree_total.working_set_mib
+    $summary.ram.single_tab_tree_private_bytes_mib = $singleTotals.tree_total.private_bytes_mib
+    $singleCkpt = @{
+        id         = 'R2'
+        name       = 'active_single_tab'
+        sampled_at = Get-QaNow
+        processes  = $sample
+        totals     = $singleTotals
+        tab_count  = 1
+        mode       = $mode
+        status     = $ramStatus
+    }
+
+    # Record-only 5-tab RAM checkpoint (R3). Launch a fresh fixture instance so
+    # the post-cycle process cannot disappear under the sample. Opening extra
+    # tabs or sampling RAM must never fail the job.
+    $tabsOpened = 0
+    $openNotes = New-Object System.Collections.Generic.List[string]
+    $multiSample = @()
+    $multiTotals = Get-QaRamRoleTotals -Rows @()
+    $r3ExitCode = $null
+    Stop-QaBrowserTree -RootPid $proc.Id
+    $r3Profile = Join-Path $repo 'qa-profile-tiera-r3'
+    $proc = Start-QaBrowser -Exe $exe -UserDataDir $r3Profile -Url $url
+    $hwnd = Find-QaMainWindow -ProcessId $proc.Id -TimeoutSec 30
+    $serveUntil = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $serveUntil) {
+        Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not (Test-QaBrowserAlive -Process $proc)) {
+        $r3ExitCode = Get-QaBrowserExitCode -Process $proc
+        $openNotes.Add("R3 launch exited before tab opens; exit_code=$r3ExitCode") | Out-Null
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 multi_tab_5 launch exited early; exit_code=$r3ExitCode"
+    }
+    elseif (-not $hwnd) {
+        $openNotes.Add('R3 launch produced no main window') | Out-Null
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'WARNING: R3 multi_tab_5 launch produced no main window'
+        $tabsOpened = 1
+    }
+    else {
+        $tabsOpened = 1
+        for ($tabIndex = 2; $tabIndex -le 5; $tabIndex++) {
+            if (-not (Test-QaBrowserAlive -Process $proc)) {
+                $r3ExitCode = Get-QaBrowserExitCode -Process $proc
+                $openNotes.Add("process exited before opening tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened") | Out-Null
+                Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 process exited before tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened"
+                break
+            }
+            try {
+                Send-QaCtrlT -Hwnd $hwnd
+            }
+            catch {
+                $openNotes.Add("tab ${tabIndex}: Ctrl+T failed: $($_.Exception.Message)") | Out-Null
+                Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 Ctrl+T failed for tab ${tabIndex}: $($_.Exception.Message)"
+                break
+            }
+            $serveUntil = (Get-Date).AddSeconds(1)
+            while ((Get-Date) -lt $serveUntil) {
+                Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+                Start-Sleep -Milliseconds 100
+            }
+            if (-not (Test-QaBrowserAlive -Process $proc)) {
+                $r3ExitCode = Get-QaBrowserExitCode -Process $proc
+                $openNotes.Add("process exited after Ctrl+T for tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened") | Out-Null
+                Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 process exited after Ctrl+T for tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened"
+                break
+            }
+            $navigated = $false
+            try {
+                $navigated = [bool](Navigate-QaActiveTab -Hwnd $hwnd -Url $url)
+            }
+            catch {
+                $openNotes.Add("tab ${tabIndex}: navigate failed: $($_.Exception.Message)") | Out-Null
+            }
+            if (-not $navigated) {
+                $openNotes.Add("tab ${tabIndex}: omnibar navigate to fixture did not confirm") | Out-Null
+            }
+            $serveUntil = (Get-Date).AddSeconds(2)
+            while ((Get-Date) -lt $serveUntil) {
+                Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+                Start-Sleep -Milliseconds 100
+            }
+            if (-not (Test-QaBrowserAlive -Process $proc)) {
+                $r3ExitCode = Get-QaBrowserExitCode -Process $proc
+                $openNotes.Add("process exited after navigating tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened") | Out-Null
+                Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 process exited after navigating tab ${tabIndex}; exit_code=$r3ExitCode tabs_opened=$tabsOpened"
+                break
+            }
+            $tabsOpened++
+        }
+    }
+    $settleUntil = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $settleUntil) {
+        Serve-PendingFixtures -Listener $listener -Root $fixtureRoot -Log $log -ResultPath $resultPath
+        Start-Sleep -Milliseconds 100
+    }
+    if (Test-QaBrowserAlive -Process $proc) {
+        $multiPids = Get-QaDescendantPids -RootPid $proc.Id
+        $multiSample = @(Get-QaProcessSample -Pids $multiPids)
+        $multiTotals = Get-QaRamRoleTotals -Rows $multiSample
+        if ($multiSample.Count -eq 0 -or [double]$multiTotals.tree_total.private_working_set_mib -le 0) {
+            $openNotes.Add('live process tree sample was empty or zero PWS') | Out-Null
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'WARNING: R3 multi_tab_5 sampled a live process but PWS was empty or zero'
+        }
+        if ($tabsOpened -ne 5) {
+            $openNotes.Add("tabs_opened=$tabsOpened; expected 5 live tabs") | Out-Null
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 multi_tab_5 tabs_opened=$tabsOpened expected=5"
+        }
+    }
+    else {
+        $r3ExitCode = Get-QaBrowserExitCode -Process $proc
+        $openNotes.Add("process exited before 5-tab sample; exit_code=$r3ExitCode tabs_opened=$tabsOpened") | Out-Null
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message "WARNING: R3 process exited before 5-tab sample; exit_code=$r3ExitCode tabs_opened=$tabsOpened"
+    }
+    $summary.ram.multi_tab_5_tree_pws_mib = $multiTotals.tree_total.private_working_set_mib
+    $summary.ram.multi_tab_5_shell_pws_mib = $multiTotals.shell.private_working_set_mib
+    $summary.ram.multi_tab_5_tree_ws_mib = $multiTotals.tree_total.working_set_mib
+    $summary.ram.multi_tab_5_tree_private_bytes_mib = $multiTotals.tree_total.private_bytes_mib
+    $multiCkpt = @{
+        id              = 'R3'
+        name            = 'multi_tab_5'
+        sampled_at      = Get-QaNow
+        processes       = $multiSample
+        totals          = $multiTotals
+        tab_count       = 5
+        tabs_opened     = $tabsOpened
+        process_alive   = [bool](Test-QaBrowserAlive -Process $proc)
+        exit_code       = $r3ExitCode
+        mode            = $mode
+        status          = 'record_only'
+        notes           = @($openNotes.ToArray())
+    }
+    Write-QaRamMetrics -ArtifactRoot $ArtifactRoot -Summary $summary -Checkpoints @($singleCkpt, $multiCkpt)
+    Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message (
+        "tier-a ram record_only: 1-tab pws=$($summary.ram.single_tab_tree_pws_mib) ws=$($summary.ram.single_tab_tree_ws_mib) private=$($summary.ram.single_tab_tree_private_bytes_mib); " +
+        "5-tab pws=$($summary.ram.multi_tab_5_tree_pws_mib) shell_pws=$($summary.ram.multi_tab_5_shell_pws_mib) ws=$($summary.ram.multi_tab_5_tree_ws_mib) private=$($summary.ram.multi_tab_5_tree_private_bytes_mib) tabs_opened=$tabsOpened alive=$([bool](Test-QaBrowserAlive -Process $proc)) exit_code=$r3ExitCode mode=$mode"
     )
+    Add-QaCase -Summary $summary -Id 'A-RAM' -Status 'record_only' -Reason "1-tab/5-tab RAM recorded; tabs_opened=$tabsOpened mode=$mode" -Evidence @('ram-metrics.json')
 
     Stop-QaBrowserTree -RootPid $proc.Id
     Stop-QaHttpListener -Listener $listener

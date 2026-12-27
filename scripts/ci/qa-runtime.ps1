@@ -35,7 +35,13 @@ function New-QaSummary {
             cold_idle_60s_shell_pws_mib = $null
             cold_idle_60s_tree_pws_mib  = $null
             single_tab_tree_pws_mib     = $null
+            single_tab_shell_pws_mib    = $null
+            single_tab_tree_ws_mib      = $null
+            single_tab_tree_private_bytes_mib = $null
             multi_tab_5_tree_pws_mib    = $null
+            multi_tab_5_shell_pws_mib   = $null
+            multi_tab_5_tree_ws_mib     = $null
+            multi_tab_5_tree_private_bytes_mib = $null
             post_close_tree_pws_mib     = $null
             reclaimed_fraction          = $null
             baseline_id                 = $null
@@ -117,15 +123,47 @@ function Write-QaRamMetrics {
     ($metrics | ConvertTo-Json -Depth 8) | Set-Content -Path (Join-Path $ArtifactRoot 'ram-metrics.json') -Encoding utf8
 }
 
+function Get-QaPrivateWorkingSetBytesByPid {
+    # Query Win32_PerfRawData_PerfProc_Process once per sample so every PID in
+    # the tree sees the same WorkingSetPrivate snapshot (Task Manager Memory).
+    $map = @{}
+    try {
+        $perfRows = @(Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -ErrorAction Stop)
+        foreach ($row in $perfRows) {
+            if ($null -eq $row) { continue }
+            $procId = 0
+            try { $procId = [int]$row.IDProcess } catch { continue }
+            if ($procId -le 0) { continue }
+            if ($null -eq $row.WorkingSetPrivate) { continue }
+            $map[$procId] = [uint64]$row.WorkingSetPrivate
+        }
+    }
+    catch {
+        # Leave the map empty so callers fall back to WorkingSet64.
+    }
+    return ,$map
+}
+
 function Get-QaProcessSample {
     param([int[]]$Pids)
     $rows = @()
+    $pwsByPid = Get-QaPrivateWorkingSetBytesByPid
     foreach ($procId in $Pids) {
         $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
         if (-not $p) { continue }
-        $ws = [math]::Round(($p.WorkingSet64 / 1MB), 3)
-        $priv = [math]::Round(($p.PrivateMemorySize64 / 1MB), 3)
+        $wsBytes = [uint64]$p.WorkingSet64
+        $privBytes = [uint64]$p.PrivateMemorySize64
+        $ws = [math]::Round(($wsBytes / 1MB), 3)
+        $priv = [math]::Round(($privBytes / 1MB), 3)
         $peak = [math]::Round(($p.PeakWorkingSet64 / 1MB), 3)
+        $lookupId = [int]$p.Id
+        $pwsSource = 'WorkingSet64_fallback'
+        $pwsBytes = $wsBytes
+        if ($pwsByPid.ContainsKey($lookupId)) {
+            $pwsBytes = [uint64]$pwsByPid[$lookupId]
+            $pwsSource = 'WorkingSetPrivate'
+        }
+        $pws = [math]::Round(($pwsBytes / 1MB), 3)
         $role = 'other'
         if ($p.ProcessName -eq 'gork-browser') { $role = 'shell' }
         elseif ($p.ProcessName -like 'WebKit*') { $role = 'webkit_children' }
@@ -133,10 +171,11 @@ function Get-QaProcessSample {
             pid                      = $p.Id
             name                     = "$($p.ProcessName).exe"
             role                     = $role
-            private_working_set_mib  = $priv
+            private_working_set_mib  = $pws
             working_set_mib          = $ws
             private_bytes_mib        = $priv
             peak_working_set_mib     = $peak
+            pws_source               = $pwsSource
         }
     }
     return @($rows)
@@ -150,6 +189,30 @@ function Get-QaMetricSum {
     $values = @($Rows | ForEach-Object { $_.$Property } | Where-Object { $null -ne $_ })
     if ($values.Count -eq 0) { return 0 }
     return ($values | Measure-Object -Sum).Sum
+}
+
+function Get-QaRamRoleTotals {
+    param([object[]]$Rows)
+    $sample = @($Rows)
+    $shellRows = @($sample | Where-Object { $_.role -eq 'shell' })
+    $webkitRows = @($sample | Where-Object { $_.role -eq 'webkit_children' })
+    $otherRows = @($sample | Where-Object { $_.role -eq 'other' })
+    $roles = @{
+        shell           = $shellRows
+        webkit_children = $webkitRows
+        other           = $otherRows
+        tree_total      = $sample
+    }
+    $totals = @{}
+    foreach ($roleName in @('shell', 'webkit_children', 'other', 'tree_total')) {
+        $roleRows = @($roles[$roleName])
+        $totals[$roleName] = @{
+            private_working_set_mib = (Get-QaMetricSum -Rows $roleRows -Property private_working_set_mib)
+            working_set_mib         = (Get-QaMetricSum -Rows $roleRows -Property working_set_mib)
+            private_bytes_mib       = (Get-QaMetricSum -Rows $roleRows -Property private_bytes_mib)
+        }
+    }
+    return $totals
 }
 
 # HttpListener has no Pending() method. Keep one outstanding GetContextAsync
@@ -253,19 +316,28 @@ public static class GorkQaWin {
     public const uint WM_GETTEXT = 0x000D;
     public const uint WM_GETTEXTLENGTH = 0x000E;
     public const uint WM_COMMAND = 0x0111;
+    public const uint WM_KEYDOWN = 0x0100;
     public const uint BM_CLICK = 0x00F5;
     public const int BN_CLICKED = 0;
     public const int SW_RESTORE = 9;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const byte VK_SHIFT = 0x10;
     public const byte VK_CONTROL = 0x11;
+    public const byte VK_RETURN = 0x0D;
     public const byte VK_F = 0x46;
+    public const byte VK_T = 0x54;
     public static void SendCtrlShiftF() {
         keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
         keybd_event(VK_SHIFT, 0, 0, UIntPtr.Zero);
         keybd_event(VK_F, 0, 0, UIntPtr.Zero);
         keybd_event(VK_F, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+    }
+    public static void SendCtrlT() {
+        keybd_event(VK_CONTROL, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_T, 0, 0, UIntPtr.Zero);
+        keybd_event(VK_T, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
         keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 }
@@ -332,7 +404,34 @@ function Start-QaBrowser {
         $start.RedirectStandardOutput = "$LogPath.stdout.txt"
         $start.NoNewWindow = $false
     }
-    return Start-Process @start
+    $started = Start-Process @start
+    # Cache the process handle immediately so later HasExited/ExitCode reads stay reliable.
+    try { $null = $started.Handle } catch { }
+    return $started
+}
+
+function Test-QaBrowserAlive {
+    param($Process)
+    if (-not $Process) { return $false }
+    $procId = 0
+    try { $procId = [int]$Process.Id } catch { return $false }
+    if ($procId -le 0) { return $false }
+    $live = Get-Process -Id $procId -ErrorAction SilentlyContinue
+    return [bool]$live
+}
+
+function Get-QaBrowserExitCode {
+    param($Process)
+    if (-not $Process) { return $null }
+    try {
+        $Process.Refresh()
+        if ($Process.HasExited) { return [int]$Process.ExitCode }
+    }
+    catch { }
+    if (-not (Test-QaBrowserAlive -Process $Process)) {
+        try { return [int]$Process.ExitCode } catch { return $null }
+    }
+    return $null
 }
 
 function Invoke-QaCapture {
@@ -493,6 +592,67 @@ function Send-QaCtrlShiftF {
     param([long]$Hwnd)
     Invoke-QaFocusWindow -Hwnd $Hwnd
     [GorkQaWin]::SendCtrlShiftF()
+}
+
+function Send-QaCtrlT {
+    param([long]$Hwnd)
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    Invoke-QaFocusWindow -Hwnd $Hwnd
+    [GorkQaWin]::SendCtrlT()
+}
+
+function Send-QaEnter {
+    param([long]$Hwnd)
+    if ($Hwnd -le 0) { return }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    Invoke-QaFocusWindow -Hwnd $Hwnd
+    # The shell navigates from the omnibar on WM_KEYDOWN VK_RETURN.
+    [void][GorkQaWin]::PostMessage([IntPtr]$Hwnd, [GorkQaWin]::WM_KEYDOWN, [IntPtr][GorkQaWin]::VK_RETURN, [IntPtr]::Zero)
+}
+
+function Navigate-QaActiveTab {
+    param(
+        [long]$Hwnd,
+        [Parameter(Mandatory = $true)][string]$Url
+    )
+    if ($Hwnd -le 0) { return $false }
+    if (-not (Set-QaControlText -ParentHwnd $Hwnd -ControlId 1001 -Text $Url)) {
+        return $false
+    }
+    Send-QaEnter -Hwnd $Hwnd
+    Start-Sleep -Milliseconds 250
+    return $true
+}
+
+function Open-QaNewTab {
+    param([long]$Hwnd)
+    if ($Hwnd -le 0) { return $false }
+    if (-not ('GorkQaWin' -as [type])) {
+        [void](Find-QaMainWindow -ProcessId 0 -TimeoutSec 1)
+    }
+    # NEW_TAB_BUTTON is Win32 control id 1004; WM_COMMAND LOWORD is the id.
+    $opened = $false
+    try {
+        $opened = [bool](Invoke-QaClickControl -ParentHwnd $Hwnd -ControlId 1004)
+    }
+    catch {
+        $opened = $false
+    }
+    if (-not $opened) {
+        try {
+            Send-QaCtrlT -Hwnd $Hwnd
+            $opened = $true
+        }
+        catch {
+            return $false
+        }
+    }
+    Start-Sleep -Milliseconds 350
+    return $opened
 }
 
 function Set-QaControlText {

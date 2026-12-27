@@ -5,7 +5,18 @@ name: ui-screenshots
 
 on:
   workflow_dispatch:
+    inputs:
+      fail_on_blank_split_pane:
+        description: Fail capture if a Split View pane is single-color
+        required: false
+        type: boolean
+        default: false
   pull_request:
+    paths:
+      - '.github/workflows/ui-screenshots.yml'
+      - 'scripts/ci/capture-ui-screenshots.ps1'
+  push:
+    branches: [main]
     paths:
       - '.github/workflows/ui-screenshots.yml'
       - 'scripts/ci/capture-ui-screenshots.ps1'
@@ -109,10 +120,15 @@ jobs:
       - name: Capture UI screenshots
         timeout-minutes: 5
         shell: pwsh
+        env:
+          GORK_FAIL_ON_BLANK_SPLIT_PANE: ${{ github.event.inputs.fail_on_blank_split_pane || 'false' }}
         run: |
+          $failOnBlank = $false
+          if ($env:GORK_FAIL_ON_BLANK_SPLIT_PANE -match '^(1|true|yes|on)$') { $failOnBlank = $true }
           ./scripts/ci/capture-ui-screenshots.ps1 `
             -Exe "$pwd\dist\gork-browser-win-x64\gork-browser.exe" `
-            -OutDir "$pwd\ui-screenshots"
+            -OutDir "$pwd\ui-screenshots" `
+            -FailOnBlankSplitPane:$failOnBlank
 
       - name: Upload ui-preview-screenshots
         if: always()
@@ -126,7 +142,7 @@ jobs:
           retention-days: 14
 
       - name: Publish ui-preview-latest prerelease
-        if: success() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+        if: github.event_name != 'pull_request' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

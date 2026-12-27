@@ -17,7 +17,8 @@
 param(
     [string]$Exe = '',
     [string]$OutDir = '',
-    [string]$PackageRoot = ''
+    [string]$PackageRoot = '',
+    [switch]$FailOnBlankSplitPane
 )
 
 $ErrorActionPreference = 'Stop'
@@ -728,6 +729,124 @@ function Get-BitmapStats {
     }
 }
 
+function Get-SplitContentRects {
+    param([long]$MainHwnd)
+    $window = Get-HwndRect -Hwnd ([IntPtr]$MainHwnd)
+    if (-not $window) { throw "GetWindowRect failed for split-pane analysis" }
+    $sidebarRight = $window.Left
+    $contentTop = $window.Top + 28
+    $strip = [GorkUiShotNative]::GetDlgItem([IntPtr]$MainHwnd, 1002)
+    if ($strip -ne [IntPtr]::Zero -and [GorkUiShotNative]::IsWindowVisible($strip)) {
+        $stripRect = Get-HwndRect -Hwnd $strip
+        if ($stripRect -and ($stripRect.Right - $stripRect.Left) -gt 8) {
+            $sidebarRight = $stripRect.Right
+            if ($stripRect.Top -gt $contentTop) { $contentTop = $stripRect.Top }
+        }
+    }
+    $contentLeft = [Math]::Max($window.Left, $sidebarRight)
+    $contentRight = $window.Right
+    $contentBottom = $window.Bottom
+    $contentWidth = [Math]::Max(2, $contentRight - $contentLeft)
+    $mid = $contentLeft + [int]($contentWidth / 2)
+    $inset = 4
+    return [pscustomobject]@{
+        LeftPane = [pscustomobject]@{
+            Left   = $contentLeft + $inset
+            Top    = $contentTop + $inset
+            Right  = [Math]::Max($contentLeft + $inset + 1, $mid - $inset)
+            Bottom = [Math]::Max($contentTop + $inset + 1, $contentBottom - $inset)
+        }
+        RightPane = [pscustomobject]@{
+            Left   = [Math]::Min($contentRight - $inset - 1, $mid + $inset)
+            Top    = $contentTop + $inset
+            Right  = $contentRight - $inset
+            Bottom = [Math]::Max($contentTop + $inset + 1, $contentBottom - $inset)
+        }
+        SidebarRight = $sidebarRight
+        ContentLeft  = $contentLeft
+    }
+}
+
+function Measure-BitmapPane {
+    param(
+        [System.Drawing.Bitmap]$Bitmap,
+        [int]$OriginX,
+        [int]$OriginY,
+        $PaneRect,
+        [double]$SingleColorThreshold = 0.95
+    )
+    $x = [Math]::Max(0, $PaneRect.Left - $OriginX)
+    $y = [Math]::Max(0, $PaneRect.Top - $OriginY)
+    $right = [Math]::Min($Bitmap.Width, $PaneRect.Right - $OriginX)
+    $bottom = [Math]::Min($Bitmap.Height, $PaneRect.Bottom - $OriginY)
+    $w = [Math]::Max(1, $right - $x)
+    $h = [Math]::Max(1, $bottom - $y)
+    if (($x + $w) -gt $Bitmap.Width) { $w = [Math]::Max(1, $Bitmap.Width - $x) }
+    if (($y + $h) -gt $Bitmap.Height) { $h = [Math]::Max(1, $Bitmap.Height - $y) }
+    $cropRect = New-Object System.Drawing.Rectangle $x, $y, $w, $h
+    $crop = $Bitmap.Clone($cropRect, $Bitmap.PixelFormat)
+    try {
+        $stats = Get-BitmapStats -Bitmap $crop
+    }
+    finally {
+        $crop.Dispose()
+    }
+    $single = ([double]$stats.dominant_ratio -gt $SingleColorThreshold)
+    return [ordered]@{
+        left            = $PaneRect.Left
+        top             = $PaneRect.Top
+        width           = [Math]::Max(1, $PaneRect.Right - $PaneRect.Left)
+        height          = [Math]::Max(1, $PaneRect.Bottom - $PaneRect.Top)
+        unique_colors   = $stats.unique_colors
+        dominant_ratio  = $stats.dominant_ratio
+        variance        = $stats.variance
+        luminance_mean  = $stats.luminance_mean
+        single_color    = [bool]$single
+        blank           = [bool]($stats.blank -or $single)
+    }
+}
+
+function Measure-SplitViewPanes {
+    param(
+        [long]$MainHwnd,
+        [string]$PngPath,
+        $ShotRecord
+    )
+    $threshold = 0.95
+    $rects = Get-SplitContentRects -MainHwnd $MainHwnd
+    $originX = 0
+    $originY = 0
+    if ($ShotRecord.method -eq 'copyfromscreen' -and $ShotRecord.capture_rect) {
+        $originX = [int]$ShotRecord.capture_rect.left
+        $originY = [int]$ShotRecord.capture_rect.top
+    }
+    else {
+        $window = Get-HwndRect -Hwnd ([IntPtr]$MainHwnd)
+        if ($window) {
+            $originX = $window.Left
+            $originY = $window.Top
+        }
+    }
+    $bmp = [System.Drawing.Bitmap]::FromFile($PngPath)
+    try {
+        $left = Measure-BitmapPane -Bitmap $bmp -OriginX $originX -OriginY $originY -PaneRect $rects.LeftPane -SingleColorThreshold $threshold
+        $right = Measure-BitmapPane -Bitmap $bmp -OriginX $originX -OriginY $originY -PaneRect $rects.RightPane -SingleColorThreshold $threshold
+    }
+    finally {
+        $bmp.Dispose()
+    }
+    $any = [bool]($left.single_color -or $right.single_color -or $left.blank -or $right.blank)
+    Write-CaptureLog ("split-view panes left=unique:{0} dominant:{1} variance:{2} single:{3} blank:{4} right=unique:{5} dominant:{6} variance:{7} single:{8} blank:{9}" -f $left.unique_colors, $left.dominant_ratio, $left.variance, $left.single_color, $left.blank, $right.unique_colors, $right.dominant_ratio, $right.variance, $right.single_color, $right.blank)
+    return [ordered]@{
+        left                      = $left
+        right                     = $right
+        any_single_color          = $any
+        threshold_dominant_ratio  = $threshold
+        sidebar_right             = $rects.SidebarRight
+        content_left              = $rects.ContentLeft
+    }
+}
+
 function New-PrintWindowBitmap {
     param([IntPtr]$Hwnd)
     $runspace = [runspacefactory]::CreateRunspace()
@@ -1056,6 +1175,9 @@ if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) {
     throw "gork-browser.exe not found. Pass -Exe or stage dist\gork-browser-win-x64 first."
 }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
+if (-not $FailOnBlankSplitPane -and $env:GORK_FAIL_ON_BLANK_SPLIT_PANE -match '^(1|true|yes|on)$') {
+    $FailOnBlankSplitPane = $true
+}
 
 if (Test-Path -LiteralPath $OutDir) {
     Get-ChildItem -LiteralPath $OutDir -Force | Remove-Item -Recurse -Force
@@ -1203,7 +1325,15 @@ try {
     Start-Sleep -Seconds 4
     Open-SplitView -Hwnd $hwnd
     Start-Sleep -Seconds 5
-    $shot4 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '04-split-view.png') -View 'split-view'
+    $splitPng = Join-Path $OutDir '04-split-view.png'
+    $shot4 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath $splitPng -View 'split-view'
+    $shot4.split_panes = Measure-SplitViewPanes -MainHwnd $hwnd -PngPath $splitPng -ShotRecord $shot4
+    if ($shot4.split_panes.any_single_color) {
+        Write-CaptureLog "WARNING: Split View has a blank or single-color pane; Phase 5a tracks the left-pane paint bug"
+        if ($FailOnBlankSplitPane) {
+            throw "Split View pane is blank or single-color (FailOnBlankSplitPane)"
+        }
+    }
     [void]$manifest.shots.Add($shot4)
     Open-SplitView -Hwnd $hwnd
     Start-Sleep -Milliseconds 400

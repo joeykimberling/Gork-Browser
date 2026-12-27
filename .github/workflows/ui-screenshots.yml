@@ -20,6 +20,8 @@ on:
     paths:
       - '.github/workflows/ui-screenshots.yml'
       - 'scripts/ci/capture-ui-screenshots.ps1'
+      - 'shell/**'
+      - 'crates/**'
 
 permissions:
   contents: write

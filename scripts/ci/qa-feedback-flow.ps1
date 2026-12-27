@@ -43,17 +43,23 @@ function Get-QaHeaderMap {
 
 function Write-QaFeedbackRequests {
     param($Path, $Items)
-    $rows = @()
-    foreach ($item in $Items) {
-        $rows += @{
-            t       = $item.t
-            method  = $item.method
-            path    = $item.path
-            headers = $item.headers
-            body    = $item.body
+    $rows = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Items) {
+        foreach ($item in $Items.ToArray()) {
+            $rows.Add(@{
+                    t       = $item.t
+                    method  = $item.method
+                    path    = $item.path
+                    headers = $item.headers
+                    body    = $item.body
+                }) | Out-Null
         }
     }
-    $json = if ($rows.Count -eq 0) { '[]' } else { $rows | ConvertTo-Json -Depth 8 }
+    $array = $rows.ToArray()
+    $json = ConvertTo-Json -InputObject $array -Depth 8
+    if ($array.Length -eq 0 -or [string]::IsNullOrWhiteSpace([string]$json)) {
+        $json = '[]'
+    }
     [IO.File]::WriteAllText([string]$Path, [string]$json)
 }
 
@@ -95,7 +101,7 @@ try {
     $listener = [System.Net.HttpListener]::new()
     $listener.Prefixes.Add("http://127.0.0.1:$port/")
     $listener.Start()
-    $items = New-Object System.Collections.Generic.List[object]
+    $items = [System.Collections.Generic.List[object]]::new()
 
     Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: listener started'
     $exe = Find-GorkBrowserExe -PackageRoot $PackageRoot

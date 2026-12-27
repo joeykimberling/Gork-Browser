@@ -494,7 +494,7 @@ function Test-QaFeedbackPayload {
         [Parameter(Mandatory = $true)]$Request,
         [string]$ExpectedReportType = 'feedback'
     )
-    $errors = New-Object System.Collections.Generic.List[string]
+    $errors = [System.Collections.Generic.List[string]]::new()
     $headers = $Request.headers
     $auth = ''
     if ($headers) {
@@ -530,7 +530,7 @@ function Test-QaFeedbackPayload {
     $bearerOk = $auth -match '^Bearer\s+\S+'
     return [pscustomobject]@{
         ok            = ($errors.Count -eq 0)
-        errors        = @($errors)
+        errors        = @($errors.ToArray())
         authorization = $auth
         bearer_ok     = [bool]$bearerOk
         payload       = $payload

@@ -42,7 +42,7 @@ try {
     Add-QaCase -Summary $summary -Id 'CEF' -Status 'pass'
 
     $stringsOut = Join-Path $ArtifactRoot 'network-audit\binary-strings-urls.txt'
-    $clean = New-Object System.Collections.Generic.List[string]
+    $clean = [System.Collections.Generic.List[string]]::new()
     Get-ChildItem -Path $PackageRoot -Recurse -Include *.exe, *.dll -File -ErrorAction SilentlyContinue | ForEach-Object {
         $file = $_
         $bytes = [System.IO.File]::ReadAllBytes($file.FullName)

@@ -13,6 +13,7 @@ pub mod omnibar;
 pub mod passwords;
 pub mod session_store;
 pub mod settings;
+pub mod shutdown;
 pub mod sidebar;
 pub mod tab_sleep;
 pub mod tabs;
@@ -54,6 +55,11 @@ pub use session_store::{
     SessionSplitRecord, SessionTabRecord,
 };
 pub use settings::{BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde};
+pub use shutdown::{
+    d2d_target_outliving_hwnd_is_unsafe, hwnd_still_valid, may_create_d2d_hwnd_target,
+    may_disconnect_all_uia_providers, may_return_uia_provider, may_unload_backend,
+    must_notify_uia_provider_removed, must_release_d2d_hwnd_target, HwndTeardownPhase,
+};
 pub use sidebar::{
     action_slot_centers, clamp_tab_scroll, hit_test_liquid_sidebar, hit_test_sidebar,
     rail_icon_layout, sidebar_rows, tab_list_max_scroll, LiquidSidebarHit, SidebarHit, SidebarRow,

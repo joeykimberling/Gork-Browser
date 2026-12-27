@@ -160,6 +160,10 @@ add_executable(gork_abi_version_tests tests/abi_version_tests.cpp)
 target_include_directories(gork_abi_version_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_abi_version_tests PRIVATE gork_backend_test)
 
+add_executable(gork_shutdown_order_tests tests/shutdown_order_tests.cpp)
+target_include_directories(gork_shutdown_order_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_shutdown_order_tests PRIVATE gork_backend_test)
+
 add_executable(gork_security_polish_tests tests/security_polish_tests.cpp)
 target_include_directories(gork_security_polish_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_wk)
 # Test-only stub plugin. Named gork_engine_stub so CI packaging cannot pick it
@@ -196,6 +200,7 @@ if(UNIX)
     target_link_libraries(gork_engine_override_allowed_tests PRIVATE dl pthread)
     target_link_libraries(gork_idle_trim_tests PRIVATE dl pthread)
     target_link_libraries(gork_abi_version_tests PRIVATE dl pthread)
+    target_link_libraries(gork_shutdown_order_tests PRIVATE dl pthread)
 endif()
 
 foreach(gork_stub_backend_test
@@ -207,7 +212,8 @@ foreach(gork_stub_backend_test
         gork_navigation_callback_tests
         gork_engine_override_allowed_tests
         gork_idle_trim_tests
-        gork_abi_version_tests)
+        gork_abi_version_tests
+        gork_shutdown_order_tests)
     set_target_properties(${gork_stub_backend_test} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests
     )
@@ -226,6 +232,7 @@ add_test(NAME gork_engine_override_tests COMMAND gork_engine_override_tests)
 add_test(NAME gork_engine_override_allowed_tests COMMAND gork_engine_override_allowed_tests)
 add_test(NAME gork_idle_trim_tests COMMAND gork_idle_trim_tests)
 add_test(NAME gork_abi_version_tests COMMAND gork_abi_version_tests)
+add_test(NAME gork_shutdown_order_tests COMMAND gork_shutdown_order_tests)
 set(GORK_STUB_ENGINE_TEST_ENV "GORK_ENGINE_DLL=$<TARGET_FILE:gork_engine_stub>")
 foreach(gork_engine_test
         gork_backend_lifecycle_tests
@@ -236,7 +243,8 @@ foreach(gork_engine_test
         gork_navigation_callback_tests
         gork_engine_override_allowed_tests
         gork_idle_trim_tests
-        gork_abi_version_tests)
+        gork_abi_version_tests
+        gork_shutdown_order_tests)
     add_dependencies(${gork_engine_test} gork_engine_stub gork_backend_test)
     set_tests_properties(${gork_engine_test} PROPERTIES
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/tests

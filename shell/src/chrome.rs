@@ -57,6 +57,7 @@ pub struct ChromePainter {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     target: Option<ID2D1HwndRenderTarget>,
+    shutdown: bool,
 }
 
 impl ChromePainter {
@@ -68,11 +69,19 @@ impl ChromePainter {
                 d2d,
                 dwrite,
                 target: None,
+                shutdown: false,
             })
         }
     }
 
     pub fn discard(&mut self) {
+        self.target = None;
+    }
+
+    /// Drop the HWND render target and refuse to recreate it. Call while the
+    /// HWND is still valid (`WM_CLOSE` / `WM_DESTROY` / `WM_NCDESTROY`).
+    pub fn begin_shutdown(&mut self) {
+        self.shutdown = true;
         self.target = None;
     }
 
@@ -87,6 +96,9 @@ impl ChromePainter {
         hover: HoverTarget,
         tab_scroll: i32,
     ) -> windows::core::Result<()> {
+        if self.shutdown {
+            return Ok(());
+        }
         unsafe {
             let mut client = RECT::default();
             let _ = GetClientRect(hwnd, &mut client);
@@ -1263,6 +1275,9 @@ impl ChromePainter {
         hwnd: HWND,
         client: RECT,
     ) -> windows::core::Result<ID2D1HwndRenderTarget> {
+        if self.shutdown {
+            return Err(windows::core::Error::empty());
+        }
         if let Some(target) = &self.target {
             let size = target.GetPixelSize();
             if size.width != client.right.max(1) as u32

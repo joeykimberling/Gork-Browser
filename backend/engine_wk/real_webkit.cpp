@@ -611,6 +611,11 @@ void release_shared_webkit(GorkEngine* engine)
         WKRelease(static_cast<WKContextRef>(engine->webkit.context));
         engine->webkit.context = nullptr;
     }
+    bool saw_quit = false;
+    WPARAM quit_wparam = 0;
+    pump_pending_messages(saw_quit, quit_wparam);
+    if (saw_quit)
+        PostQuitMessage(static_cast<int>(quit_wparam));
 }
 
 bool any_view_loading(GorkEngine* engine)

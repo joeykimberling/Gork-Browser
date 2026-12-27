@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use gork_core_types::uia::AutomationId;
+use gork_core_types::{may_return_uia_provider, HwndTeardownPhase};
 use windows::core::implement;
 use windows::core::w;
 use windows::core::{IUnknown, BSTR, VARIANT};
@@ -12,20 +14,21 @@ use windows::Win32::UI::Accessibility::{
     IRawElementProviderSimple_Impl, ProviderOptions, ProviderOptions_ServerSideProvider,
     UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
     UIA_EditControlTypeId, UIA_InvokePatternId, UIA_NamePropertyId, UIA_PaneControlTypeId,
-    UIA_WindowControlTypeId, UiaHostProviderFromHwnd, UiaReturnRawElementProvider, UiaRootObjectId,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID,
+    UIA_WindowControlTypeId, UiaDisconnectAllProviders, UiaHostProviderFromHwnd,
+    UiaReturnRawElementProvider, UiaRootObjectId, UIA_PATTERN_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetDlgCtrlID, GetParent, PostMessageW,
     RegisterClassW, SetWindowLongPtrW, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, HMENU,
-    WM_COMMAND, WM_GETOBJECT, WM_LBUTTONUP, WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE,
-    WS_EX_TRANSPARENT, WS_VISIBLE,
+    WM_COMMAND, WM_GETOBJECT, WM_LBUTTONUP, WM_NCDESTROY, WNDCLASSW, WNDPROC, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
 
 pub const FEEDBACK_BUTTON_CLASS: windows::core::PCWSTR = w!("GorkFeedbackButton");
 
 static UIA_IDS: Mutex<Option<HashMap<isize, AutomationId>>> = Mutex::new(None);
 static PREV_PROCS: Mutex<Option<HashMap<isize, isize>>> = Mutex::new(None);
+static UIA_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[implement(IRawElementProviderSimple, IInvokeProvider)]
 pub struct UiaProvider {
@@ -136,6 +139,29 @@ fn control_type_for(id: AutomationId) -> i32 {
     }
 }
 
+pub fn begin_shutdown() {
+    UIA_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+}
+
+pub fn shutting_down() -> bool {
+    UIA_SHUTTING_DOWN.load(Ordering::SeqCst)
+}
+
+/// Microsoft: call from `WM_DESTROY` so UIA drops the raised-event map entry.
+pub unsafe fn notify_provider_removed(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let _ = UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
+}
+
+/// Call after the message loop, never from a `SendMessage` handler.
+pub unsafe fn disconnect_all_providers() {
+    if gork_core_types::may_disconnect_all_uia_providers(HwndTeardownPhase::AfterLoop) {
+        let _ = UiaDisconnectAllProviders();
+    }
+}
+
 pub fn handle_getobject(
     hwnd: HWND,
     wparam: WPARAM,
@@ -143,6 +169,14 @@ pub fn handle_getobject(
     id: AutomationId,
     name: &'static str,
 ) -> Option<LRESULT> {
+    let phase = if shutting_down() {
+        HwndTeardownPhase::Close
+    } else {
+        HwndTeardownPhase::Running
+    };
+    if !may_return_uia_provider(phase) {
+        return None;
+    }
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
@@ -223,6 +257,9 @@ unsafe extern "system" fn feedback_button_proc(
         }
         return LRESULT(0);
     }
+    if msg == WM_NCDESTROY {
+        notify_provider_removed(hwnd);
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -242,6 +279,26 @@ unsafe extern "system" fn uia_subclass_proc(
                 return result;
             }
         }
+    }
+    if msg == WM_NCDESTROY {
+        notify_provider_removed(hwnd);
+        if let Ok(mut ids) = UIA_IDS.lock() {
+            if let Some(map) = ids.as_mut() {
+                map.remove(&(hwnd.0 as isize));
+            }
+        }
+        let prev = PREV_PROCS
+            .lock()
+            .ok()
+            .and_then(|mut map| map.as_mut().and_then(|m| m.remove(&(hwnd.0 as isize))));
+        if let Some(prev) = prev {
+            if prev != 0 {
+                let _ = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
+                let proc: WNDPROC = std::mem::transmute(prev);
+                return CallWindowProcW(proc, hwnd, msg, wparam, lparam);
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     let prev = PREV_PROCS
         .lock()

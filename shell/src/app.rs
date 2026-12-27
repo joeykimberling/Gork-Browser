@@ -58,10 +58,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, MINMAXINFO, MSG, PM_REMOVE, SW_HIDE, SW_SHOW,
     WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-    WS_THICKFRAME, WS_VISIBLE,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -274,6 +274,7 @@ pub fn run() -> windows::core::Result<()> {
         if !accel.0.is_null() {
             let _ = DestroyAcceleratorTable(accel);
         }
+        crate::uia::disconnect_all_providers();
         set_app(hwnd, std::ptr::null_mut());
         drop(Box::from_raw(raw));
     }
@@ -283,8 +284,14 @@ pub fn run() -> windows::core::Result<()> {
 impl Drop for App {
     fn drop(&mut self) {
         self.shutdown();
+        self.painter.begin_shutdown();
+        self.release_gdi();
         // Drop the backend before the library: App field order would otherwise
         // unload gork_backend.dll while Backend::drop still needs its exports.
+        // HWND is already gone here; D2D/UIA were released while it was valid.
+        debug_assert!(gork_core_types::may_unload_backend(
+            gork_core_types::HwndTeardownPhase::AfterLoop
+        ));
         self.backend.take();
         self.backend_lib.take();
     }
@@ -2009,6 +2016,14 @@ impl App {
     }
 
     fn paint(&mut self) {
+        let phase = if self.shutdown_done {
+            gork_core_types::HwndTeardownPhase::Close
+        } else {
+            gork_core_types::HwndTeardownPhase::Running
+        };
+        if !gork_core_types::may_create_d2d_hwnd_target(phase) {
+            return;
+        }
         let text = read_hwnd_text(self.omnibar);
         let focused = self.omnibar_is_being_edited();
         if let Err(err) = self.painter.paint(
@@ -2040,6 +2055,8 @@ impl App {
             return;
         }
         self.shutdown_done = true;
+        crate::uia::begin_shutdown();
+        self.painter.begin_shutdown();
         unsafe {
             let _ = KillTimer(self.hwnd, IDLE_TIMER);
         }
@@ -2054,12 +2071,25 @@ impl App {
         self.drain_nav_messages();
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
-        self.painter.discard();
+        self.painter.begin_shutdown();
         clear_crash_marker(&self.user_data_dir);
         self.persist_session();
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+    }
+
+    fn release_gdi(&mut self) {
+        unsafe {
+            if !self.ui_font.0.is_null() {
+                let _ = DeleteObject(self.ui_font);
+                self.ui_font = HFONT::default();
+            }
+            if !self.edit_brush.0.is_null() {
+                let _ = DeleteObject(self.edit_brush);
+                self.edit_brush = HBRUSH::default();
+            }
+        }
     }
 }
 
@@ -2397,9 +2427,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_DESTROY {
         if let Some(app) = app_mut(hwnd) {
             app.shutdown();
+            app.painter.begin_shutdown();
+        }
+        unsafe {
+            crate::uia::notify_provider_removed(hwnd);
         }
         PostQuitMessage(0);
         return LRESULT(0);
+    }
+    if msg == WM_NCDESTROY {
+        if let Some(app) = app_mut(hwnd) {
+            app.painter.begin_shutdown();
+        }
+        unsafe {
+            crate::uia::notify_provider_removed(hwnd);
+        }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
 
     let Some(app) = app_mut(hwnd) else {
@@ -2408,6 +2451,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
     match msg {
         WM_GETOBJECT => {
+            if app.shutdown_done {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let id = if app.session.chrome.tab_layout == TabLayout::Vertical {
                 AutomationId::VerticalTabStrip
             } else {
@@ -2436,7 +2482,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
-            app.paint();
+            if !app.shutdown_done {
+                app.paint();
+            }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }

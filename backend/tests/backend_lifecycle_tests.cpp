@@ -1,8 +1,13 @@
 #include "gork_backend.h"
 
-#include <chrono>
 #include <iostream>
-#include <thread>
+
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 namespace {
 
@@ -42,7 +47,24 @@ int main()
 
     GorkViewCallbacks callbacks {};
     callbacks.on_loading_changed = &on_loading;
-    GorkHwnd view = gork_backend_create_view(backend, nullptr, "https://kagi.com", &callbacks);
+    GorkHwnd parent = nullptr;
+#if defined(_WIN32)
+    parent = CreateWindowExW(
+        0,
+        L"STATIC",
+        L"gork-lifecycle-parent",
+        WS_OVERLAPPED,
+        0,
+        0,
+        320,
+        240,
+        nullptr,
+        nullptr,
+        GetModuleHandleW(nullptr),
+        nullptr);
+    expect(parent != nullptr, "parent window creates");
+#endif
+    GorkHwnd view = gork_backend_create_view(backend, parent, "https://kagi.com", &callbacks);
     expect(view != nullptr, "view creates");
 
     gork_backend_set_view_focused(backend, view, 0);
@@ -67,6 +89,10 @@ int main()
 
     gork_backend_destroy_view(backend, live);
     gork_backend_destroy(backend);
+#if defined(_WIN32)
+    if (parent)
+        DestroyWindow(parent);
+#endif
 
     if (g_fails) {
         std::cerr << g_fails << " checks failed\n";

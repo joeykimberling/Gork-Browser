@@ -70,11 +70,12 @@ GorkHwnd engine_create_native_view(
 
 #if defined(_WIN32)
     ensure_class();
+    const DWORD style = parent ? (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) : WS_POPUP;
     HWND hwnd = CreateWindowExW(
         0,
         kStubClass,
         L"GorkStubWebKitView",
-        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        style,
         0,
         0,
         100,

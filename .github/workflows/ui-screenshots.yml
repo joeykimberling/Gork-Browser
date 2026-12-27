@@ -1,0 +1,156 @@
+name: ui-screenshots
+
+# Captures real Windows UI screenshots of the staged Gork Browser build.
+# Path-filtered so ordinary feature PRs are unaffected.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ui-screenshots.yml'
+      - 'scripts/ci/capture-ui-screenshots.ps1'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ui-screenshots-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  capture:
+    name: capture
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Runner probe
+        shell: pwsh
+        run: ./scripts/ci/runner-probe.ps1
+
+      - name: Resolve WebKit SDK vs stub
+        id: webkit
+        shell: pwsh
+        run: |
+          ./scripts/ci/resolve-webkit-mode.ps1 -UseStubWebKit false -RequireWebKitSdk true
+
+      - name: Cache restored WebKit SDK
+        if: steps.webkit.outputs.mode == 'sdk'
+        uses: actions/cache@v4
+        with:
+          path: webkit-sdk
+          key: webkit-sdk-${{ steps.webkit.outputs.sdk_key }}-${{ runner.os }}
+
+      - name: Restore keyed WebKit SDK release
+        if: steps.webkit.outputs.mode == 'sdk' && !hashFiles('webkit-sdk/bin/WebKit2.dll')
+        shell: pwsh
+        run: ./scripts/ci/fetch-webkit-sdk.ps1 -Destination "$pwd\webkit-sdk"
+
+      - name: Require real WebKit2 SDK
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'webkit-sdk/bin/WebKit2.dll')) {
+            throw "Real WebKit2 SDK is required for UI screenshots (webkit-sdk/bin/WebKit2.dll missing)."
+          }
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build C++ backend
+        shell: pwsh
+        run: |
+          $sdk = (Resolve-Path 'webkit-sdk').Path
+          $cmakeArgs = @(
+            '-S', 'backend',
+            '-B', 'build/backend',
+            '-G', 'Ninja',
+            '-DCMAKE_BUILD_TYPE=Release',
+            "-DGORK_WEBKIT_SDK_DIR=$sdk",
+            '-DGORK_USE_STUB_WEBKIT=OFF'
+          )
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build build/backend --config Release
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+          $dlls = Get-ChildItem -Path build/backend -Recurse -File | Where-Object { $_.Name -in @('gork_backend.dll', 'gork_engine_wk.dll') }
+          if (-not ($dlls | Where-Object Name -eq 'gork_backend.dll')) { throw "gork_backend.dll was not produced" }
+          if (-not ($dlls | Where-Object Name -eq 'gork_engine_wk.dll')) { throw "gork_engine_wk.dll was not produced" }
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo build --release
+        shell: pwsh
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Stage portable zip
+        shell: pwsh
+        run: |
+          $sdk = (Resolve-Path 'webkit-sdk').Path
+          ./scripts/ci/stage-portable-zip.ps1 -SdkDir $sdk
+          if (-not (Test-Path 'dist/gork-browser-win-x64/gork-browser.exe')) {
+            throw "gork-browser.exe was not staged"
+          }
+          if (-not (Test-Path 'dist/gork-browser-win-x64/WebKit2.dll')) {
+            throw "WebKit2.dll was not staged; screenshots require real WebKit2"
+          }
+
+      - name: Capture UI screenshots
+        shell: pwsh
+        run: |
+          ./scripts/ci/capture-ui-screenshots.ps1 `
+            -Exe "$pwd\dist\gork-browser-win-x64\gork-browser.exe" `
+            -OutDir "$pwd\ui-screenshots"
+
+      - name: Upload ui-preview-screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-preview-screenshots
+          path: |
+            ui-screenshots/*.png
+            ui-screenshots/manifest.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish ui-preview-latest prerelease
+        if: success() && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pngs = @(Get-ChildItem -Path 'ui-screenshots' -Filter '*.png' -File | Sort-Object Name)
+          if ($pngs.Count -eq 0) { throw "No PNG screenshots to publish" }
+          if (-not (Test-Path 'ui-screenshots/manifest.json')) { throw "ui-screenshots/manifest.json missing" }
+
+          gh release view ui-preview-latest --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create ui-preview-latest `
+              --repo $env:GITHUB_REPOSITORY `
+              --prerelease `
+              --title "Gork Browser UI Preview (Latest)" `
+              --notes "Latest Windows UI screenshots of Gork Browser captured from a real WebKit2 build. Assets are replaced on each successful ui-screenshots run."
+            if ($LASTEXITCODE -ne 0) { throw "gh release create ui-preview-latest failed" }
+          }
+
+          $upload = @($pngs | ForEach-Object { $_.FullName }) + @((Resolve-Path 'ui-screenshots/manifest.json').Path)
+          gh release upload ui-preview-latest @upload --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload ui-preview-latest failed" }
+
+          $base = "https://github.com/$($env:GITHUB_REPOSITORY)/releases/download/ui-preview-latest"
+          Write-Host "Published UI preview assets:"
+          foreach ($png in $pngs) {
+            Write-Host "$base/$($png.Name)"
+          }
+          Write-Host "$base/manifest.json"
+          Get-Content -Raw 'ui-screenshots/manifest.json' | Write-Host

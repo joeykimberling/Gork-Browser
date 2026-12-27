@@ -22,12 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextW, WS_TABSTOP};
 use crate::theme::rgb;
 
 /// `BS_OWNERDRAW` — classic push-button look is replaced by `WM_DRAWITEM`.
+#[allow(dead_code)]
 pub const BS_OWNERDRAW: u32 = 0x0000_000B;
 
+#[allow(dead_code)]
 pub fn ownerdraw_push_style() -> u32 {
     WS_TABSTOP.0 | BS_OWNERDRAW
 }
 
+#[allow(dead_code)]
 pub fn is_primary_button(id: i32) -> bool {
     matches!(
         id,
@@ -38,6 +41,7 @@ pub fn is_primary_button(id: i32) -> bool {
     )
 }
 
+#[allow(dead_code)]
 pub unsafe fn draw_pill_button(draw: &DRAWITEMSTRUCT, card_fill: COLORREF) {
     let hdc = draw.hDC;
     let rect = draw.rcItem;

@@ -25,16 +25,16 @@ fn read_repo(rel: &str) -> String {
 }
 
 #[test]
-fn zen_v4_geometry_kills_the_grey_header_and_uses_an_eight_dip_bezel() {
-    assert_eq!(ZEN_ELEMENT_SEPARATION_DIP, 8);
-    assert_eq!(GLASS_RIM_DIP, 8);
+fn zen_v4_geometry_kills_the_grey_header_and_uses_a_four_dip_bezel() {
+    assert_eq!(ZEN_ELEMENT_SEPARATION_DIP, 4);
+    assert_eq!(GLASS_RIM_DIP, 4);
     assert_eq!(VIEWPORT_HEADER_DIP, 0);
     assert_eq!(SIDEBAR_EXPANDED_DIP, 214);
     assert_eq!(SIDEBAR_MIN_DIP, 184);
     assert_eq!(SIDEBAR_MAX_DIP, 260);
     assert_eq!(ESSENTIAL_TILE_W_DIP, 60);
     assert_eq!(ESSENTIAL_TILE_H_DIP, 40);
-    assert_eq!(CAPTION_CAPSULE_WIDTH_DIP, 88);
+    assert_eq!(CAPTION_CAPSULE_WIDTH_DIP, 74);
     assert_eq!(CAPTION_CAPSULE_HEIGHT_DIP, 24);
 
     let chrome = ChromeLayout::default();
@@ -43,19 +43,19 @@ fn zen_v4_geometry_kills_the_grey_header_and_uses_an_eight_dip_bezel() {
         height_dip: 720,
     };
     let viewport = chrome.web_content_rect(metrics);
-    assert_eq!(viewport.y, 8);
-    assert_eq!(viewport.right(), 1120 - 8);
-    assert_eq!(viewport.bottom(), 720 - 8);
+    assert_eq!(viewport.y, 4);
+    assert_eq!(viewport.right(), 1120 - 4);
+    assert_eq!(viewport.bottom(), 720 - 4);
     assert_eq!(
         viewport.x,
         SIDEBAR_EXPANDED_DIP + ZEN_ELEMENT_SEPARATION_DIP
     );
 
-    let capsule = chrome.caption_capsule_rect(metrics);
-    assert_eq!(capsule.x, 1120 - 12 - 88);
-    assert_eq!(capsule.y, 12);
-    assert_eq!(capsule.width, 88);
-    assert_eq!(capsule.height, 24);
+    let buttons = chrome.caption_button_rects(metrics);
+    assert_eq!(buttons[0].x, 10);
+    assert_eq!(buttons[0].y, 8);
+    assert!(buttons[0].right() <= SIDEBAR_EXPANDED_DIP);
+    assert!(buttons[2].right() <= SIDEBAR_EXPANDED_DIP);
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn native_split_path_presents_both_webkit_hwnds_after_resize() {
     let titlebar_activate = read_repo("shell/src/titlebar.rs");
     assert!(titlebar_activate.contains("LPARAM(-1)"));
     assert!(titlebar_activate.contains("windows_server_sku"));
-    assert!(titlebar_activate.contains("0x66F4F6FA"));
+    assert!(titlebar_activate.contains("0x66FAF6F4"));
     assert!(app.contains("ShowWindow(hwnd, SW_HIDE)"));
     assert!(app.contains("reveal_split_panes"));
 

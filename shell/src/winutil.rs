@@ -77,6 +77,7 @@ pub unsafe fn place_popup(hwnd: HWND, rect: ContentRect) {
     let _ = InvalidateRect(hwnd, None, true);
 }
 
+#[allow(dead_code)]
 pub unsafe fn apply_ctlcolor(
     hdc: HDC,
     text: windows::Win32::Foundation::COLORREF,

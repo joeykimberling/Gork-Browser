@@ -123,7 +123,8 @@ unsafe fn apply_accent_acrylic_fallback(hwnd: HWND) {
     let mut policy = AccentPolicy {
         accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
         accent_flags: 2,
-        gradient_color: 0x66F4F6FA,
+        // ACCENT_POLICY uses AABBGGRR. 0x66F4F6FA swapped R/B and painted #FAF6F4.
+        gradient_color: 0x66FAF6F4,
         animation_id: 0,
     };
     let mut data = WindowCompositionAttribData {
@@ -288,7 +289,7 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, chrome: ChromeLayout) -> LRESULT {
         let _ = GetClientRect(hwnd, &mut client);
     }
     let dpi = unsafe { GetDpiForWindow(hwnd) };
-    let border = scale(8, dpi);
+    let border = scale(gork_core_types::layout::GLASS_RIM_DIP, dpi);
     let maximized = unsafe { IsZoomed(hwnd).as_bool() };
 
     if !maximized {
@@ -325,14 +326,14 @@ pub fn hit_test(hwnd: HWND, lparam: LPARAM, chrome: ChromeLayout) -> LRESULT {
     let x = unscale(pt.x, dpi);
     let y = unscale(pt.y, dpi);
     let buttons = chrome.caption_button_rects(metrics);
-    if rect_contains(buttons[2], x, y) {
+    if rect_contains(buttons[0], x, y) {
         return LRESULT(HTCLOSE as isize);
     }
     if rect_contains(buttons[1], x, y) {
-        return LRESULT(HTMAXBUTTON as isize);
-    }
-    if rect_contains(buttons[0], x, y) {
         return LRESULT(HTMINBUTTON as isize);
+    }
+    if rect_contains(buttons[2], x, y) {
+        return LRESULT(HTMAXBUTTON as isize);
     }
 
     let sidebar = chrome.sidebar_card_rect(metrics);

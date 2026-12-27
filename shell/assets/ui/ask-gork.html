@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Ask Gork</title>
+  <link rel="stylesheet" href="glass.css">
+  <style>
+    body { overflow: hidden; }
+    .glass { min-height: 100%; padding: 14px 16px 16px; }
+    h1 { font-size: 15px; }
+    textarea {
+      width: 100%;
+      min-height: 56px;
+      resize: none;
+      border-radius: 10px;
+      border: 1px solid rgba(21,20,26,.12);
+      padding: 8px 10px;
+      font: inherit;
+      background: rgba(255,255,255,.55);
+      color: var(--ink);
+    }
+    html.dark textarea { background: rgba(255,255,255,.08); color: var(--ink); }
+  </style>
+</head>
+<body>
+  <div class="glass">
+    <header class="bar">
+      <span class="orb" aria-hidden="true"></span>
+      <h1>Ask Gork</h1>
+      <button class="close" id="close" title="Close">×</button>
+    </header>
+    <div class="segmented">
+      <button id="this-page">This Page</button>
+      <button id="general">General</button>
+    </div>
+    <div id="signed-out">
+      <p class="muted" id="signed-out-copy">Sign in to Grok to use Ask Gork.</p>
+      <button class="primary" id="sign-in">Sign in to Grok</button>
+    </div>
+    <div id="signed-in" hidden>
+      <textarea id="question" placeholder="Ask Gork"></textarea>
+      <div class="actions">
+        <button id="summarize">Summarize Page</button>
+        <button class="primary" id="submit">Submit</button>
+      </div>
+      <p class="muted status" id="status"></p>
+    </div>
+  </div>
+  <script src="../liquidglass/liquid-glass.js"></script>
+  <script>
+    const state = window.GORK_ASK || {};
+    if (state.dark) document.documentElement.classList.add('dark');
+    const thisPage = document.getElementById('this-page');
+    const general = document.getElementById('general');
+    function markMode(mode) {
+      thisPage.classList.toggle('active', mode !== 'general');
+      general.classList.toggle('active', mode === 'general');
+    }
+    markMode(state.mode || 'this-page');
+    const signedIn = !!state.signedIn;
+    document.getElementById('signed-out').hidden = signedIn;
+    document.getElementById('signed-in').hidden = !signedIn;
+    if (state.question) document.getElementById('question').value = state.question;
+    if (state.status) document.getElementById('status').textContent = state.status;
+    function go(path) { window.location.href = 'gork-ui://ask/' + path; }
+    document.getElementById('close').onclick = () => go('close');
+    thisPage.onclick = () => go('mode?value=this-page');
+    general.onclick = () => go('mode?value=general');
+    document.getElementById('sign-in').onclick = () => go('sign-in');
+    document.getElementById('summarize').onclick = () => go('summarize');
+    document.getElementById('submit').onclick = () => {
+      go('submit?q=' + encodeURIComponent(document.getElementById('question').value || ''));
+    };
+  </script>
+</body>
+</html>

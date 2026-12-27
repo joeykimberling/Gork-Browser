@@ -188,7 +188,7 @@ void sync_navigation_state(GorkEngine* engine, WKPageRef page)
     emit_title_changed(engine, page, copy_page_title(page));
 }
 
-void decide_navigation_policy(WKPageRef,
+void decide_navigation_policy(WKPageRef page,
                               WKNavigationActionRef action,
                               WKFramePolicyListenerRef listener,
                               WKTypeRef,
@@ -196,11 +196,12 @@ void decide_navigation_policy(WKPageRef,
 {
     auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
     bool blocked = false;
+    std::string url;
     if (eng && action) {
         WKURLRequestRef request = WKNavigationActionCopyRequest(action);
         if (request) {
             WKURLRef request_url = WKURLRequestCopyURL(request);
-            const std::string url = copy_wk_url(request_url);
+            url = copy_wk_url(request_url);
             if (!url.empty())
                 blocked = eng->adblock.url_is_blocked(url.c_str());
             if (request_url)
@@ -210,6 +211,12 @@ void decide_navigation_policy(WKPageRef,
     }
     if (!listener)
         return;
+    if (url.rfind("gork-ui://", 0) == 0) {
+        WKFramePolicyListenerIgnore(listener);
+        if (eng && page)
+            emit_url_changed(eng, page, url);
+        return;
+    }
     if (blocked)
         WKFramePolicyListenerIgnore(listener);
     else
@@ -860,6 +867,8 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         InvalidateRect(hwnd, nullptr, TRUE);
         UpdateWindow(hwnd);
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
+        // Keep the sibling split pane presenting after a full-width -> half-width resize.
+        SetWindowRgn(hwnd, nullptr, TRUE);
     }
 #else
     (void)rect;

@@ -124,11 +124,15 @@ fn modal_push_buttons_use_modern_owner_drawn_pills() {
     assert!(pills.contains("Segoe UI"));
 
     let ask = read_repo("shell/src/ask_gork.rs");
-    assert!(ask.contains("ownerdraw_push_style"));
-    assert!(ask.contains("WM_DRAWITEM"));
+    assert!(ask.contains("GorkAskGorkDropdown"));
+    assert!(ask.contains("WS_POPUP"));
     let settings = read_repo("shell/src/settings_ui.rs");
-    assert!(settings.contains("ownerdraw_push_style"));
-    assert!(settings.contains("WM_DRAWITEM"));
+    assert!(settings.contains("GorkSettingsWindow"));
+    assert!(settings.contains("WS_POPUP"));
+    let ask_html = read_repo("shell/assets/ui/ask-gork.html");
+    assert!(ask_html.contains("Sign in to Grok"));
+    let settings_html = read_repo("shell/assets/ui/settings.html");
+    assert!(settings_html.contains("Save"));
 }
 
 #[test]

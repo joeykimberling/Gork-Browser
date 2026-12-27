@@ -62,6 +62,8 @@ mod theme;
 #[cfg(windows)]
 mod titlebar;
 #[cfg(windows)]
+mod ui_assets;
+#[cfg(windows)]
 mod uia;
 #[cfg(windows)]
 mod winutil;

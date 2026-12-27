@@ -12,7 +12,9 @@ pub const SIDEBAR_MAX_DIP: i32 = 260;
 pub const SIDEBAR_PAD_DIP: i32 = 10;
 pub const SIDEBAR_CONTENT_WIDTH_DIP: i32 = 194;
 pub const SIDEBAR_BRAND_HEIGHT_DIP: i32 = 32;
-pub const SIDEBAR_BRAND_TOP_PAD_DIP: i32 = 8;
+pub const SIDEBAR_CAPTION_TOP_DIP: i32 = 8;
+pub const SIDEBAR_CAPTION_ROW_DIP: i32 = 24;
+pub const SIDEBAR_BRAND_TOP_PAD_DIP: i32 = 38;
 pub const SIDEBAR_NAV_ROW_DIP: i32 = 32;
 pub const SIDEBAR_NAV_TOP_GAP_DIP: i32 = 0;
 pub const SIDEBAR_NAV_HIT_DIP: i32 = 26;
@@ -38,19 +40,19 @@ pub const ESSENTIAL_TILE_H_DIP: i32 = 40;
 pub const ESSENTIAL_GAP_DIP: i32 = 6;
 pub const ESSENTIAL_RADIUS_DIP: i32 = 8;
 pub const FLOATING_OMNIBAR_WIDTH_DIP: i32 = 540;
-/// `--zen-element-separation: 8px`
-pub const ZEN_ELEMENT_SEPARATION_DIP: i32 = 8;
+/// Razor-thin 4 DIP bezel around the webpage and sidebar gutter.
+pub const ZEN_ELEMENT_SEPARATION_DIP: i32 = 4;
 pub const GLASS_RIM_DIP: i32 = ZEN_ELEMENT_SEPARATION_DIP;
 pub const GLASS_GUTTER_DIP: i32 = ZEN_ELEMENT_SEPARATION_DIP;
 pub const CARD_RADIUS_DIP: i32 = 8;
 pub const VIEWPORT_RADIUS_DIP: i32 = 8;
 pub const VIEWPORT_CLIP_RADIUS_DIP: i32 = 8;
-/// Phase 6 kills the 36 DIP grey viewport header; WebKit starts at the 8 DIP bezel.
+/// Phase 6 kills the 36 DIP grey viewport header; WebKit starts at the 4 DIP bezel.
 pub const VIEWPORT_HEADER_DIP: i32 = 0;
-pub const CAPTION_CAPSULE_WIDTH_DIP: i32 = 88;
+pub const CAPTION_CAPSULE_WIDTH_DIP: i32 = 74;
 pub const CAPTION_CAPSULE_HEIGHT_DIP: i32 = 24;
 pub const CAPTION_CAPSULE_RADIUS_DIP: i32 = 12;
-pub const CAPTION_CAPSULE_INSET_DIP: i32 = 12;
+pub const CAPTION_CAPSULE_INSET_DIP: i32 = 10;
 pub const ASK_GORK_ANCHOR_X_DIP: i32 = 226;
 pub const ZEN_VIEWPORT_SHADOW_ALPHA: f32 = 0.24;
 pub const MIN_WINDOW_WIDTH_DIP: i32 = 800;
@@ -60,8 +62,9 @@ pub const DEFAULT_WINDOW_HEIGHT_DIP: i32 = 720;
 pub const OMNIBAR_HEIGHT_DIP: i32 = 32;
 pub const OMNIBAR_MIN_WIDTH_DIP: i32 = 280;
 pub const OMNIBAR_MAX_WIDTH_DIP: i32 = 680;
-pub const CAPTION_BUTTON_WIDTH_DIP: i32 = 29;
-pub const CAPTION_BUTTON_HEIGHT_DIP: i32 = 24;
+pub const CAPTION_BUTTON_WIDTH_DIP: i32 = 22;
+pub const CAPTION_BUTTON_HEIGHT_DIP: i32 = 22;
+pub const CAPTION_BUTTON_GAP_DIP: i32 = 4;
 pub const CAPTION_RIGHT_INSET_DIP: i32 = 12;
 pub const HAIRLINE_DIP: i32 = 1;
 pub const COMPACT_HOVER_EDGE_DIP: i32 = 4;
@@ -253,41 +256,73 @@ impl ChromeLayout {
         }
     }
 
-    /// WebKit2 child HWND fills the 8 DIP rounded viewport; no grey header inset.
+    /// WebKit2 child HWND fills the 4 DIP rounded viewport; no grey header inset.
     pub fn web_content_rect(self, window: WindowMetrics) -> ContentRect {
         self.viewport_card_rect(window)
     }
 
     pub fn caption_capsule_rect(self, window: WindowMetrics) -> ContentRect {
+        let buttons = self.caption_button_rects(window);
         ContentRect {
-            x: (window.width_dip - CAPTION_CAPSULE_INSET_DIP - CAPTION_CAPSULE_WIDTH_DIP).max(0),
-            y: CAPTION_CAPSULE_INSET_DIP,
-            width: CAPTION_CAPSULE_WIDTH_DIP,
-            height: CAPTION_CAPSULE_HEIGHT_DIP,
+            x: buttons[0].x,
+            y: buttons[0].y,
+            width: (buttons[2].right() - buttons[0].x).max(CAPTION_CAPSULE_WIDTH_DIP),
+            height: (buttons[2].bottom() - buttons[0].y).max(CAPTION_CAPSULE_HEIGHT_DIP),
         }
     }
 
-    pub fn caption_button_rects(self, window: WindowMetrics) -> [ContentRect; 3] {
-        let capsule = self.caption_capsule_rect(window);
-        let slot = (capsule.width / 3).max(1);
+    /// Zen order: Close, Minimize, Maximize/Fullscreen in the sidebar top-left.
+    pub fn caption_button_rects(self, _window: WindowMetrics) -> [ContentRect; 3] {
+        let w = CAPTION_BUTTON_WIDTH_DIP;
+        let h = CAPTION_BUTTON_HEIGHT_DIP;
+        if self.tab_layout == TabLayout::Vertical && self.sidebar == SidebarMode::Rail {
+            let x = 13;
+            let y0 = SIDEBAR_CAPTION_TOP_DIP;
+            return [
+                ContentRect {
+                    x,
+                    y: y0,
+                    width: w,
+                    height: h,
+                },
+                ContentRect {
+                    x,
+                    y: y0 + h + 2,
+                    width: w,
+                    height: h,
+                },
+                ContentRect {
+                    x,
+                    y: y0 + (h + 2) * 2,
+                    width: w,
+                    height: h,
+                },
+            ];
+        }
+        let x0 = if self.sidebar_width() > 0 {
+            SIDEBAR_PAD_DIP
+        } else {
+            8
+        };
+        let y = SIDEBAR_CAPTION_TOP_DIP;
         [
             ContentRect {
-                x: capsule.x,
-                y: capsule.y,
-                width: slot,
-                height: capsule.height,
+                x: x0,
+                y,
+                width: w,
+                height: h,
             },
             ContentRect {
-                x: capsule.x + slot,
-                y: capsule.y,
-                width: slot,
-                height: capsule.height,
+                x: x0 + w + CAPTION_BUTTON_GAP_DIP,
+                y,
+                width: w,
+                height: h,
             },
             ContentRect {
-                x: capsule.x + slot * 2,
-                y: capsule.y,
-                width: capsule.width - slot * 2,
-                height: capsule.height,
+                x: x0 + (w + CAPTION_BUTTON_GAP_DIP) * 2,
+                y,
+                width: w,
+                height: h,
             },
         ]
     }

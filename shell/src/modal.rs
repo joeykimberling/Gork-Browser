@@ -120,6 +120,7 @@ pub fn glass_secondary_text(theme: &Theme) -> COLORREF {
     theme.secondary_ink()
 }
 
+#[allow(dead_code)]
 pub fn glass_edit_fill(theme: &Theme) -> COLORREF {
     if theme.dark {
         crate::theme::rgb(0x2A, 0x2C, 0x34)

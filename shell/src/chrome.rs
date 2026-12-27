@@ -267,7 +267,7 @@ impl ChromePainter {
         self.draw_orbital_mark(
             target,
             scale(card.x + 15, dpi) as f32,
-            scale(card.y + 16, dpi) as f32,
+            scale(card.y + 78, dpi) as f32,
             scale(18, dpi) as f32,
         );
         for (hit, icon) in gork_core_types::rail_icon_layout(chrome, metrics) {
@@ -633,22 +633,29 @@ impl ChromePainter {
                         },
                         false,
                     )?;
-                    let mark = if hovered { "×" } else { "›" };
-                    draw_text(
-                        &self.dwrite,
-                        target,
-                        mark,
-                        rect(
-                            scale(row.right() - 26, dpi) as f32,
-                            scale(row.y, dpi) as f32,
-                            scale(row.right() - 6, dpi) as f32,
-                            scale(row.bottom(), dpi) as f32,
-                        ),
-                        colorref(theme.secondary, theme.secondary_alpha()),
-                        13.0,
-                        TypeWeight::Regular,
-                        true,
-                    )?;
+                    if active || hovered {
+                        let cx = scale(row.right() - 16, dpi) as f32;
+                        let cy = scale(row.y + row.height / 2, dpi) as f32;
+                        let ink = colorref(theme.text, theme.text_alpha());
+                        self.stroke_line(target, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, ink);
+                        self.stroke_line(target, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, ink);
+                    } else {
+                        draw_text(
+                            &self.dwrite,
+                            target,
+                            "›",
+                            rect(
+                                scale(row.right() - 26, dpi) as f32,
+                                scale(row.y, dpi) as f32,
+                                scale(row.right() - 6, dpi) as f32,
+                                scale(row.bottom(), dpi) as f32,
+                            ),
+                            colorref(theme.secondary, theme.secondary_alpha()),
+                            13.0,
+                            TypeWeight::Regular,
+                            true,
+                        )?;
+                    }
                 }
             }
         }
@@ -931,31 +938,11 @@ impl ChromePainter {
         dpi: u32,
         hover: HoverTarget,
     ) -> windows::core::Result<()> {
-        let capsule = chrome.caption_capsule_rect(metrics);
-        let capsule_hover = matches!(
-            hover,
-            HoverTarget::CaptionMin | HoverTarget::CaptionMax | HoverTarget::CaptionClose
-        );
-        let capsule_alpha = if capsule_hover {
-            gork_core_types::CAPTION_HOVER_OPACITY
-        } else {
-            gork_core_types::CAPTION_IDLE_OPACITY
-        };
-        fill_round(
-            target,
-            dip_rounded(capsule, dpi, 12),
-            if theme.dark {
-                rgb_u8(0x12, 0x16, 0x1C, 0.52 * capsule_alpha)
-            } else {
-                rgb_u8(0xF4, 0xF6, 0xFA, 0.42 * capsule_alpha)
-            },
-        );
-        luminous_rim(target, dip_rounded(capsule, dpi, 12), theme);
         let buttons = chrome.caption_button_rects(metrics);
         let kinds = [
+            HoverTarget::CaptionClose,
             HoverTarget::CaptionMin,
             HoverTarget::CaptionMax,
-            HoverTarget::CaptionClose,
         ];
         for (i, button) in buttons.iter().enumerate() {
             let hovered = hover == kinds[i];
@@ -975,12 +962,12 @@ impl ChromePainter {
                 colorref(theme.text, theme.text_alpha())
             };
             match i {
-                0 => self.stroke_line(target, cx - 6.0, cy, cx + 6.0, cy, ink),
-                1 => self.stroke_rect(target, cx - 5.5, cy - 5.5, cx + 5.5, cy + 5.5, ink),
-                _ => {
-                    self.stroke_line(target, cx - 5.5, cy - 5.5, cx + 5.5, cy + 5.5, ink);
-                    self.stroke_line(target, cx + 5.5, cy - 5.5, cx - 5.5, cy + 5.5, ink);
+                0 => {
+                    self.stroke_line(target, cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, ink);
+                    self.stroke_line(target, cx + 5.0, cy - 5.0, cx - 5.0, cy + 5.0, ink);
                 }
+                1 => self.stroke_line(target, cx - 6.0, cy, cx + 6.0, cy, ink),
+                _ => self.stroke_rect(target, cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, ink),
             }
         }
         let _ = (CAPTION_BUTTON_WIDTH_DIP, CAPTION_BUTTON_HEIGHT_DIP);

@@ -52,19 +52,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IsChild, IsIconic, IsZoomed,
-    KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateAcceleratorW,
-    TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, FALT, FCONTROL,
-    FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG,
-    PM_REMOVE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetWindowRect, IsChild, IsIconic,
+    IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+    TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
+    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
+    IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
+    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -98,6 +98,10 @@ use crate::settings_ui::{
 use crate::sidebar::{hit_test_sidebar_px, hover_target_px, SidebarClick};
 use crate::theme::Theme;
 use crate::titlebar::{apply_backdrop, handle_ncactivate, handle_nccalcsize, hit_test, scale};
+use crate::ui_assets::{
+    ask_gork_page_url, parse_gork_ui, query_get, settings_page_url, write_bundled_ui,
+    SETTINGS_CALLBACK_TAB_ID,
+};
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
 
@@ -164,6 +168,10 @@ struct App {
     grok_view: Option<ViewHandleWrap>,
     grok_ctx: *mut ViewCallbackCtx,
     grok_session_open: bool,
+    settings_view: Option<ViewHandleWrap>,
+    settings_ctx: *mut ViewCallbackCtx,
+    ask_gork_view: Option<ViewHandleWrap>,
+    ask_gork_view_ctx: *mut ViewCallbackCtx,
     passwords: PasswordDropdownState,
     passwords_ui: Option<PasswordsDropdown>,
     passwords_vault: Option<PasswordVault>,
@@ -382,6 +390,10 @@ impl App {
             grok_view: None,
             grok_ctx: ptr::null_mut(),
             grok_session_open: false,
+            settings_view: None,
+            settings_ctx: ptr::null_mut(),
+            ask_gork_view: None,
+            ask_gork_view_ctx: ptr::null_mut(),
             passwords: PasswordDropdownState::default(),
             passwords_ui: None,
             passwords_vault: None,
@@ -394,6 +406,7 @@ impl App {
         apply_backdrop(self.hwnd, self.theme.dark, self.settings.glass_backdrop);
         self.create_ui_font();
         self.create_chrome_children()?;
+        let _ = write_bundled_ui(&self.user_data_dir);
         if previous_session_crashed(&self.user_data_dir) {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
@@ -720,6 +733,48 @@ impl App {
         }
         self.layout_web_views(dpi, metrics);
         self.sync_view_visibility();
+        self.log_split_diagnostics();
+    }
+
+    fn log_split_diagnostics(&self) {
+        if !self.args.qa_mode {
+            return;
+        }
+        let Some(split) = self.session.split.as_ref() else {
+            return;
+        };
+        for (label, id) in [("left", split.left_tab_id), ("right", split.right_tab_id)] {
+            let url = self.session.tab(id).map(|t| t.url.as_str()).unwrap_or("");
+            let hwnd = self
+                .views
+                .get(&id)
+                .map(|v| HWND(v.0.as_raw()))
+                .unwrap_or_default();
+            let mut rect = RECT::default();
+            let visible = unsafe {
+                if hwnd.0.is_null() {
+                    false
+                } else {
+                    let _ = GetWindowRect(hwnd, &mut rect);
+                    IsWindowVisible(hwnd).as_bool()
+                }
+            };
+            eprintln!(
+                "qa-split {label}_tab_id={} hwnd={:?} visible={} rect=({},{} {}x{}) url={}",
+                id.0,
+                hwnd.0,
+                visible,
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                url
+            );
+        }
+        eprintln!(
+            "qa-split left_tab_id={} right_tab_id={}",
+            split.left_tab_id.0, split.right_tab_id.0
+        );
     }
 
     fn layout_web_views(&mut self, dpi: u32, metrics: WindowMetrics) {
@@ -830,7 +885,15 @@ impl App {
                 );
             }
         }
-        clip_round_hwnd(hwnd, dpi);
+        // Never clip WKView with SetWindowRgn: a leftover/rounded region after the
+        // full-width -> half-width Split View resize leaves the left pane unpainted
+        // and the parent Acrylic (#FAF6F4 when R/B were swapped) shows through.
+        unsafe {
+            if !hwnd.0.is_null() {
+                let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+            }
+        }
+        let _ = dpi;
     }
 
     fn reveal_split_panes(&mut self, left: TabId, right: TabId) {
@@ -850,10 +913,11 @@ impl App {
                     unsafe {
                         let hwnd = HWND(view.0.as_raw());
                         if !hwnd.0.is_null() {
-                            // Hide/show forces WebKit2 to rebuild the backing store
-                            // after the visible left pane is resized into Split View.
-                            let _ = ShowWindow(hwnd, SW_HIDE);
+                            // Keep the pane visible. Hide/show drops the WebKit2
+                            // backing store and the left Split View HWND never
+                            // rebuilds, so main_hwnd Acrylic shows through.
                             let _ = ShowWindow(hwnd, SW_SHOW);
+                            let _ = SetWindowRgn(hwnd, HRGN::default(), true);
                             let _ = InvalidateRect(hwnd, None, true);
                             let _ = UpdateWindow(hwnd);
                             let _ = RedrawWindow(
@@ -894,7 +958,14 @@ impl App {
     }
 
     fn apply_live_url(&mut self, id: TabId, url: &str) {
-        if id.0 == GLANCE_CALLBACK_TAB_ID || id.0 == ASK_GORK_CALLBACK_TAB_ID {
+        if url.starts_with("gork-ui://") {
+            self.handle_gork_ui(url);
+            return;
+        }
+        if id.0 == GLANCE_CALLBACK_TAB_ID
+            || id.0 == ASK_GORK_CALLBACK_TAB_ID
+            || id.0 == SETTINGS_CALLBACK_TAB_ID
+        {
             return;
         }
         if url.is_empty() {
@@ -915,7 +986,10 @@ impl App {
     }
 
     fn apply_live_title(&mut self, id: TabId, title: &str) {
-        if id.0 == GLANCE_CALLBACK_TAB_ID || id.0 == ASK_GORK_CALLBACK_TAB_ID {
+        if id.0 == GLANCE_CALLBACK_TAB_ID
+            || id.0 == ASK_GORK_CALLBACK_TAB_ID
+            || id.0 == SETTINGS_CALLBACK_TAB_ID
+        {
             return;
         }
         if !self.session.apply_tab_title(id, title) {
@@ -1303,8 +1377,185 @@ impl App {
 
     fn open_settings(&mut self) {
         self.reload_settings();
+        self.close_settings_view();
         self.settings_ui =
             SettingsWindow::open(self.hwnd, self.user_data_dir.clone(), self.settings.clone());
+        self.attach_settings_view();
+    }
+
+    fn attach_settings_view(&mut self) {
+        let Some(parent) = self.settings_ui.as_ref().map(|ui| ui.hwnd()) else {
+            return;
+        };
+        if self.backend.is_none() {
+            return;
+        }
+        let _ = write_bundled_ui(&self.user_data_dir);
+        let boot =
+            crate::settings_ui::boot_script(&self.user_data_dir, &self.settings, self.theme.dark);
+        let url = settings_page_url(&self.user_data_dir, &boot);
+        let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
+            hwnd: self.hwnd,
+            tab_id: AtomicU64::new(SETTINGS_CALLBACK_TAB_ID),
+        }));
+        self.settings_ctx = ctx;
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: Some(on_title_changed),
+            on_url_changed: Some(on_url_changed),
+            on_loading_changed: Some(on_loading_changed),
+            user: ctx as *mut _,
+        };
+        let created = {
+            let backend = self.backend.as_ref().expect("backend");
+            unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }
+        };
+        if let Ok(view) = created {
+            self.settings_view = Some(ViewHandleWrap(view));
+            self.layout_modal_view(parent, view);
+        }
+    }
+
+    fn close_settings_view(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.settings_view.take()) {
+            backend.destroy_view(view.0);
+        }
+        if !self.settings_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.settings_ctx));
+            }
+            self.settings_ctx = ptr::null_mut();
+        }
+        if let Some(ui) = self.settings_ui.take() {
+            ui.close();
+        }
+    }
+
+    fn layout_modal_view(&self, parent: HWND, view: gork_backend::ViewHandle) {
+        unsafe {
+            let mut client = RECT::default();
+            let _ = GetClientRect(parent, &mut client);
+            if let Some(backend) = &self.backend {
+                backend.resize_view(
+                    view,
+                    content_rect_to_view(
+                        gork_core_types::layout::ContentRect {
+                            x: 0,
+                            y: 0,
+                            width: client.right.max(1),
+                            height: client.bottom.max(1),
+                        },
+                        96,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn handle_gork_ui(&mut self, url: &str) {
+        let Some((host, action, pairs)) = parse_gork_ui(url) else {
+            return;
+        };
+        match host.as_str() {
+            "settings" => {
+                if let Some(ui) = &self.settings_ui {
+                    let reload = crate::settings_ui::handle_action(ui.hwnd(), &action, &pairs);
+                    if action == "close" || action == "save" {
+                        self.close_settings_view();
+                    } else if reload.is_some() {
+                        self.reload_settings();
+                        if let Some(view) = self.settings_view {
+                            let boot = crate::settings_ui::boot_script(
+                                &self.user_data_dir,
+                                &self.settings,
+                                self.theme.dark,
+                            );
+                            let next = settings_page_url(&self.user_data_dir, &boot);
+                            if let Some(backend) = &self.backend {
+                                let _ = backend.load_url(view.0, &next);
+                            }
+                        }
+                    }
+                }
+            }
+            "ask" => match action.as_str() {
+                "close" => self.dismiss_ask_gork(),
+                "mode" => {
+                    if query_get(&pairs, "value") == "general" {
+                        self.set_ask_gork_mode(AskGorkMode::General);
+                    } else {
+                        self.set_ask_gork_mode(AskGorkMode::ThisPage);
+                    }
+                    self.reload_ask_gork_view();
+                }
+                "sign-in" => self.open_grok_sign_in(),
+                "summarize" => self.submit_ask_gork(true),
+                "submit" => {
+                    if let Some(ui) = &self.ask_gork_ui {
+                        ui.set_question(query_get(&pairs, "q").to_string());
+                    }
+                    self.submit_ask_gork(false);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn attach_ask_gork_view(&mut self) {
+        let Some(parent) = self.ask_gork_ui.as_ref().map(|ui| ui.hwnd()) else {
+            return;
+        };
+        if self.backend.is_none() {
+            return;
+        }
+        self.close_ask_gork_view();
+        let _ = write_bundled_ui(&self.user_data_dir);
+        let boot = crate::ask_gork::boot_script(&self.ask_gork, self.theme.dark);
+        let url = ask_gork_page_url(&self.user_data_dir, &boot);
+        let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
+            hwnd: self.hwnd,
+            tab_id: AtomicU64::new(ASK_GORK_CALLBACK_TAB_ID),
+        }));
+        self.ask_gork_view_ctx = ctx;
+        let callbacks = GorkViewCallbacks {
+            on_title_changed: Some(on_title_changed),
+            on_url_changed: Some(on_url_changed),
+            on_loading_changed: Some(on_loading_changed),
+            user: ctx as *mut _,
+        };
+        let created = {
+            let backend = self.backend.as_ref().expect("backend");
+            unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }
+        };
+        if let Ok(view) = created {
+            self.ask_gork_view = Some(ViewHandleWrap(view));
+            self.layout_modal_view(parent, view);
+        }
+    }
+
+    fn reload_ask_gork_view(&mut self) {
+        if let Some(view) = self.ask_gork_view {
+            let boot = crate::ask_gork::boot_script(&self.ask_gork, self.theme.dark);
+            let url = ask_gork_page_url(&self.user_data_dir, &boot);
+            if let Some(backend) = &self.backend {
+                let _ = backend.load_url(view.0, &url);
+            }
+            if let Some(ui) = &self.ask_gork_ui {
+                self.layout_modal_view(ui.hwnd(), view.0);
+            }
+        }
+    }
+
+    fn close_ask_gork_view(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.ask_gork_view.take()) {
+            backend.destroy_view(view.0);
+        }
+        if !self.ask_gork_view_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.ask_gork_view_ctx));
+            }
+            self.ask_gork_view_ctx = ptr::null_mut();
+        }
     }
 
     fn reload_settings(&mut self) {
@@ -1396,6 +1647,11 @@ impl App {
                     .map(|t| t.url.clone())
                     .unwrap_or_else(|| "about:blank".into());
                 let _ = self.ensure_tab_view(id, &url);
+                if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                    let live = backend.live_view(view.0);
+                    self.views.insert(id, ViewHandleWrap(live));
+                    let _ = backend.load_url(live, &url);
+                }
             }
         }
         self.activate_current_tab();
@@ -1502,6 +1758,7 @@ impl App {
             self.grok_session_open,
             self.session.chrome,
         );
+        self.attach_ask_gork_view();
         self.refresh_ask_gork_ui();
     }
 
@@ -1510,6 +1767,7 @@ impl App {
             return;
         }
         self.destroy_grok_view();
+        self.close_ask_gork_view();
         if let Some(ui) = self.ask_gork_ui.take() {
             ui.close();
         }
@@ -1742,6 +2000,7 @@ impl App {
         if let Some(ui) = &self.ask_gork_ui {
             ui.refresh(&self.ask_gork, self.grok_session_open);
         }
+        self.reload_ask_gork_view();
         self.layout_grok_view();
     }
 
@@ -2188,6 +2447,7 @@ impl App {
             modal.close();
         }
         self.dismiss_ask_gork();
+        self.close_settings_view();
         self.dismiss_passwords();
         self.destroy_glance_view();
         self.destroy_all_views();

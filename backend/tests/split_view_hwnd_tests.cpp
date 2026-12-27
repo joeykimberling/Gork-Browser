@@ -56,6 +56,7 @@ int main()
 
     GorkHwnd left = gork_backend_create_view(backend, parent, "https://example.com/left", nullptr);
     GorkHwnd right = gork_backend_create_view(backend, parent, "https://example.com/right", nullptr);
+    GorkHwnd tab2 = nullptr;
     expect(left != nullptr, "left split view creates");
     expect(right != nullptr, "right split view creates");
     expect(left != right, "split panes use distinct view IDs");
@@ -97,12 +98,20 @@ int main()
            "focusing the right pane does not hide the left sibling");
     expect((GetWindowLongW(right, GWL_STYLE) & WS_VISIBLE) != 0, "right pane stays visible after focus");
 
-    // Capture sequence: first tab stays loaded, second tab is created and shown,
-    // then both panes are placed side-by-side and resized again.
+    // Capture sequence: Tab 1 stays loaded, Tab 2 is created and navigated,
+    // then Ctrl+Alt+S places Tab 2 on the left and Tab 1 on the right.
+    gork_backend_load_url(backend, left, "https://example.com/tab1");
     ShowWindow(left, SW_HIDE);
+    tab2 = gork_backend_create_view(backend, parent, "https://example.com/split.html", nullptr);
+    expect(tab2 != nullptr, "tab 2 view creates for the capture sequence");
+    expect(tab2 != left && tab2 != right, "tab 2 has a distinct HWND");
     GorkViewRect full { 8, 8, 600, 400 };
-    gork_backend_resize_view(backend, right, full);
-    ShowWindow(right, SW_SHOW);
+    gork_backend_resize_view(backend, tab2, full);
+    gork_backend_load_url(backend, tab2, "https://example.com/split.html");
+    ShowWindow(tab2, SW_SHOW);
+    gork_backend_resize_view(backend, tab2, left_rect);
+    gork_backend_resize_view(backend, left, right_rect);
+    ShowWindow(left, SW_SHOW);
     gork_backend_resize_view(backend, left, left_rect);
     gork_backend_resize_view(backend, right, right_rect);
     expect((GetWindowLongW(left, GWL_STYLE) & WS_VISIBLE) != 0,
@@ -119,6 +128,8 @@ int main()
     expect(left != right, "split panes keep distinct HWNDs after resize");
 #endif
 
+    if (tab2)
+        gork_backend_destroy_view(backend, tab2);
     gork_backend_destroy_view(backend, left);
     gork_backend_destroy_view(backend, right);
     gork_backend_destroy(backend);

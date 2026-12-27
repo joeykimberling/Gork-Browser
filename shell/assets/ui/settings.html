@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Settings</title>
+  <link rel="stylesheet" href="glass.css">
+</head>
+<body>
+  <div class="glass">
+    <header class="bar">
+      <span class="orb" aria-hidden="true"></span>
+      <h1>Settings</h1>
+      <button class="close" id="close" title="Close">×</button>
+    </header>
+    <div class="card">Zero Telemetry Active</div>
+    <div class="row">
+      <span>Built-in Adblocker</span>
+      <div class="toggle" id="adblock" role="switch"><i></i></div>
+    </div>
+    <div class="muted">Glass Clarity · Clear ↔ Frosted</div>
+    <input type="range" id="clarity" min="0" max="100" value="70">
+    <div class="muted">Theme</div>
+    <div class="segmented" id="theme">
+      <button data-theme="system">System</button>
+      <button data-theme="dark">Dark</button>
+      <button data-theme="light">Light</button>
+    </div>
+    <div class="muted">Feedback webhook URL (local only)</div>
+    <input type="text" id="webhook" autocomplete="off">
+    <div class="muted">Feedback webhook token (masked, stored locally)</div>
+    <input type="password" id="token" autocomplete="off">
+    <div class="muted">Adblock list URL (fetched only when you click Refresh)</div>
+    <input type="text" id="list" autocomplete="off">
+    <div class="actions">
+      <button id="refresh">Refresh Adblock List</button>
+      <button id="import">Import Apple Passwords CSV</button>
+      <button id="clear">Clear Saved Passwords</button>
+    </div>
+    <p class="muted status" id="status"></p>
+    <div class="footer">
+      <button class="primary" id="save">Save</button>
+    </div>
+  </div>
+  <script src="../liquidglass/liquid-glass.js"></script>
+  <script>
+    const state = window.GORK_SETTINGS || {};
+    const html = document.documentElement;
+    if (state.dark) html.classList.add('dark');
+    const adblock = document.getElementById('adblock');
+    const clarity = document.getElementById('clarity');
+    const webhook = document.getElementById('webhook');
+    const token = document.getElementById('token');
+    const list = document.getElementById('list');
+    const status = document.getElementById('status');
+    function setToggle(on) { adblock.classList.toggle('on', !!on); adblock.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    setToggle(state.adblock !== false);
+    clarity.value = state.clarity ?? 70;
+    webhook.value = state.webhook || '';
+    token.value = state.token || '';
+    list.value = state.list || '';
+    status.textContent = state.status || '';
+    document.querySelectorAll('#theme button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.theme === (state.theme || 'system'));
+      btn.onclick = () => {
+        document.querySelectorAll('#theme button').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+      };
+    });
+    adblock.onclick = () => setToggle(!adblock.classList.contains('on'));
+    function go(path) { window.location.href = 'gork-ui://settings/' + path; }
+    document.getElementById('close').onclick = () => go('close');
+    document.getElementById('refresh').onclick = () => go('refresh?list=' + encodeURIComponent(list.value));
+    document.getElementById('import').onclick = () => go('import');
+    document.getElementById('clear').onclick = () => go('clear');
+    document.getElementById('save').onclick = () => {
+      const theme = document.querySelector('#theme button.active')?.dataset.theme || 'system';
+      const q = new URLSearchParams({
+        adblock: adblock.classList.contains('on') ? '1' : '0',
+        clarity: String(clarity.value),
+        theme,
+        webhook: webhook.value,
+        token: token.value,
+        list: list.value
+      });
+      go('save?' + q.toString());
+    };
+  </script>
+</body>
+</html>

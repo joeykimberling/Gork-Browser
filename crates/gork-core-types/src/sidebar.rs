@@ -150,11 +150,11 @@ pub fn rail_icon_layout(
     let card = chrome.sidebar_card_rect(metrics);
     let rim = chrome.glass_rim_dip();
     let icons = [
-        (LiquidSidebarHit::SidebarToggle, 40),
-        (LiquidSidebarHit::Back, 76),
-        (LiquidSidebarHit::Forward, 108),
-        (LiquidSidebarHit::Reload, 140),
-        (LiquidSidebarHit::NewTab, 180),
+        (LiquidSidebarHit::SidebarToggle, 92),
+        (LiquidSidebarHit::Back, 128),
+        (LiquidSidebarHit::Forward, 160),
+        (LiquidSidebarHit::Reload, 192),
+        (LiquidSidebarHit::NewTab, 232),
         (LiquidSidebarHit::Settings, metrics.height_dip - rim - 80),
         (LiquidSidebarHit::AskGork, metrics.height_dip - rim - 48),
     ];

@@ -37,3 +37,10 @@ design lineage:
 
 Gork Browser hosts its own HWND-attached compositor and a headless Direct2D
 fallback. It does not start liquid-verre's per-monitor overlay canvases.
+
+Ask Gork and Settings WebKit2 surfaces bundle gentpan/liquidglass (MIT):
+
+- liquidglass (`gentpan/liquidglass`)
+  Copyright (c) 2026 gentpan
+  https://github.com/gentpan/liquidglass
+  License: shell/assets/liquidglass/LICENSE

@@ -24,6 +24,7 @@ set(GORK_CORE_SOURCES
     core/memory_config.cpp
     core/profile_store.cpp
     core/crash_dump.cpp
+    core/adblock.cpp
     core/engine_loader.cpp
     core/backend.cpp
 )
@@ -45,6 +46,7 @@ endif()
 
 add_library(gork_engine_wk SHARED
     engine_wk/engine_plugin.cpp
+    core/adblock.cpp
 )
 target_include_directories(gork_engine_wk
     PRIVATE
@@ -72,6 +74,7 @@ add_library(gork_core_objects OBJECT
     core/memory_config.cpp
     core/profile_store.cpp
     core/crash_dump.cpp
+    core/adblock.cpp
 )
 target_include_directories(gork_core_objects PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 if(WIN32)
@@ -87,15 +90,24 @@ endif()
 add_executable(gork_backend_lifecycle_tests tests/backend_lifecycle_tests.cpp)
 target_include_directories(gork_backend_lifecycle_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_backend_lifecycle_tests PRIVATE gork_backend)
+
+add_executable(gork_adblock_tests tests/adblock_tests.cpp)
+target_include_directories(gork_adblock_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_adblock_tests PRIVATE gork_backend)
 if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
+    target_link_libraries(gork_adblock_tests PRIVATE dl pthread)
 endif()
 
 enable_testing()
 add_test(NAME gork_core_tests COMMAND gork_core_tests)
 add_test(NAME gork_backend_lifecycle_tests COMMAND gork_backend_lifecycle_tests)
+add_test(NAME gork_adblock_tests COMMAND gork_adblock_tests)
 set_tests_properties(gork_backend_lifecycle_tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+set_tests_properties(gork_adblock_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 

@@ -31,6 +31,8 @@ fn callbacks_are_function_pointers_plus_user() {
 fn header_contains_no_cef_methods() {
     let header = include_str!("../../../backend/include/gork_backend.h");
     assert!(header.contains("gork_backend_create_view"));
+    assert!(header.contains("gork_backend_set_adblock_enabled"));
+    assert!(header.contains("gork_backend_set_adblock_domains"));
     assert!(header.contains("extern \"C\""));
     assert!(!header.to_ascii_lowercase().contains("cef"));
     assert!(!header.contains("--engine"));

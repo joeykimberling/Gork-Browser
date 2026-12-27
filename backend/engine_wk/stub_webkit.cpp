@@ -148,7 +148,10 @@ GorkHwnd engine_create_native_view(
 {
     EngineView view;
     view.parent = parent;
-    view.url = url ? url : "about:blank";
+    const char* requested = url ? url : "about:blank";
+    if (engine && engine->adblock.url_is_blocked(requested))
+        requested = "about:blank";
+    view.url = requested;
     view.title = view.url;
     view.history.push_back(view.url);
     view.history_index = 0;
@@ -246,6 +249,8 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         if (it == engine->views.end())
             return 0;
         const std::string next = url ? url : "about:blank";
+        if (engine->adblock.url_is_blocked(next.c_str()))
+            return 0;
         if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
             if (!it->second.history.empty() && it->second.history_index + 1 < it->second.history.size())
                 it->second.history.resize(it->second.history_index + 1);

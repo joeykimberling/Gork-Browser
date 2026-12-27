@@ -25,6 +25,9 @@ typedef struct GorkEngineVTable {
     int (*view_is_sleeping)(GorkEngine* engine, GorkHwnd view);
     int (*view_is_loading)(GorkEngine* engine, GorkHwnd view);
     const char* (*webkit_version)(void);
+    void (*set_adblock_enabled)(GorkEngine* engine, int enabled);
+    void (*set_adblock_domains)(GorkEngine* engine, const char* newline_separated);
+    int (*url_is_blocked)(GorkEngine* engine, const char* url);
 } GorkEngineVTable;
 
 #if defined(_WIN32) && defined(GORK_ENGINE_EXPORTS)

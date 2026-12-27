@@ -15,6 +15,7 @@
 #  include <WebKit/WKPageRef.h>
 #  include <WebKit/WKStringRef.h>
 #  include <WebKit/WKURLRef.h>
+#  include <WebKit/WKURLRequestRef.h>
 #  include <WebKit/WKView.h>
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
@@ -54,7 +55,10 @@ GorkHwnd engine_create_native_view(
 {
     EngineView view;
     view.parent = parent;
-    view.url = url ? url : "about:blank";
+    const char* requested = url ? url : "about:blank";
+    if (engine && engine->adblock.url_is_blocked(requested))
+        requested = "about:blank";
+    view.url = requested;
     view.title = view.url;
     view.history.push_back(view.url);
     view.history_index = 0;
@@ -116,6 +120,39 @@ GorkHwnd engine_create_native_view(
         };
     WKPageSetPageLoaderClient(page, &loader.base);
 
+    WKPagePolicyClientV0 policy {};
+    policy.base.version = 0;
+    policy.base.clientInfo = engine;
+    policy.decidePolicyForNavigationAction = [](WKPageRef,
+                                                WKFrameRef,
+                                                WKFrameNavigationType,
+                                                WKEventModifiers,
+                                                WKEventMouseButton,
+                                                WKFrameRef,
+                                                WKURLRequestRef request,
+                                                WKFramePolicyListenerRef listener,
+                                                WKTypeRef,
+                                                const void* info) {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        bool blocked = false;
+        if (eng && request) {
+            WKURLRef request_url = WKURLRequestCopyURL(request);
+            if (request_url) {
+                WKStringRef host_or_url = WKURLCopyString(request_url);
+                const std::string url = from_wk(host_or_url);
+                blocked = eng->adblock.url_is_blocked(url.c_str());
+                if (host_or_url)
+                    WKRelease(host_or_url);
+                WKRelease(request_url);
+            }
+        }
+        if (blocked)
+            WKFramePolicyListenerIgnore(listener);
+        else
+            WKFramePolicyListenerUse(listener);
+    };
+    WKPageSetPagePolicyClient(page, &policy.base);
+
     WKStringRef wk_url = wk_string(view.url);
     WKURLRef parsed = WKURLCreateWithUTF8CString(view.url.c_str());
     WKPageLoadURL(page, parsed);
@@ -170,7 +207,10 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     auto it = engine->views.find(view);
     if (it == engine->views.end())
         return 0;
-    it->second.url = url ? url : "about:blank";
+    const char* requested = url ? url : "about:blank";
+    if (engine->adblock.url_is_blocked(requested))
+        return 0;
+    it->second.url = requested;
     it->second.loading = true;
     ++it->second.load_generation;
     if (it->second.callbacks.on_loading_changed)

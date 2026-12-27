@@ -82,6 +82,11 @@ GORK_API void gork_backend_set_idle_threshold_ms(GorkBackend* backend, uint32_t 
 GORK_API int gork_backend_write_minidump(const char* dump_dir, int qa_mode);
 GORK_API void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms);
 
+GORK_API void gork_backend_set_adblock_enabled(GorkBackend* backend, int enabled);
+GORK_API int gork_backend_adblock_enabled(GorkBackend* backend);
+GORK_API int gork_backend_set_adblock_domains(GorkBackend* backend, const char* newline_separated);
+GORK_API int gork_backend_url_is_blocked(GorkBackend* backend, const char* url);
+
 #ifdef __cplusplus
 }
 #endif

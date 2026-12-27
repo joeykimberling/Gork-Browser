@@ -1,5 +1,6 @@
 #include "gork_backend.h"
 
+#include "adblock.h"
 #include "crash_dump.h"
 #include "engine_loader.h"
 #include "memory_config.h"
@@ -17,6 +18,7 @@ struct GorkBackend {
     gork::TabSleepController sleep;
     gork::WebKitMemoryConfig memory;
     gork::EngineLoader loader;
+    gork::DomainBlocker adblock;
     GorkEngine* engine = nullptr;
     bool qa_mode = false;
     std::string crash_dump_dir;
@@ -84,6 +86,8 @@ GorkBackend* gork_backend_create(const GorkBackendConfig* config)
         if (const char* version = backend->loader.vtable()->webkit_version())
             g_webkit_version = version;
     }
+    if (backend->loader.vtable()->set_adblock_enabled)
+        backend->loader.vtable()->set_adblock_enabled(backend->engine, 1);
     return backend.release();
 }
 
@@ -141,6 +145,8 @@ void gork_backend_resize_view(GorkBackend* backend, GorkHwnd view, GorkViewRect 
 int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
 {
     if (!backend || !backend->engine)
+        return 0;
+    if (backend->adblock.url_is_blocked(url))
         return 0;
     backend->profiles.record_visit(url ? url : "", url ? url : "");
     return backend->loader.vtable()->load_url(backend->engine, backend->resolve(view), url);
@@ -258,6 +264,35 @@ int gork_backend_write_minidump(const char* dump_dir, int qa_mode)
 {
     std::string error;
     return gork::write_minidump(dump_dir ? dump_dir : ".", qa_mode != 0, &error) ? 1 : 0;
+}
+
+void gork_backend_set_adblock_enabled(GorkBackend* backend, int enabled)
+{
+    if (!backend)
+        return;
+    backend->adblock.set_enabled(enabled != 0);
+    if (backend->engine && backend->loader.vtable()->set_adblock_enabled)
+        backend->loader.vtable()->set_adblock_enabled(backend->engine, enabled);
+}
+
+int gork_backend_adblock_enabled(GorkBackend* backend)
+{
+    return backend && backend->adblock.enabled() ? 1 : 0;
+}
+
+int gork_backend_set_adblock_domains(GorkBackend* backend, const char* newline_separated)
+{
+    if (!backend)
+        return 0;
+    backend->adblock.set_domains_from_text(newline_separated);
+    if (backend->engine && backend->loader.vtable()->set_adblock_domains)
+        backend->loader.vtable()->set_adblock_domains(backend->engine, newline_separated);
+    return 1;
+}
+
+int gork_backend_url_is_blocked(GorkBackend* backend, const char* url)
+{
+    return backend && backend->adblock.url_is_blocked(url) ? 1 : 0;
 }
 
 void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)

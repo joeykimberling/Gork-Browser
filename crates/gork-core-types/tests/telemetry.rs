@@ -23,6 +23,7 @@ fn crate_manifests_do_not_depend_on_http_or_crash_upload_sdks() {
     for rel in [
         "Cargo.toml",
         "crates/gork-core-types/Cargo.toml",
+        "crates/gork-adblock/Cargo.toml",
         "ffi/gork-backend-sys/Cargo.toml",
         "ffi/gork-backend/Cargo.toml",
         "shell/Cargo.toml",

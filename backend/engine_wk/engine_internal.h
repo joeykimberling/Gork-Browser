@@ -1,5 +1,6 @@
 #pragma once
 
+#include "adblock.h"
 #include "gork_engine.h"
 
 #include <chrono>
@@ -38,6 +39,7 @@ struct StubPendingLoad {
 
 struct GorkEngine {
     std::string user_data_dir;
+    gork::DomainBlocker adblock;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;
     std::condition_variable stub_cv;

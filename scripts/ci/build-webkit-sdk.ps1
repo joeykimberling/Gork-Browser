@@ -85,23 +85,128 @@ function Assert-ClangCl2018 {
     return $clang
 }
 
+function Update-GorkProcessPath {
+    # Keep the current process PATH (msvc-dev-cmd, GITHUB_PATH, LLVM) and append
+    # Machine/User so Chocolatey shims become visible without dropping Ninja.
+    $machine = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $user = [System.Environment]::GetEnvironmentVariable('Path', 'User')
+    $parts = @($env:Path, $machine, $user) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    $env:Path = ($parts -join ';')
+}
+
 function Install-GperfIfMissing {
     if (Get-Command gperf.exe -ErrorAction SilentlyContinue) { return }
     Write-Host "gperf not on PATH; installing via Chocolatey"
     choco install -y --no-progress gperf
-    $env:Path = [System.Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($LASTEXITCODE -ne 0) {
+        throw "choco install gperf failed with exit $LASTEXITCODE"
+    }
+    Update-GorkProcessPath
     if (-not (Get-Command gperf.exe -ErrorAction SilentlyContinue)) {
         throw "gperf is required to build WebKit and could not be installed."
     }
 }
 
-function Invoke-Native {
-    param([string]$File, [string[]]$ArgumentList, [string]$WorkingDirectory)
-    Write-Host ("+ {0} {1}" -f $File, ($ArgumentList -join ' '))
-    $p = Start-Process -FilePath $File -ArgumentList $ArgumentList -WorkingDirectory $WorkingDirectory -Wait -PassThru -NoNewWindow
-    if ($p.ExitCode -ne 0) {
-        throw "$File exited $($p.ExitCode)"
+function ConvertTo-GorkCMakePath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    return ($Path -replace '\\', '/')
+}
+
+function ConvertTo-GorkNativeArgumentLog {
+    param([AllowEmptyString()][string]$Argument)
+    if ($null -eq $Argument) { return '""' }
+    if ($Argument -notmatch '[\s"]') { return $Argument }
+    return ('"{0}"' -f ($Argument -replace '"', '\"'))
+}
+
+function Resolve-GorkNativeCommand {
+    param([Parameter(Mandatory = $true)][string]$File)
+    if (Test-GorkFsPath $File) {
+        return (Resolve-Path -LiteralPath $File).Path
     }
+    $cmd = Get-Command $File -ErrorAction SilentlyContinue
+    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source)) {
+        return $cmd.Source
+    }
+    throw "Unable to resolve native command: $File"
+}
+
+function Invoke-Native {
+    param(
+        [Parameter(Mandatory = $true)][string]$File,
+        [string[]]$ArgumentList = @(),
+        [string]$WorkingDirectory,
+        [switch]$AllowFailure
+    )
+    $resolved = Resolve-GorkNativeCommand -File $File
+    $loggedArgs = @($ArgumentList | ForEach-Object { ConvertTo-GorkNativeArgumentLog $_ })
+    Write-Host ("+ {0} {1}" -f (ConvertTo-GorkNativeArgumentLog $resolved), ($loggedArgs -join ' '))
+
+    # Direct invocation preserves arguments that contain spaces. Start-Process
+    # -ArgumentList joins tokens with spaces and does not quote them, which
+    # split C:\Program Files\... compiler and vcpkg toolchain paths on Windows.
+    # Native non-zero exits are not terminating errors unless
+    # $PSNativeCommandUseErrorActionPreference is $true (PowerShell 7.3+), so
+    # always inspect $LASTEXITCODE. Disable that preference around the call so
+    # AllowFailure retries can observe the real exit code.
+    $prevNativeErrorPref = $null
+    $nativePrefVar = Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue
+    if ($nativePrefVar) {
+        $prevNativeErrorPref = [bool]$nativePrefVar.Value
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+
+    $pushed = $false
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+            Push-Location -LiteralPath $WorkingDirectory
+            $pushed = $true
+        }
+        & $resolved @ArgumentList
+        $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = 0 }
+        if ($code -ne 0 -and -not $AllowFailure) {
+            throw "$File exited $code"
+        }
+        return $code
+    }
+    finally {
+        if ($pushed) { Pop-Location }
+        if ($null -ne $prevNativeErrorPref) {
+            $PSNativeCommandUseErrorActionPreference = $prevNativeErrorPref
+        }
+    }
+}
+
+function Resolve-GorkNinja {
+    $cmd = Get-Command ninja.exe, ninja -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-GorkFsPath $cmd.Source)) {
+        return $cmd.Source
+    }
+
+    $vsNinja = @(
+        Get-Item -Path 'C:\Program Files\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe' -ErrorAction SilentlyContinue
+    ) | Select-Object -First 1
+    if ($vsNinja -and (Test-GorkFsPath $vsNinja.FullName)) {
+        return $vsNinja.FullName
+    }
+
+    Write-Host "ninja not on PATH or in the Visual Studio CMake tools; installing via Chocolatey"
+    choco install ninja -y --no-progress
+    if ($LASTEXITCODE -ne 0) {
+        throw "choco install ninja failed with exit $LASTEXITCODE"
+    }
+    Update-GorkProcessPath
+
+    $cmd = Get-Command ninja.exe, ninja -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-GorkFsPath $cmd.Source)) {
+        return $cmd.Source
+    }
+
+    $chocoNinja = 'C:\ProgramData\chocolatey\bin\ninja.exe'
+    if (Test-GorkFsPath $chocoNinja) { return $chocoNinja }
+
+    throw "ninja.exe is required for -G Ninja and could not be resolved or installed."
 }
 
 $root = Get-GorkRepoRoot
@@ -116,6 +221,13 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 
 $clang = Assert-ClangCl2018
 Install-GperfIfMissing
+$ninjaPath = Resolve-GorkNinja
+$ninjaBin = Split-Path -Parent $ninjaPath
+if ([string]::IsNullOrWhiteSpace($ninjaBin)) {
+    throw "Unable to resolve the directory that contains ninja: $ninjaPath"
+}
+$env:Path = "$ninjaBin;$env:Path"
+Write-Host "Using ninja $ninjaPath"
 
 # windows-latest currently ships MSVC STL that expects Clang 22+, while WebKit
 # requires clang-cl 20.1.8. Allow the mismatch rather than silently switching
@@ -159,7 +271,7 @@ if ($useOverlay) {
         $installArgs = @('install', 'webkit-win:x64-windows', "--overlay-ports=$portsDir")
         if (Test-GorkFsPath $triplets) { $installArgs += "--overlay-triplets=$triplets" }
     }
-    Invoke-Native -File $vcpkgExe -ArgumentList $installArgs -WorkingDirectory $root
+    $null = Invoke-Native -File $vcpkgExe -ArgumentList $installArgs -WorkingDirectory $root
 
     $installed = Join-GorkRequiredPath -Base $root -Child 'vcpkg_installed\x64-windows' -Name 'repo root'
     if (-not (Test-GorkFsPath $installed)) {
@@ -209,15 +321,19 @@ else {
         throw "vcpkg toolchain not found at $toolchain"
     }
 
+    $cmakeClang = ConvertTo-GorkCMakePath $clang
+    $cmakeToolchain = ConvertTo-GorkCMakePath $toolchain
+    $cmakeNinja = ConvertTo-GorkCMakePath $ninjaPath
     $cmakeArgs = @(
-        '-S', $webkitSrc,
-        '-B', $buildRoot,
+        '-S', (ConvertTo-GorkCMakePath $webkitSrc),
+        '-B', (ConvertTo-GorkCMakePath $buildRoot),
         '-G', 'Ninja',
         '-DPORT=Win',
         '-DCMAKE_BUILD_TYPE=Release',
-        "-DCMAKE_C_COMPILER=$clang",
-        "-DCMAKE_CXX_COMPILER=$clang",
-        "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
+        "-DCMAKE_C_COMPILER=$cmakeClang",
+        "-DCMAKE_CXX_COMPILER=$cmakeClang",
+        "-DCMAKE_TOOLCHAIN_FILE=$cmakeToolchain",
+        "-DCMAKE_MAKE_PROGRAM=$cmakeNinja",
         '-DVCPKG_TARGET_TRIPLET=x64-windows-webkit',
         "-DVCPKG_MANIFEST_FEATURES=$($pin.vcpkg_manifest_features)",
         '-DENABLE_EXPERIMENTAL_FEATURES=ON',
@@ -225,10 +341,9 @@ else {
         '-DENABLE_MINIBROWSER=ON',
         '-DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON'
     )
-    Invoke-Native -File 'cmake' -ArgumentList $cmakeArgs -WorkingDirectory $webkitSrc
+    $null = Invoke-Native -File 'cmake' -ArgumentList $cmakeArgs -WorkingDirectory $webkitSrc
 
-    $ninjaArgs = @('-C', $buildRoot)
-    $ninja = Start-Process -FilePath 'ninja' -ArgumentList $ninjaArgs -Wait -PassThru -NoNewWindow
+    $ninjaExit = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot) -AllowFailure
     $webkit2Candidates = @(
         (Join-GorkRequiredPath -Base $buildRoot -Child 'bin\WebKit2.dll' -Name 'WEBKIT_OUTPUTDIR'),
         (Join-GorkRequiredPath -Base $buildRoot -Child 'Release\bin\WebKit2.dll' -Name 'WEBKIT_OUTPUTDIR'),
@@ -236,11 +351,11 @@ else {
     )
     $webkit2 = $webkit2Candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
     if (-not $webkit2) {
-        Write-Host "Primary ninja build did not produce WebKit2.dll (exit $($ninja.ExitCode)); retrying with ninja -k 0"
-        $ninja2 = Start-Process -FilePath 'ninja' -ArgumentList @('-C', $buildRoot, '-k', '0') -Wait -PassThru -NoNewWindow
+        Write-Host "Primary ninja build did not produce WebKit2.dll (exit $ninjaExit); retrying with ninja -k 0"
+        $ninja2Exit = Invoke-Native -File $ninjaPath -ArgumentList @('-C', $buildRoot, '-k', '0') -AllowFailure
         $webkit2 = $webkit2Candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
         if (-not $webkit2) {
-            throw "WebKit2.dll was not produced (ninja exit $($ninja.ExitCode)/$($ninja2.ExitCode))"
+            throw "WebKit2.dll was not produced (ninja exit $ninjaExit/$ninja2Exit)"
         }
     }
 

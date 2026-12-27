@@ -15,6 +15,7 @@ on:
       - main
     paths:
       - 'scripts/ci/webkit-sdk-pin.json'
+      - 'scripts/ci/build-webkit-sdk.ps1'
       - 'ports/webkit-win/WEBKIT_REF'
 
 permissions:

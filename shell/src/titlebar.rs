@@ -3,7 +3,8 @@ use gork_core_types::layout::{
     SIDEBAR_BRAND_HEIGHT_DIP, SIDEBAR_BRAND_TOP_PAD_DIP, VIEWPORT_HEADER_DIP,
 };
 use gork_core_types::settings::GlassBackdrop;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT};
+use windows::core::{s, w};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmIsCompositionEnabled, DwmSetWindowAttribute,
     DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -11,11 +12,14 @@ use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
-    HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    GetClientRect, GetWindowLongPtrW, IsZoomed, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON,
+    HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOREDIRECTIONBITMAP,
 };
 
 pub fn dwm_composition_enabled() -> bool {
@@ -62,6 +66,89 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         apply_round_corners(hwnd);
+        apply_acrylic_blur(hwnd, dark);
+    }
+}
+
+/// Crisp rounded light card for GDI popups. Never extends DWM glass into the
+/// client area — that path writes GDI text with alpha 0 and washes labels out.
+pub fn apply_modal_chrome(hwnd: HWND) {
+    unsafe {
+        let light: i32 = 0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&light as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        apply_round_corners(hwnd);
+        // MODAL_EXTEND_DWM_GLASS stays false: never call DwmExtendFrameIntoClientArea.
+        let _ = gork_core_types::MODAL_EXTEND_DWM_GLASS;
+    }
+}
+
+pub fn strip_noredirection_bitmap(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let stripped = ex & !(WS_EX_NOREDIRECTIONBITMAP.0 as isize);
+        if stripped != ex {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, stripped);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut core::ffi::c_void,
+    cb_data: usize,
+}
+
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
+
+fn apply_acrylic_blur(hwnd: HWND, dark: bool) {
+    unsafe {
+        let Ok(module) = GetModuleHandleW(w!("user32.dll")) else {
+            return;
+        };
+        let Some(proc) = GetProcAddress(module, s!("SetWindowCompositionAttribute")) else {
+            return;
+        };
+        let set_attr: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+        let mut policy = AccentPolicy {
+            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            accent_flags: 0,
+            // ABGR: translucent white on light chrome, charcoal on dark.
+            gradient_color: if dark { 0x99221C1A } else { 0x66FFFFFF },
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            pv_data: (&mut policy as *mut AccentPolicy).cast(),
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+        let _ = set_attr(hwnd, &mut data);
     }
 }
 

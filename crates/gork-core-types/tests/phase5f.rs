@@ -110,7 +110,13 @@ fn acrylic_glass_chain_stays_intact_on_main_hwnd() {
     assert!(app.contains("hbrBackground: HBRUSH(ptr::null_mut())"));
     assert!(app.contains("WM_ERASEBKGND => LRESULT(1)"));
     assert!(app.contains("WS_CLIPCHILDREN"));
-    assert!(!app.contains("SetWindowCompositionAttribute"));
+    assert!(app.contains("WS_OVERLAPPEDWINDOW"));
+    assert!(app.contains("WS_CAPTION"));
+    assert!(app.contains("MAIN_WINDOW_STYLE"));
+    assert!(
+        !app.contains("WS_POPUP\n                | WS_THICKFRAME"),
+        "main_hwnd must not be created as WS_POPUP"
+    );
 
     let chrome = read_repo("shell/src/chrome.rs");
     assert!(chrome.contains("CreateHwndRenderTarget"));
@@ -127,7 +133,16 @@ fn acrylic_glass_chain_stays_intact_on_main_hwnd() {
     assert!(titlebar.contains("DWMSBT_TRANSIENTWINDOW"));
     assert!(titlebar.contains("DwmExtendFrameIntoClientArea"));
     assert!(titlebar.contains("cxLeftWidth: -1"));
-    assert!(!titlebar.contains("SetWindowCompositionAttribute"));
+    assert!(titlebar.contains("EnableTransparency"));
+    assert!(titlebar.contains("HRESULT=0x"));
+    assert!(titlebar.contains("if applied_hr.is_err()"));
+    assert!(titlebar.contains("ACCENT_ENABLE_ACRYLICBLURBEHIND"));
+    assert!(titlebar.contains("return LRESULT(0)"));
+    assert!(titlebar.contains("IsZoomed"));
+    assert!(titlebar.contains("DWMWCP_ROUND"));
+    assert!(
+        titlebar.contains("WM_NCHITTEST") || read_repo("shell/src/app.rs").contains("WM_NCHITTEST")
+    );
 
     let glass = read_repo("shell/src/glass.rs");
     assert!(!glass.contains("SetWindowCompositionAttribute"));

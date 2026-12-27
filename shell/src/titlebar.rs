@@ -11,12 +11,88 @@ use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE,
     HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
 };
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut core::ffi::c_void,
+    cb_data: usize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowCompositionAttribute(hwnd: HWND, data: *mut WindowCompositionAttribData) -> i32;
+}
+
+fn enable_transparency() -> Option<u32> {
+    let mut data = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            windows::core::w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut data as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_ok() {
+        Some(data)
+    } else {
+        None
+    }
+}
+
+fn log_backdrop_hr(label: &str, result: windows::core::Result<()>) -> windows::core::HRESULT {
+    let hr = match result {
+        Ok(()) => windows::core::HRESULT(0),
+        Err(err) => err.code(),
+    };
+    eprintln!(
+        "gork-browser: {label} HRESULT=0x{:08X} EnableTransparency={:?}",
+        hr.0 as u32,
+        enable_transparency()
+    );
+    hr
+}
+
+unsafe fn apply_accent_acrylic_fallback(hwnd: HWND) {
+    let mut policy = AccentPolicy {
+        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+        accent_flags: 2,
+        gradient_color: 0x99FFFFFF,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&mut policy as *mut AccentPolicy).cast(),
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    let ok = SetWindowCompositionAttribute(hwnd, &mut data);
+    eprintln!(
+        "gork-browser: SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND) ok={ok}"
+    );
+}
 
 pub fn dwm_composition_enabled() -> bool {
     unsafe {
@@ -45,14 +121,23 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
             (&preferred as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
             std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
         );
-        if applied.is_err() {
+        let applied_hr =
+            log_backdrop_hr("DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)", applied);
+        if applied_hr.is_err() {
             let fallback = DWMSBT_TABBEDWINDOW;
-            let _ = DwmSetWindowAttribute(
+            let fallback_result = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
                 (&fallback as *const DWM_SYSTEMBACKDROP_TYPE).cast(),
                 std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
             );
+            let fallback_hr = log_backdrop_hr(
+                "DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE fallback)",
+                fallback_result,
+            );
+            if fallback_hr.is_err() {
+                apply_accent_acrylic_fallback(hwnd);
+            }
         }
         let margins = MARGINS {
             cxLeftWidth: -1,
@@ -63,7 +148,7 @@ pub fn apply_backdrop(hwnd: HWND, dark: bool, backdrop: GlassBackdrop) {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         apply_round_corners(hwnd);
         // DWMWA_SYSTEMBACKDROP_TYPE owns Acrylic on Win11 / Server 2025.
-        // The undocumented accent-policy API conflicts with that backdrop and is never called.
+        // SetWindowCompositionAttribute runs only when that attribute fails.
     }
 }
 

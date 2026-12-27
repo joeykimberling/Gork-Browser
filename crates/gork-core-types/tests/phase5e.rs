@@ -82,8 +82,9 @@ fn acrylic_glass_tokens_and_backdrop_match_phase_5e() {
     assert!(titlebar.contains("DwmExtendFrameIntoClientArea"));
     assert!(titlebar.contains("cxLeftWidth: -1"));
     assert!(
-        !titlebar.contains("SetWindowCompositionAttribute"),
-        "SetWindowCompositionAttribute conflicts with DWMWA_SYSTEMBACKDROP_TYPE"
+        titlebar.contains("if applied_hr.is_err()")
+            && titlebar.contains("SetWindowCompositionAttribute"),
+        "accent-policy Acrylic is only a fallback when DWMWA_SYSTEMBACKDROP_TYPE fails"
     );
 
     let optical = read_repo("shell/src/optical_glass.rs");

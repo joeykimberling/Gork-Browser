@@ -27,7 +27,10 @@ use gork_core_types::{
     clear_session, load_session, parse_cli, resolve_omnibar, save_session, BrowserSession, CliArgs,
     EnvironmentInfo, SplitPane, TabId,
 };
-use gork_passwords::{detect_apple_passwords, ApplePasswordsStatus, PasswordVault};
+use gork_passwords::{
+    detect_apple_passwords, normalized_https_origin, origins_match, ApplePasswordsStatus,
+    PasswordVault,
+};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
@@ -78,7 +81,9 @@ use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE}
 use crate::passwords_ui::{
     PasswordsDropdown, WM_PASSWORDS_CLOSED, WM_PASSWORDS_MOVE, WM_PASSWORDS_SELECT,
 };
-use crate::settings_ui::{SettingsWindow, WM_ADBLOCK_UPDATED, WM_SETTINGS_SAVED};
+use crate::settings_ui::{
+    SettingsWindow, WM_ADBLOCK_UPDATED, WM_PASSWORDS_VAULT_CLEARED, WM_SETTINGS_SAVED,
+};
 use crate::sidebar::{hit_test_sidebar_px, SidebarClick};
 use crate::theme::Theme;
 use crate::titlebar::{apply_backdrop, handle_nccalcsize, hit_test, scale};
@@ -867,12 +872,14 @@ impl App {
     }
 
     fn activate_current_tab(&mut self) {
+        self.dismiss_passwords();
         self.focus_active_view();
         self.sync_omnibar();
         self.persist_session();
     }
 
     fn navigate_to(&mut self, url: &str) {
+        self.dismiss_passwords();
         if let Some(tab) = self.session.active_tab_mut() {
             tab.url = url.to_string();
             tab.title = url.to_string();
@@ -916,18 +923,21 @@ impl App {
     }
 
     fn go_back(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_back(view.0);
         }
     }
 
     fn go_forward(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             backend.go_forward(view.0);
         }
     }
 
     fn reload_or_stop(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let live = backend.live_view(view.0);
             if let Some(id) = self.session.active {
@@ -947,6 +957,7 @@ impl App {
     }
 
     fn hard_reload(&mut self) {
+        self.dismiss_passwords();
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let live = backend.live_view(view.0);
             if let Some(id) = self.session.active {
@@ -1401,15 +1412,32 @@ impl App {
             return;
         };
         let creds = self.passwords_vault.as_ref().and_then(|vault| {
-            vault
-                .credential_at(vault_index)
-                .map(|entry| (entry.username.clone(), entry.password.clone()))
+            vault.credential_at(vault_index).map(|entry| {
+                (
+                    entry.username.clone(),
+                    entry.password.clone(),
+                    entry.url.clone(),
+                )
+            })
         });
-        let Some((username, password)) = creds else {
+        let Some((username, password, credential_url)) = creds else {
             return;
         };
+        let active_url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let Some(expected_origin) = normalized_https_origin(&active_url) else {
+            self.dismiss_passwords();
+            return;
+        };
+        if !origins_match(&active_url, &credential_url) {
+            self.dismiss_passwords();
+            return;
+        }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
-            let _ = autofill_credentials(backend, view.0, &username, &password);
+            let _ = autofill_credentials(backend, view.0, &username, &password, &expected_origin);
         }
         self.dismiss_passwords();
     }
@@ -2374,6 +2402,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_ADBLOCK_UPDATED | WM_SETTINGS_SAVED => {
             app.reload_settings();
+            LRESULT(0)
+        }
+        WM_PASSWORDS_VAULT_CLEARED => {
+            app.passwords_vault = None;
+            app.dismiss_passwords();
             LRESULT(0)
         }
         WM_CRASH_RESTORE => {

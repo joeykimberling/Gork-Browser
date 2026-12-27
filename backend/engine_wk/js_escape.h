@@ -92,34 +92,55 @@ inline bool gork_json_escape_is_safe(const std::string& escaped)
     return !escape;
 }
 
-inline std::string gork_autofill_script(const std::string& username, const std::string& password)
+inline bool gork_expected_origin_is_https(const char* expected_origin_utf8)
+{
+    if (!expected_origin_utf8 || !expected_origin_utf8[0])
+        return false;
+    const std::string origin = expected_origin_utf8;
+    return origin.size() >= 8 && origin.compare(0, 8, "https://") == 0;
+}
+
+inline std::string gork_autofill_script(
+    const std::string& username,
+    const std::string& password,
+    const std::string& expected_origin)
 {
     const std::string user = gork_json_escape(username);
     const std::string pass = gork_json_escape(password);
+    const std::string origin = gork_json_escape(expected_origin);
     std::string script;
     script += "(function(){try{";
+    script += "var expectedOrigin=";
+    script += origin;
+    script += ";";
+    script += "if(window.location.protocol!=='https:'||window.location.origin!==expectedOrigin)return;";
     script += "var u=";
     script += user;
     script += ";var p=";
     script += pass;
     script += ";";
+    script += "function isVisible(el){if(!el||el.hidden)return false;";
+    script += "var t=(el.type||'').toLowerCase();if(t==='hidden')return false;";
+    script += "var s=window.getComputedStyle?window.getComputedStyle(el):null;";
+    script += "if(s&&(s.display==='none'||s.visibility==='hidden'))return false;return true;}";
     script += "function setNative(el,v){if(!el)return;";
     script += "var proto=window.HTMLInputElement&&HTMLInputElement.prototype;";
     script += "var desc=proto&&Object.getOwnPropertyDescriptor(proto,'value');";
     script += "if(desc&&desc.set)desc.set.call(el,v);else el.value=v;";
     script += "el.dispatchEvent(new Event('input',{bubbles:true}));";
     script += "el.dispatchEvent(new Event('change',{bubbles:true}));}";
-    script += "var pw=document.querySelector('input[type=\"password\"]');";
+    script += "var pw=null;var pws=document.querySelectorAll('input[type=\"password\"]');";
+    script += "for(var i=0;i<pws.length;i++){if(isVisible(pws[i])){pw=pws[i];break;}}";
     script += "if(!pw)return;";
     script += "var user=null;var form=pw.form||document;";
     script += "var nodes=form.querySelectorAll('input');";
-    script += "for(var i=0;i<nodes.length;i++){var el=nodes[i];";
-    script += "if(el===pw)break;";
+    script += "for(var j=0;j<nodes.length;j++){var el=nodes[j];";
+    script += "if(el===pw)break;if(!isVisible(el))continue;";
     script += "var t=(el.type||'').toLowerCase();";
     script += "var ac=(el.autocomplete||'').toLowerCase();";
     script += "if(t==='text'||t==='email'||t==='tel'||t==='username'||ac==='username'||ac==='email')user=el;}";
     script += "if(!user){var prev=pw.previousElementSibling;";
-    script += "while(prev){if(prev.tagName==='INPUT'){user=prev;break;}prev=prev.previousElementSibling;}}";
+    script += "while(prev){if(prev.tagName==='INPUT'&&isVisible(prev)){user=prev;break;}prev=prev.previousElementSibling;}}";
     script += "setNative(user,u);setNative(pw,p);";
     script += "}catch(e){}})();";
     return script;

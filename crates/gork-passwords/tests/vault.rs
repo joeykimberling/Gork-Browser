@@ -48,6 +48,14 @@ fn csv_import_and_debug_redaction() {
 }
 
 #[test]
+fn bare_idn_csv_import_does_not_panic() {
+    let csv = "Title,URL,Username,Password\nJP,日本語.jp,ada,pw\n";
+    let rows = parse_apple_passwords_csv(csv).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(origins_match("https://日本語.jp/login", &rows[0].url));
+}
+
+#[test]
 fn matching_for_url_count_and_clear() {
     let dir = temp_dir();
     let mut vault = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
@@ -78,8 +86,11 @@ fn credential_debug_never_prints_password() {
         url: "https://example.com".into(),
         username: "u".into(),
         password: "leak-me-now".into(),
-        notes: String::new(),
-        otp_auth: String::new(),
+        notes: "do-not-log-notes".into(),
+        otp_auth: "otpauth://totp/x?secret=OTPLEAK".into(),
     };
-    assert!(!format!("{entry:?}").contains("leak-me-now"));
+    let rendered = format!("{entry:?}");
+    assert!(!rendered.contains("leak-me-now"));
+    assert!(!rendered.contains("do-not-log-notes"));
+    assert!(!rendered.contains("OTPLEAK"));
 }

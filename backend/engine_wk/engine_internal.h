@@ -58,7 +58,7 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url);
 void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache);
 int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view);
 int engine_extract_page_context(GorkEngine* engine, GorkHwnd view, uint32_t max_chars, char* out_buf, uint32_t out_buf_len);
-int engine_autofill_credentials(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8);
+int engine_autofill_credentials(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8, const char* expected_origin_utf8);
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_stop_native_view(GorkEngine* engine, GorkHwnd view);

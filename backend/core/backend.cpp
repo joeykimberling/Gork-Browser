@@ -324,13 +324,19 @@ int gork_autofill_credentials(
     GorkBackend* handle,
     GorkHwnd view,
     const char* username_utf8,
-    const char* password_utf8)
+    const char* password_utf8,
+    const char* expected_origin_utf8)
 {
     if (!handle || !handle->engine || !view || !username_utf8 || !password_utf8
+        || !expected_origin_utf8 || !expected_origin_utf8[0]
         || !handle->loader.vtable() || !handle->loader.vtable()->autofill_credentials)
         return 0;
     return handle->loader.vtable()->autofill_credentials(
-        handle->engine, handle->resolve(view), username_utf8, password_utf8);
+        handle->engine,
+        handle->resolve(view),
+        username_utf8,
+        password_utf8,
+        expected_origin_utf8);
 }
 
 void gork_backend_tick_idle(GorkBackend* backend, uint32_t elapsed_ms)

@@ -14,8 +14,9 @@ pub fn autofill_credentials(
     view: ViewHandle,
     username: &str,
     password: &str,
+    expected_origin: &str,
 ) -> bool {
     backend
-        .autofill_credentials(view, username, password)
+        .autofill_credentials(view, username, password, expected_origin)
         .is_ok()
 }

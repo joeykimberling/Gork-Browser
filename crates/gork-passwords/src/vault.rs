@@ -18,7 +18,7 @@ pub const VAULT_VERSION: u8 = 1;
 
 const SOURCE_CSV: &str = "Apple Passwords CSV";
 
-/// A stored login. `Debug` never prints the raw password.
+/// A stored login. `Debug` never prints password, notes, or OTP secrets.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credential {
     pub title: String,
@@ -31,6 +31,14 @@ pub struct Credential {
     pub otp_auth: String,
 }
 
+fn redact_secret(value: &str) -> &'static str {
+    if value.is_empty() {
+        ""
+    } else {
+        "[REDACTED]"
+    }
+}
+
 impl fmt::Debug for Credential {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Credential")
@@ -38,8 +46,8 @@ impl fmt::Debug for Credential {
             .field("url", &self.url)
             .field("username", &self.username)
             .field("password", &"[REDACTED]")
-            .field("notes", &self.notes)
-            .field("otp_auth", &self.otp_auth)
+            .field("notes", &redact_secret(&self.notes))
+            .field("otp_auth", &redact_secret(&self.otp_auth))
             .finish()
     }
 }
@@ -144,10 +152,12 @@ impl PasswordVault {
 
     pub fn clear(&mut self) -> Result<(), VaultError> {
         self.entries.clear();
-        if self.path.exists() {
-            fs::remove_file(&self.path)?;
-        }
-        Ok(())
+        remove_vault_file_at(&self.path)
+    }
+
+    /// Delete the vault file without decrypting it. Safe for corrupt files.
+    pub fn remove_vault_file(user_data_dir: &Path) -> Result<(), VaultError> {
+        remove_vault_file_at(&user_data_dir.join(VAULT_FILE_NAME))
     }
 
     fn persist(&self) -> Result<(), VaultError> {
@@ -160,9 +170,49 @@ impl PasswordVault {
         blob.extend_from_slice(VAULT_MAGIC);
         blob.push(VAULT_VERSION);
         blob.extend_from_slice(&encrypted);
-        fs::write(&self.path, blob)?;
+        atomic_write(&self.path, &blob)?;
         Ok(())
     }
+}
+
+fn remove_vault_file_at(path: &Path) -> Result<(), VaultError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
+    let tmp = sibling_with_suffix(path, ".tmp");
+    let bak = sibling_with_suffix(path, ".bak");
+    fs::write(&tmp, bytes)?;
+    if path.exists() {
+        let _ = fs::remove_file(&bak);
+        fs::rename(path, &bak)?;
+    }
+    match fs::rename(&tmp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&bak);
+            Ok(())
+        }
+        Err(err) => {
+            if bak.exists() {
+                let _ = fs::rename(&bak, path);
+            }
+            let _ = fs::remove_file(&tmp);
+            Err(err.into())
+        }
+    }
+}
+
+fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| VAULT_FILE_NAME.into());
+    name.push(suffix);
+    path.with_file_name(name)
 }
 
 impl PasswordProvider for PasswordVault {
@@ -234,12 +284,28 @@ mod tests {
             url: "https://example.com".into(),
             username: "ada".into(),
             password: "super-secret-password".into(),
-            notes: String::new(),
-            otp_auth: String::new(),
+            notes: "private recovery note".into(),
+            otp_auth: "otpauth://totp/Example:ada?secret=TOTPSECRET".into(),
         };
         let rendered = format!("{entry:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("super-secret-password"));
+        assert!(!rendered.contains("private recovery note"));
+        assert!(!rendered.contains("TOTPSECRET"));
+        assert!(!rendered.contains("otpauth://"));
+    }
+
+    #[test]
+    fn clear_removes_corrupt_vault_without_decrypting() {
+        let dir = temp_dir();
+        let path = dir.join(VAULT_FILE_NAME);
+        fs::write(&path, b"not-a-valid-vault").unwrap();
+        assert!(PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).is_err());
+        PasswordVault::remove_vault_file(&dir).unwrap();
+        assert!(!path.exists());
+        let vault = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
+        assert_eq!(vault.count(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

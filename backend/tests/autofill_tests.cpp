@@ -52,10 +52,10 @@ void* engine_sym(void* module, const char* name)
 int main()
 {
     expect(
-        gork_autofill_credentials(nullptr, nullptr, "user", "pass") == 0,
+        gork_autofill_credentials(nullptr, nullptr, "user", "pass", "https://example.com") == 0,
         "null backend is rejected");
     expect(
-        gork_autofill_credentials(nullptr, nullptr, nullptr, "pass") == 0,
+        gork_autofill_credentials(nullptr, nullptr, nullptr, "pass", "https://example.com") == 0,
         "null username is rejected");
 
     GorkBackendConfig config {};
@@ -68,11 +68,15 @@ int main()
         return 1;
 
     expect(
-        gork_autofill_credentials(backend, nullptr, "user", "pass") == 0,
+        gork_autofill_credentials(backend, nullptr, "user", "pass", "https://example.com") == 0,
         "null view is rejected");
     expect(
         gork_autofill_credentials(
-            backend, reinterpret_cast<GorkHwnd>(static_cast<uintptr_t>(0x11)), "user", "pass")
+            backend,
+            reinterpret_cast<GorkHwnd>(static_cast<uintptr_t>(0x11)),
+            "user",
+            "pass",
+            "https://example.com")
             == 0,
         "unknown view handle is rejected");
 
@@ -98,11 +102,20 @@ int main()
     expect(view != nullptr, "view creates");
 
     expect(
-        gork_autofill_credentials(backend, view, nullptr, "pass") == 0,
+        gork_autofill_credentials(backend, view, nullptr, "pass", "https://example.com") == 0,
         "null username on live view is rejected");
     expect(
-        gork_autofill_credentials(backend, view, "user", nullptr) == 0,
+        gork_autofill_credentials(backend, view, "user", nullptr, "https://example.com") == 0,
         "null password on live view is rejected");
+    expect(
+        gork_autofill_credentials(backend, view, "user", "pass", nullptr) == 0,
+        "null expected origin is rejected");
+    expect(
+        gork_autofill_credentials(backend, view, "user", "pass", "") == 0,
+        "empty expected origin is rejected");
+    expect(
+        gork_autofill_credentials(backend, view, "user", "pass", "http://example.com") == 0,
+        "non-HTTPS expected origin is rejected");
 
     void* engine = load_engine();
     expect(engine != nullptr, "engine plugin loads for stub inspection");
@@ -112,11 +125,19 @@ int main()
     auto last_len = reinterpret_cast<int (*)()>(engine_sym(engine, "GorkStubAutofillLastPasswordLen"));
     auto last_safe =
         reinterpret_cast<int (*)()>(engine_sym(engine, "GorkStubAutofillLastJsEscapedSafely"));
-    expect(called && last_user && last_len && last_safe, "stub inspection exports exist");
+    auto last_origin =
+        reinterpret_cast<const char* (*)()>(engine_sym(engine, "GorkStubAutofillLastOrigin"));
+    auto has_origin =
+        reinterpret_cast<int (*)()>(engine_sym(engine, "GorkStubAutofillScriptHasOriginGuard"));
+    auto has_visible =
+        reinterpret_cast<int (*)()>(engine_sym(engine, "GorkStubAutofillScriptHasVisibilityGuard"));
+    expect(
+        called && last_user && last_len && last_safe && last_origin && has_origin && has_visible,
+        "stub inspection exports exist");
 
     const int before = called ? called() : 0;
     expect(
-        gork_autofill_credentials(backend, view, "ada", "simple") == 1,
+        gork_autofill_credentials(backend, view, "ada", "simple", "https://example.com") == 1,
         "explicit autofill succeeds on a live view");
     if (called)
         expect(called() == before + 1, "stub records the autofill invocation");
@@ -126,11 +147,18 @@ int main()
         expect(last_len() == 6, "stub records password length without logging the secret");
     if (last_safe)
         expect(last_safe() == 1, "simple credentials escape safely");
+    if (last_origin)
+        expect(std::string(last_origin()) == "https://example.com", "stub records expected origin");
+    if (has_origin)
+        expect(has_origin() == 1, "generated JS checks window.location.origin");
+    if (has_visible)
+        expect(has_visible() == 1, "generated JS skips hidden inputs");
 
     const char* tricky_user = "user\"name";
     const char* tricky_pass = "p\"a\\ss\n</script>`~";
+    const char* tricky_origin = "https://example.com";
     expect(
-        gork_autofill_credentials(backend, view, tricky_user, tricky_pass) == 1,
+        gork_autofill_credentials(backend, view, tricky_user, tricky_pass, tricky_origin) == 1,
         "special-character autofill succeeds");
     if (last_user)
         expect(std::string(last_user()) == tricky_user, "special username is recorded");
@@ -140,10 +168,12 @@ int main()
             "special password length is recorded");
     if (last_safe)
         expect(last_safe() == 1, "quotes, slashes, newlines, </script>, and backticks escape safely");
+    if (has_origin)
+        expect(has_origin() == 1, "escaped script still contains the origin guard");
 
     gork_backend_destroy_view(backend, view);
     expect(
-        gork_autofill_credentials(backend, view, "ada", "pw") == 0,
+        gork_autofill_credentials(backend, view, "ada", "pw", "https://example.com") == 0,
         "destroyed view is rejected");
     gork_backend_destroy(backend);
 

@@ -1,13 +1,25 @@
 //! Strict HTTPS origin parsing and comparison.
 //!
 //! Hosts are lowercased, default port 443 is applied, and matching is exact.
-//! `evil-example.com` never matches `example.com`.
+//! `evil-example.com` never matches `example.com`. Authority parsing is
+//! UTF-8-safe and treats `\` as an authority terminator.
 
 /// Canonical HTTPS origin used for credential matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpsOrigin {
     pub host: String,
     pub port: u16,
+}
+
+impl HttpsOrigin {
+    /// `https://host` or `https://host:port` when the port is not 443.
+    pub fn to_origin_string(&self) -> String {
+        if self.port == 443 {
+            format!("https://{}", self.host)
+        } else {
+            format!("https://{}:{}", self.host, self.port)
+        }
+    }
 }
 
 /// Parse a URL into an HTTPS origin. Non-HTTPS schemes return `None`.
@@ -39,6 +51,11 @@ pub fn https_origin(url: &str) -> Option<HttpsOrigin> {
     parse_authority(rest)
 }
 
+/// Normalized `https://host[:port]` for JS origin checks, or `None` if not HTTPS.
+pub fn normalized_https_origin(url: &str) -> Option<String> {
+    https_origin(url).map(|origin| origin.to_origin_string())
+}
+
 /// True when both URLs are HTTPS and share host + port after normalization.
 pub fn origins_match(page_url: &str, credential_url: &str) -> bool {
     match (https_origin(page_url), https_origin(credential_url)) {
@@ -48,22 +65,22 @@ pub fn origins_match(page_url: &str, credential_url: &str) -> bool {
 }
 
 fn strip_https_scheme(url: &str) -> Option<&str> {
-    let bytes = url.as_bytes();
-    if bytes.len() >= 8 && url[..8].eq_ignore_ascii_case("https://") {
-        Some(&url[8..])
+    let prefix = url.get(..8)?;
+    if prefix.eq_ignore_ascii_case("https://") {
+        url.get(8..)
     } else {
         None
     }
 }
 
 fn parse_authority(rest: &str) -> Option<HttpsOrigin> {
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let mut authority = &rest[..authority_end];
+    let authority_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let mut authority = rest.get(..authority_end)?;
     if authority.is_empty() {
         return None;
     }
     if let Some(at) = authority.rfind('@') {
-        authority = &authority[at + 1..];
+        authority = authority.get(at + 1..)?;
     }
     if authority.is_empty() {
         return None;
@@ -77,8 +94,8 @@ fn parse_authority(rest: &str) -> Option<HttpsOrigin> {
 fn split_host_port(authority: &str) -> Option<(&str, u16)> {
     if let Some(stripped) = authority.strip_prefix('[') {
         let close = stripped.find(']')?;
-        let host = &authority[..=close + 1];
-        let after = &stripped[close + 1..];
+        let host = authority.get(..=close + 1)?;
+        let after = stripped.get(close + 1..)?;
         if after.is_empty() {
             return Some((host, 443));
         }
@@ -87,8 +104,8 @@ fn split_host_port(authority: &str) -> Option<(&str, u16)> {
     }
 
     if let Some(colon) = authority.rfind(':') {
-        let host = &authority[..colon];
-        let port = &authority[colon + 1..];
+        let host = authority.get(..colon)?;
+        let port = authority.get(colon + 1..)?;
         if host.is_empty() || port.is_empty() || host.contains(':') {
             return None;
         }
@@ -109,8 +126,8 @@ fn parse_port(port: &str) -> Option<u16> {
 }
 
 fn normalize_host(host: &str) -> Option<String> {
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    if host.is_empty() || host.contains('/') || host.contains(' ') {
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty() || host.contains('/') || host.contains('\\') || host.contains(' ') {
         return None;
     }
     if host.starts_with('[') && host.ends_with(']') {
@@ -145,6 +162,10 @@ mod tests {
                 host: "example.com".into(),
                 port: 443
             }
+        );
+        assert_eq!(
+            normalized_https_origin("https://Example.COM:443/path").as_deref(),
+            Some("https://example.com")
         );
     }
 
@@ -187,6 +208,32 @@ mod tests {
         assert!(!origins_match("http://example.com", "https://example.com"));
         assert!(!origins_match(
             "https://login.example.com",
+            "https://example.com"
+        ));
+    }
+
+    #[test]
+    fn bare_idn_host_normalizes_without_utf8_panic() {
+        let origin = https_origin("日本語.jp").expect("bare IDN host");
+        assert_eq!(origin.host, "日本語.jp");
+        assert_eq!(origin.port, 443);
+        assert!(origins_match("https://日本語.jp/login", "日本語.jp"));
+        assert_eq!(
+            normalized_https_origin("日本語.jp").as_deref(),
+            Some("https://日本語.jp")
+        );
+    }
+
+    #[test]
+    fn backslash_terminates_authority_and_does_not_spoof_host() {
+        let origin = https_origin(r"https://evil.com\@example.com").unwrap();
+        assert_eq!(origin.host, "evil.com");
+        assert!(origins_match(
+            r"https://evil.com\@example.com",
+            "https://evil.com"
+        ));
+        assert!(!origins_match(
+            r"https://evil.com\@example.com",
             "https://example.com"
         ));
     }

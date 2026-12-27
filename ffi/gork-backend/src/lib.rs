@@ -357,15 +357,19 @@ impl Backend {
         view: ViewHandle,
         username: &str,
         password: &str,
+        expected_origin: &str,
     ) -> Result<(), BackendError> {
         let username = CString::new(username).map_err(|_| BackendError::InvalidString)?;
         let password = CString::new(password).map_err(|_| BackendError::InvalidString)?;
+        let expected_origin =
+            CString::new(expected_origin).map_err(|_| BackendError::InvalidString)?;
         let ok = unsafe {
             (self.api().autofill_credentials)(
                 self.raw,
                 view.0,
                 username.as_ptr(),
                 password.as_ptr(),
+                expected_origin.as_ptr(),
             )
         };
         if ok == 0 {

@@ -590,9 +590,11 @@ int engine_autofill_credentials(
     GorkEngine* engine,
     GorkHwnd view,
     const char* username_utf8,
-    const char* password_utf8)
+    const char* password_utf8,
+    const char* expected_origin_utf8)
 {
-    if (!engine || !view || !username_utf8 || !password_utf8)
+    if (!engine || !view || !username_utf8 || !password_utf8
+        || !gork_expected_origin_is_https(expected_origin_utf8))
         return 0;
 
 #if defined(_WIN32)
@@ -616,7 +618,8 @@ int engine_autofill_credentials(
         return 0;
     }
 
-    const std::string script = gork_autofill_script(username_utf8, password_utf8);
+    const std::string script =
+        gork_autofill_script(username_utf8, password_utf8, expected_origin_utf8);
     WKStringRef wk_script = wk_string(script);
 
     using AutofillHolder = std::shared_ptr<int>;
@@ -665,6 +668,7 @@ int engine_autofill_credentials(
     (void)view;
     (void)username_utf8;
     (void)password_utf8;
+    (void)expected_origin_utf8;
     return 0;
 #endif
 }

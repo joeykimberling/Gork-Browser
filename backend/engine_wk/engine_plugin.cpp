@@ -58,9 +58,11 @@ int autofill_credentials(
     GorkEngine* engine,
     GorkHwnd view,
     const char* username_utf8,
-    const char* password_utf8)
+    const char* password_utf8,
+    const char* expected_origin_utf8)
 {
-    return engine_autofill_credentials(engine, view, username_utf8, password_utf8);
+    return engine_autofill_credentials(
+        engine, view, username_utf8, password_utf8, expected_origin_utf8);
 }
 
 void stop(GorkEngine* engine, GorkHwnd view)

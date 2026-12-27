@@ -14,7 +14,7 @@ mod vault;
 pub use apple::{detect_apple_passwords, ApplePasswordsStatus, APPLE_PASSWORD_MANAGER_HOST};
 pub use cipher::{default_cipher, TestCipher, VaultCipher};
 pub use csv::{parse_apple_passwords_csv, CsvImportError};
-pub use origin::{https_origin, origins_match, HttpsOrigin};
+pub use origin::{https_origin, normalized_https_origin, origins_match, HttpsOrigin};
 pub use vault::{
     Credential, CredentialMatch, PasswordProvider, PasswordVault, VaultError, VAULT_FILE_NAME,
     VAULT_MAGIC, VAULT_VERSION,

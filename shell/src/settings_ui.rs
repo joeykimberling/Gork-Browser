@@ -39,6 +39,7 @@ const BST_CHECKED: usize = 1;
 
 pub const WM_ADBLOCK_UPDATED: u32 = 0x8007;
 pub const WM_SETTINGS_SAVED: u32 = 0x8008;
+pub const WM_PASSWORDS_VAULT_CLEARED: u32 = 0x8015;
 
 pub struct SettingsWindow {
     #[allow(dead_code)]
@@ -606,12 +607,12 @@ unsafe fn clear_passwords(hwnd: HWND) {
         return;
     }
     let state = &*ptr;
-    match PasswordVault::open(&state.user_data_dir) {
-        Ok(mut vault) => match vault.clear() {
-            Ok(()) => set_passwords_status(hwnd),
-            Err(err) => set_passwords_status_message(hwnd, &format!("Clear failed: {err}")),
-        },
-        Err(err) => set_passwords_status_message(hwnd, &format!("Vault error: {err}")),
+    match PasswordVault::remove_vault_file(&state.user_data_dir) {
+        Ok(()) => {
+            set_passwords_status(hwnd);
+            notify_parent(hwnd, WM_PASSWORDS_VAULT_CLEARED);
+        }
+        Err(err) => set_passwords_status_message(hwnd, &format!("Clear failed: {err}")),
     }
 }
 

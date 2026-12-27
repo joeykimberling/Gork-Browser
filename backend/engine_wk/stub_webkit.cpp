@@ -492,6 +492,8 @@ namespace {
 struct StubAutofillRecord {
     int called_count = 0;
     std::string last_username;
+    std::string last_origin;
+    std::string last_script;
     size_t last_password_len = 0;
     int last_js_escaped_safely = 0;
 };
@@ -505,9 +507,11 @@ int engine_autofill_credentials(
     GorkEngine* engine,
     GorkHwnd view,
     const char* username_utf8,
-    const char* password_utf8)
+    const char* password_utf8,
+    const char* expected_origin_utf8)
 {
-    if (!engine || !view || !username_utf8 || !password_utf8)
+    if (!engine || !view || !username_utf8 || !password_utf8
+        || !gork_expected_origin_is_https(expected_origin_utf8))
         return 0;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
@@ -517,14 +521,20 @@ int engine_autofill_credentials(
     }
     const std::string username = username_utf8;
     const std::string password = password_utf8;
-    const std::string script = gork_autofill_script(username, password);
+    const std::string origin = expected_origin_utf8;
+    const std::string script = gork_autofill_script(username, password, origin);
     const bool safe = gork_json_escape_is_safe(gork_json_escape(username))
         && gork_json_escape_is_safe(gork_json_escape(password))
-        && script.find("</script>") == std::string::npos;
+        && gork_json_escape_is_safe(gork_json_escape(origin))
+        && script.find("</script>") == std::string::npos
+        && script.find("window.location.origin") != std::string::npos
+        && script.find("isVisible") != std::string::npos;
     {
         std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
         ++g_stub_autofill.called_count;
         g_stub_autofill.last_username = username;
+        g_stub_autofill.last_origin = origin;
+        g_stub_autofill.last_script = script;
         g_stub_autofill.last_password_len = password.size();
         g_stub_autofill.last_js_escaped_safely = safe ? 1 : 0;
     }
@@ -557,6 +567,32 @@ GORK_ENGINE_API int GorkStubAutofillLastJsEscapedSafely(void)
 {
     std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
     return g_stub_autofill.last_js_escaped_safely;
+}
+
+GORK_ENGINE_API const char* GorkStubAutofillLastOrigin(void)
+{
+    thread_local std::string copy;
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    copy = g_stub_autofill.last_origin;
+    return copy.c_str();
+}
+
+GORK_ENGINE_API int GorkStubAutofillScriptHasOriginGuard(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return g_stub_autofill.last_script.find("window.location.origin") != std::string::npos
+            && g_stub_autofill.last_script.find("window.location.protocol") != std::string::npos
+        ? 1
+        : 0;
+}
+
+GORK_ENGINE_API int GorkStubAutofillScriptHasVisibilityGuard(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return g_stub_autofill.last_script.find("isVisible") != std::string::npos
+            && g_stub_autofill.last_script.find("visibility==='hidden'") != std::string::npos
+        ? 1
+        : 0;
 }
 
 }

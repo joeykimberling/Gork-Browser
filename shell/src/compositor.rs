@@ -64,7 +64,9 @@ impl Compositor {
             let swap = create_swap_chain(&dxgi, width, height)?;
             bind_target(&context, &swap)?;
             let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
-            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            // topmost = FALSE (`DCOMP_HWND_TARGET_TOPMOST`) so child HWNDs
+            // (omnibar EDIT, WebKit2 views) composite above the DComp layer.
+            let target = dcomp.CreateTargetForHwnd(hwnd, false)?;
             let visual = dcomp.CreateVisual()?;
             visual.SetContent(&swap)?;
             target.SetRoot(&visual)?;

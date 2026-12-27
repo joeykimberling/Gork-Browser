@@ -78,7 +78,7 @@ fn wallpaper_glass_tokens_stay_translucent_and_skip_opaque_fallback_when_dwm_is_
     assert_eq!(LIGHT_GLASS_CARD_ALPHA, 0.28);
     assert_eq!(LIGHT_GLASS_PILL_WALLPAPER_ALPHA, 0.45);
     assert_eq!(LIGHT_GLASS_SPECULAR_ALPHA, 0.75);
-    assert_eq!(MODAL_FILL_LIGHT_ALPHA, 0.90);
+    assert_eq!(MODAL_FILL_LIGHT_ALPHA, 1.0);
     assert!(!opaque_fallback_allowed(true));
     assert!(opaque_fallback_allowed(false));
 }

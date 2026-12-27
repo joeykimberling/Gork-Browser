@@ -71,7 +71,7 @@ pub unsafe fn specular_rim(target: &ID2D1RenderTarget, shape: D2D1_ROUNDED_RECT,
     let top = if theme.dark {
         0.48
     } else {
-        gork_core_types::LIGHT_GLASS_SPECULAR_ALPHA
+        gork_core_types::SPECULAR_RIM_ALPHA
     };
     let bottom = if theme.dark { 0.16 } else { 0.34 };
     stroke_round(target, shape, colorref(theme.specular, top), 1.0);

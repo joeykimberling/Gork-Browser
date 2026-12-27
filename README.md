@@ -3,7 +3,7 @@
 Windows-only WebKit browser with a native Rust Win32 shell, a thin C ABI,
 and a C++20 WebKit2 backend.
 
-Phase 5c Light-Mode Contrast, True Translucent Liquid Glass, and Split View. The shell is Windows-only.
+Phase 5d DComp child occlusion, true wallpaper glass, and sharp modal text. The shell is Windows-only.
 Platform-independent crates and the C++ core tests also run on Linux. Headless CI
 falls back to airy 22–32% luminous glass when optical capture is unavailable.
 

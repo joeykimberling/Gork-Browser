@@ -74,7 +74,7 @@ impl Theme {
         if self.dark {
             gork_core_types::DARK_GLASS_CARD_ALPHA
         } else {
-            gork_core_types::LIGHT_GLASS_CARD_ALPHA
+            gork_core_types::SIDEBAR_GLASS_ALPHA
         }
     }
 
@@ -82,7 +82,7 @@ impl Theme {
         if self.dark {
             0.11
         } else {
-            gork_core_types::LIGHT_GLASS_PILL_WALLPAPER_ALPHA
+            gork_core_types::PILL_GLASS_ALPHA
         }
     }
 
@@ -90,7 +90,7 @@ impl Theme {
         if self.dark {
             0.17
         } else {
-            0.38
+            0.60
         }
     }
 
@@ -98,7 +98,7 @@ impl Theme {
         if self.dark {
             0.20
         } else {
-            gork_core_types::LIGHT_GLASS_PILL_WALLPAPER_ALPHA
+            gork_core_types::PILL_GLASS_ALPHA
         }
     }
 

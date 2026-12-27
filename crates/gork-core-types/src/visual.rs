@@ -1,4 +1,4 @@
-//! Phase 5b/5c Liquid Glass visual tokens. Platform-independent so Linux tests
+//! Phase 5b/5c/5d Liquid Glass visual tokens. Platform-independent so Linux tests
 //! can lock contrast, translucency, modal framing, and split-pane visibility.
 
 use crate::layout::{
@@ -18,6 +18,27 @@ pub const LIGHT_GLASS_PILL_ALPHA: f32 = 0.30;
 pub const LIGHT_GLASS_PILL_WALLPAPER_ALPHA: f32 = 0.45;
 /// Crisp specular rim on light glass (`rgba(255,255,255,0.75)`).
 pub const LIGHT_GLASS_SPECULAR_ALPHA: f32 = 0.75;
+
+/// Phase 5d sidebar glass fill over wallpaper (`rgba(255,255,255,0.34)`).
+pub const SIDEBAR_GLASS_ALPHA: f32 = 0.34;
+/// Phase 5d pill / essentials / omnibar glass fill (`rgba(255,255,255,0.52)`).
+pub const PILL_GLASS_ALPHA: f32 = 0.52;
+/// Phase 5d crisp 1px specular rim (`rgba(255,255,255,0.85)`).
+pub const SPECULAR_RIM_ALPHA: f32 = 0.85;
+/// DirectComposition HWND target sits under child HWNDs (`topmost = FALSE`).
+pub const DCOMP_HWND_TARGET_TOPMOST: bool = false;
+/// WebKit2 content viewport is punched fully transparent in the DComp frame.
+pub const VIEWPORT_CONTENT_ALPHA: f32 = 0.0;
+/// Main window class uses a NULL background brush.
+pub const MAIN_WINDOW_HBRBACKGROUND_NULL: bool = true;
+/// Main HWND is created with `WS_EX_NOREDIRECTIONBITMAP`.
+pub const MAIN_WINDOW_NOREDIRECTIONBITMAP: bool = true;
+/// Omnibar `EDIT` uses `ES_AUTOHSCROLL`.
+pub const OMNIBAR_EDIT_AUTOHSCROLL: bool = true;
+/// Omnibar `EDIT` is single-line (`ES_MULTILINE` is never set).
+pub const OMNIBAR_EDIT_MULTILINE: bool = false;
+/// Ask Gork / Settings / Passwords never extend DWM glass into the GDI client area.
+pub const MODAL_EXTEND_DWM_GLASS: bool = false;
 /// Soft floating shadow alpha under glass cards.
 pub const LIGHT_GLASS_SHADOW_ALPHA: f32 = 0.10;
 /// Soft dark sidebar tint used in dark mode over wallpaper.
@@ -42,9 +63,9 @@ pub const OMNIBAR_FILL_LIGHT_RGB: (u8, u8, u8) = (0xF4, 0xF7, 0xFB);
 /// Dark omnibar fill (`#2A2C34`).
 pub const OMNIBAR_FILL_DARK_RGB: (u8, u8, u8) = (0x2A, 0x2C, 0x34);
 
-/// Frosted light modal card (`rgba(248, 250, 255, 0.90)`).
-pub const MODAL_FILL_LIGHT_RGB: (u8, u8, u8) = (248, 250, 255);
-pub const MODAL_FILL_LIGHT_ALPHA: f32 = 0.90;
+/// Crisp light modal card (`#F4F7FC`). Opaque so GDI text stays sharp.
+pub const MODAL_FILL_LIGHT_RGB: (u8, u8, u8) = (0xF4, 0xF7, 0xFC);
+pub const MODAL_FILL_LIGHT_ALPHA: f32 = 1.0;
 /// Frosted dark modal card.
 pub const MODAL_FILL_DARK_RGB: (u8, u8, u8) = (0x1A, 0x1C, 0x22);
 pub const MODAL_FILL_DARK_ALPHA: f32 = 0.92;

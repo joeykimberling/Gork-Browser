@@ -13,12 +13,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::theme::Theme;
-use crate::titlebar::{apply_backdrop, apply_round_corners, scale};
+use crate::titlebar::{apply_modal_chrome, scale};
 use crate::winutil::{place_popup, untheme_tree, window_rect};
 
-pub fn apply_glass_window(hwnd: HWND, theme: &Theme) {
-    apply_backdrop(hwnd, theme.dark, theme.backdrop);
-    apply_round_corners(hwnd);
+pub fn apply_glass_window(hwnd: HWND, _theme: &Theme) {
+    apply_modal_chrome(hwnd);
     unsafe {
         untheme_tree(hwnd);
         clip_round(hwnd, 14);

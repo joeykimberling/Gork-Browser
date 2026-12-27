@@ -44,6 +44,8 @@ mod layout;
 #[cfg(windows)]
 mod omnibar_modal;
 #[cfg(windows)]
+mod passwords_ui;
+#[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]
 mod sidebar;

@@ -1,9 +1,11 @@
 #include "engine_internal.h"
+#include "js_escape.h"
 #include "page_context.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #if defined(_WIN32)
@@ -483,6 +485,80 @@ int engine_extract_page_context(
         "Gork stub page context\nURL: " + url + "\nTitle: " + title
         + "\nVisible text for Ask Gork extraction tests.";
     return gork_copy_page_context(text, max_chars, out_buf, out_buf_len);
+}
+
+namespace {
+
+struct StubAutofillRecord {
+    int called_count = 0;
+    std::string last_username;
+    size_t last_password_len = 0;
+    int last_js_escaped_safely = 0;
+};
+
+StubAutofillRecord g_stub_autofill;
+std::mutex g_stub_autofill_mu;
+
+}  // namespace
+
+int engine_autofill_credentials(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* username_utf8,
+    const char* password_utf8)
+{
+    if (!engine || !view || !username_utf8 || !password_utf8)
+        return 0;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+    }
+    const std::string username = username_utf8;
+    const std::string password = password_utf8;
+    const std::string script = gork_autofill_script(username, password);
+    const bool safe = gork_json_escape_is_safe(gork_json_escape(username))
+        && gork_json_escape_is_safe(gork_json_escape(password))
+        && script.find("</script>") == std::string::npos;
+    {
+        std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+        ++g_stub_autofill.called_count;
+        g_stub_autofill.last_username = username;
+        g_stub_autofill.last_password_len = password.size();
+        g_stub_autofill.last_js_escaped_safely = safe ? 1 : 0;
+    }
+    return 1;
+}
+
+extern "C" {
+
+int GorkStubAutofillCalledCount(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return g_stub_autofill.called_count;
+}
+
+const char* GorkStubAutofillLastUsername(void)
+{
+    thread_local std::string copy;
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    copy = g_stub_autofill.last_username;
+    return copy.c_str();
+}
+
+int GorkStubAutofillLastPasswordLen(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return static_cast<int>(g_stub_autofill.last_password_len);
+}
+
+int GorkStubAutofillLastJsEscapedSafely(void)
+{
+    std::lock_guard<std::mutex> lock(g_stub_autofill_mu);
+    return g_stub_autofill.last_js_escaped_safely;
+}
+
 }
 
 const char* engine_webkit_version_string(void)

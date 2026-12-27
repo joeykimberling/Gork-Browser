@@ -380,6 +380,27 @@ pub fn grok_handoff_status(plan: &GrokHandoffPlan) -> &'static str {
     }
 }
 
+/// Status shown when Windows clipboard copy fails after Ask Gork submit.
+pub const ASK_GORK_CLIPBOARD_ERROR: &str =
+    "Could not copy the prompt to the clipboard. The dropdown stayed open.";
+
+/// Outcome of Ask Gork submit after the clipboard copy attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskGorkDispatchResult {
+    /// Clipboard copy failed; keep the dropdown open and show the error.
+    ClipboardFailed,
+    /// Prompt copied; focus or open the Grok tab, then dismiss the dropdown.
+    HandedOff,
+}
+
+pub fn ask_gork_dispatch_after_clipboard(copied: bool) -> AskGorkDispatchResult {
+    if copied {
+        AskGorkDispatchResult::HandedOff
+    } else {
+        AskGorkDispatchResult::ClipboardFailed
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AskGorkButtonRects {
     pub summarize: Option<ContentRect>,
@@ -591,6 +612,19 @@ mod tests {
             grok_handoff_status(&opened),
             "Opened Grok tab and copied prompt to clipboard"
         );
+    }
+
+    #[test]
+    fn clipboard_failure_keeps_dropdown_and_success_hands_off() {
+        assert_eq!(
+            ask_gork_dispatch_after_clipboard(false),
+            AskGorkDispatchResult::ClipboardFailed
+        );
+        assert_eq!(
+            ask_gork_dispatch_after_clipboard(true),
+            AskGorkDispatchResult::HandedOff
+        );
+        assert!(ASK_GORK_CLIPBOARD_ERROR.contains("clipboard"));
     }
 
     #[test]

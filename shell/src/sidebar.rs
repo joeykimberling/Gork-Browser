@@ -12,6 +12,7 @@ pub enum SidebarClick {
     Essential(usize),
     WorkspaceCycle,
     AskGork,
+    Passwords,
 }
 
 /// Pixel-space sidebar hit test, including folder headers and indented tabs.
@@ -50,6 +51,14 @@ pub fn hit_test_sidebar_px(
     }
     let footer_y = client_bottom_px - scale(SIDEBAR_FOOTER_DIP, dpi);
     let ask_top = footer_y - scale(28, dpi);
+    let passwords_top = ask_top - scale(24, dpi);
+    if y_px >= passwords_top
+        && y_px < ask_top
+        && x_px >= scale(8, dpi)
+        && x_px <= sidebar - scale(8, dpi)
+    {
+        return Some(SidebarClick::Passwords);
+    }
     if y_px >= ask_top
         && y_px < footer_y
         && x_px >= scale(8, dpi)

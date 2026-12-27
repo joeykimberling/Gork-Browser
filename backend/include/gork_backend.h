@@ -97,6 +97,14 @@ GORK_API int gork_extract_page_context(
     char* out_buf,
     uint32_t out_buf_len);
 
+/* Fill username/password on explicit user selection only. Never call on page load.
+   Returns 1 on success, 0 on invalid handle or arguments. */
+GORK_API int gork_autofill_credentials(
+    GorkBackend* handle,
+    GorkHwnd view,
+    const char* username_utf8,
+    const char* password_utf8);
+
 #ifdef __cplusplus
 }
 #endif

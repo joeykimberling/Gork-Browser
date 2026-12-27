@@ -1,18 +1,23 @@
+use std::fs;
 use std::path::PathBuf;
 
 use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
 use gork_core_types::settings::BrowserSettings;
 use gork_core_types::uia::{control_id, AutomationId};
+use gork_passwords::{detect_apple_passwords, PasswordVault};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows::Win32::UI::Controls::{InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetParent, GetWindowLongPtrW, PostMessageW,
     RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     CS_HREDRAW, CS_VREDRAW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_USERDATA, HMENU, SW_SHOW,
     WINDOW_EX_STYLE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_HSCROLL, WM_PAINT, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_BORDER, WS_CAPTION, WS_CLIPCHILDREN, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::credentials::store_token;
@@ -58,11 +63,11 @@ impl SettingsWindow {
                 WINDOW_EX_STYLE::default(),
                 CLASS,
                 w!("Gork Browser Settings"),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE | WS_CLIPCHILDREN,
                 220,
                 140,
                 480,
-                620,
+                780,
                 parent,
                 HMENU::default(),
                 None,
@@ -343,11 +348,71 @@ unsafe fn create_children(
         w!("Save"),
         crate::winutil::child_style(WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32),
         330,
-        530,
+        690,
         116,
         32,
         hwnd,
         crate::winutil::ctrl_id(ID_SAVE),
+        None,
+        None,
+    );
+
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("STATIC"),
+        w!("Apple Passwords"),
+        crate::winutil::child_style(0),
+        16,
+        456,
+        430,
+        18,
+        hwnd,
+        HMENU::default(),
+        None,
+        None,
+    );
+    let pw_status = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("STATIC"),
+        w!(""),
+        crate::winutil::child_style(0),
+        16,
+        476,
+        430,
+        36,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::PASSWORDS_STATUS),
+        None,
+        None,
+    )
+    .unwrap_or_default();
+    set_hwnd_text(pw_status, &passwords_status_text(hwnd));
+
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        w!("Import Apple Passwords CSV..."),
+        crate::winutil::child_style(WS_TABSTOP.0),
+        16,
+        518,
+        240,
+        28,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::PASSWORDS_IMPORT_CSV),
+        None,
+        None,
+    );
+    let _ = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        w!("BUTTON"),
+        w!("Clear Saved Passwords"),
+        crate::winutil::child_style(WS_TABSTOP.0),
+        264,
+        518,
+        182,
+        28,
+        hwnd,
+        crate::winutil::ctrl_id(control_id::PASSWORDS_CLEAR),
         None,
         None,
     );
@@ -390,6 +455,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 );
             } else if id == control_id::ADBLOCK_REFRESH {
                 refresh_adblock(hwnd);
+            } else if id == control_id::PASSWORDS_IMPORT_CSV {
+                import_passwords_csv(hwnd);
+            } else if id == control_id::PASSWORDS_CLEAR {
+                clear_passwords(hwnd);
             }
             LRESULT(0)
         }
@@ -486,4 +555,96 @@ unsafe fn save(hwnd: HWND) {
     store_token(&state.user_data_dir, &token);
     let path = BrowserSettings::settings_path(&state.user_data_dir);
     let _ = state.settings.save_to_path(&path);
+}
+
+unsafe fn passwords_status_text(hwnd: HWND) -> String {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return "Apple Passwords status unavailable.".into();
+    }
+    let state = &*ptr;
+    let apple = detect_apple_passwords();
+    let count = PasswordVault::open(&state.user_data_dir)
+        .map(|vault| vault.count())
+        .unwrap_or(0);
+    format!("{} · {count} imported vault entries", apple.label())
+}
+
+unsafe fn set_passwords_status(hwnd: HWND) {
+    if let Ok(status) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::PASSWORDS_STATUS)
+    {
+        set_hwnd_text(status, &passwords_status_text(hwnd));
+    }
+}
+
+unsafe fn import_passwords_csv(hwnd: HWND) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return;
+    }
+    let state = &*ptr;
+    let Some(path) = pick_csv_file(hwnd) else {
+        return;
+    };
+    let Ok(csv) = fs::read_to_string(&path) else {
+        set_passwords_status_message(hwnd, "Could not read the selected CSV file.");
+        return;
+    };
+    match PasswordVault::open(&state.user_data_dir) {
+        Ok(mut vault) => match vault.import_csv(&csv) {
+            Ok(_) => set_passwords_status(hwnd),
+            Err(err) => set_passwords_status_message(hwnd, &format!("Import failed: {err}")),
+        },
+        Err(err) => set_passwords_status_message(hwnd, &format!("Vault error: {err}")),
+    }
+}
+
+unsafe fn clear_passwords(hwnd: HWND) {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
+    if ptr.is_null() {
+        return;
+    }
+    let state = &*ptr;
+    match PasswordVault::open(&state.user_data_dir) {
+        Ok(mut vault) => match vault.clear() {
+            Ok(()) => set_passwords_status(hwnd),
+            Err(err) => set_passwords_status_message(hwnd, &format!("Clear failed: {err}")),
+        },
+        Err(err) => set_passwords_status_message(hwnd, &format!("Vault error: {err}")),
+    }
+}
+
+unsafe fn set_passwords_status_message(hwnd: HWND, text: &str) {
+    if let Ok(status) =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, control_id::PASSWORDS_STATUS)
+    {
+        set_hwnd_text(status, text);
+    }
+}
+
+unsafe fn pick_csv_file(hwnd: HWND) -> Option<PathBuf> {
+    let mut file = vec![0u16; 1024];
+    let mut filter: Vec<u16> = "CSV files (*.csv)\0*.csv\0All files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: windows::core::PCWSTR(filter.as_mut_ptr()),
+        lpstrFile: windows::core::PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY,
+        ..Default::default()
+    };
+    if !GetOpenFileNameW(&mut ofn).as_bool() {
+        return None;
+    }
+    let len = file.iter().position(|c| *c == 0).unwrap_or(file.len());
+    let path = String::from_utf16_lossy(&file[..len]);
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
 }

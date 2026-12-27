@@ -102,12 +102,17 @@ target_link_libraries(gork_reload_callback_tests PRIVATE gork_backend)
 add_executable(gork_extract_page_context_tests tests/extract_page_context_tests.cpp)
 target_include_directories(gork_extract_page_context_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_extract_page_context_tests PRIVATE gork_backend)
+
+add_executable(gork_autofill_tests tests/autofill_tests.cpp)
+target_include_directories(gork_autofill_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_autofill_tests PRIVATE gork_backend)
 if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
     target_link_libraries(gork_adblock_tests PRIVATE dl pthread)
     target_link_libraries(gork_reload_callback_tests PRIVATE dl pthread)
     target_link_libraries(gork_extract_page_context_tests PRIVATE dl pthread)
+    target_link_libraries(gork_autofill_tests PRIVATE dl pthread)
 endif()
 
 enable_testing()
@@ -116,6 +121,7 @@ add_test(NAME gork_backend_lifecycle_tests COMMAND gork_backend_lifecycle_tests)
 add_test(NAME gork_adblock_tests COMMAND gork_adblock_tests)
 add_test(NAME gork_reload_callback_tests COMMAND gork_reload_callback_tests)
 add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_tests)
+add_test(NAME gork_autofill_tests COMMAND gork_autofill_tests)
 set_tests_properties(gork_backend_lifecycle_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
@@ -126,6 +132,9 @@ set_tests_properties(gork_reload_callback_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 set_tests_properties(gork_extract_page_context_tests PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
+)
+set_tests_properties(gork_autofill_tests PROPERTIES
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 

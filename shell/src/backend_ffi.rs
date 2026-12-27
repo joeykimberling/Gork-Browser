@@ -7,3 +7,15 @@ pub fn extract_page_context(backend: &Backend, view: ViewHandle) -> String {
         .extract_page_context(view, ASK_GORK_MAX_PAGE_CHARS as u32)
         .unwrap_or_default()
 }
+
+/// Autofill after the user explicitly selects an account. Never call on page load.
+pub fn autofill_credentials(
+    backend: &Backend,
+    view: ViewHandle,
+    username: &str,
+    password: &str,
+) -> bool {
+    backend
+        .autofill_credentials(view, username, password)
+        .is_ok()
+}

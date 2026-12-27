@@ -33,6 +33,7 @@ dependencies = [
  "gork-backend",
  "gork-backend-sys",
  "gork-core-types",
+ "gork-passwords",
  "windows",
  "windows-core",
  "winres",
@@ -46,6 +47,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "gork-passwords"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "windows",
 ]
 
 [[package]]

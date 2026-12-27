@@ -70,7 +70,8 @@ pub fn handle_getobject(
         AutomationId::OmnibarInput | AutomationId::AskGorkInput => UIA_EditControlTypeId.0,
         AutomationId::FeedbackModal
         | AutomationId::CrashRecoveryBanner
-        | AutomationId::AskGorkDropdown => UIA_WindowControlTypeId.0,
+        | AutomationId::AskGorkDropdown
+        | AutomationId::PasswordsDropdown => UIA_WindowControlTypeId.0,
         _ => UIA_PaneControlTypeId.0,
     };
     let provider: IRawElementProviderSimple = UiaProvider::new(hwnd, id, name, control_type).into();

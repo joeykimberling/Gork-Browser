@@ -18,6 +18,7 @@ pub enum AutomationId {
     AskGorkDropdown,
     AskGorkInput,
     AskGorkSignInButton,
+    PasswordsDropdown,
 }
 
 impl AutomationId {
@@ -38,6 +39,7 @@ impl AutomationId {
         Self::AskGorkDropdown,
         Self::AskGorkInput,
         Self::AskGorkSignInButton,
+        Self::PasswordsDropdown,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -58,6 +60,7 @@ impl AutomationId {
             Self::AskGorkDropdown => "AskGorkDropdown",
             Self::AskGorkInput => "AskGorkInput",
             Self::AskGorkSignInButton => "AskGorkSignInButton",
+            Self::PasswordsDropdown => "PasswordsDropdown",
         }
     }
 }
@@ -104,4 +107,9 @@ pub mod control_id {
     pub const ASK_GORK_MODE_THIS_PAGE: i32 = 1038;
     pub const ASK_GORK_MODE_GENERAL: i32 = 1039;
     pub const ASK_GORK_CONFIRM_SIGN_IN: i32 = 1040;
+    pub const PASSWORDS_BUTTON: i32 = 1041;
+    pub const PASSWORDS_DROPDOWN: i32 = 1042;
+    pub const PASSWORDS_IMPORT_CSV: i32 = 1043;
+    pub const PASSWORDS_CLEAR: i32 = 1044;
+    pub const PASSWORDS_STATUS: i32 = 1045;
 }

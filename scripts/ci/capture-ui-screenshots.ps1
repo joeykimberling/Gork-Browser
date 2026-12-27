@@ -16,6 +16,10 @@
   WinForms backdrop so DWM Acrylic / Liquid Glass translucency is visible.
   Runner console windows are minimized and the backdrop is stacked immediately
   behind gork-browser.exe so Acrylic blurs the wallpaper, not a black console.
+  Before launch, HKCU Personalize EnableTransparency / SystemUsesLightTheme /
+  AppsUseLightTheme are saved, set to 1, and WM_SETTINGCHANGE is broadcast so
+  DWM keeps DWMSBT_TRANSIENTWINDOW Acrylic instead of the flat #C5C5C6 fallback.
+  Those three values are restored in finally.
   Split View pane crops use SIDEBAR_EXPANDED_DIP=236 (fallback 260px) because
   the Liquid Glass sidebar is painted in Direct2D; the QA tab-strip HWND 1002
   stays hidden.
@@ -64,6 +68,7 @@ public static class GorkUiShotNative {
     public const uint WM_SETTEXT = 0x000C;
     public const uint WM_GETTEXT = 0x000D;
     public const uint WM_GETTEXTLENGTH = 0x000E;
+    public const uint WM_SETTINGCHANGE = 0x001A;
     public const uint SMTO_ABORTIFHUNG = 0x0002;
     public const int SW_RESTORE = 9;
     public const int SW_SHOW = 5;
@@ -103,6 +108,8 @@ public static class GorkUiShotNative {
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hDlg, int nIDDlgItem);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeoutW(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint flags, uint timeout, out IntPtr result);
+    [DllImport("dwmapi.dll")] public static extern int DwmIsCompositionEnabled(out int pfEnabled);
     [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
@@ -120,6 +127,7 @@ public static class GorkUiShotNative {
     public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
     public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    public static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
@@ -281,6 +289,187 @@ $script:BackdropSync = $null
 $script:WallpaperBitmap = $null
 $script:WallpaperPath = $null
 $script:WallpaperSpiOk = $false
+$script:PersonalizeKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$script:PersonalizeValueNames = @('EnableTransparency', 'SystemUsesLightTheme', 'AppsUseLightTheme')
+$script:PersonalizeOriginal = $null
+$script:PersonalizeMutated = $false
+$script:DwmCaptureState = $null
+
+function Get-DwmCompositionState {
+    $enabled = 0
+    $hr = -1
+    try {
+        $hr = [GorkUiShotNative]::DwmIsCompositionEnabled([ref]$enabled)
+    }
+    catch {
+        return [ordered]@{
+            hresult = $null
+            enabled = $null
+            raw     = $null
+            error   = $_.Exception.Message
+        }
+    }
+    return [ordered]@{
+        hresult = [int]$hr
+        enabled = [bool](($hr -eq 0) -and ($enabled -ne 0))
+        raw     = [int]$enabled
+    }
+}
+
+function Get-PersonalizeValueState {
+    param([Parameter(Mandatory = $true)][string]$Name)
+    $existed = $false
+    $value = $null
+    if (Test-Path -LiteralPath $script:PersonalizeKey) {
+        $props = Get-ItemProperty -LiteralPath $script:PersonalizeKey
+        $prop = $props.PSObject.Properties[$Name]
+        if ($null -ne $prop) {
+            $existed = $true
+            $value = [int]$prop.Value
+        }
+    }
+    return [ordered]@{
+        name    = $Name
+        existed = [bool]$existed
+        value   = $value
+    }
+}
+
+function Get-PersonalizeSnapshot {
+    $values = [ordered]@{}
+    foreach ($name in $script:PersonalizeValueNames) {
+        $values[$name] = Get-PersonalizeValueState -Name $name
+    }
+    return [ordered]@{
+        key_exists = [bool](Test-Path -LiteralPath $script:PersonalizeKey)
+        values     = $values
+        dwm        = Get-DwmCompositionState
+    }
+}
+
+function Format-PersonalizeValue {
+    param($State)
+    if (-not $State.existed) { return 'missing' }
+    return [string]$State.value
+}
+
+function Write-PersonalizeSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)]$Snapshot
+    )
+    foreach ($name in $script:PersonalizeValueNames) {
+        $state = $Snapshot['values'][$name]
+        Write-CaptureLog ("{0} {1} existed={2} value={3}" -f $Label, $name, $state.existed, (Format-PersonalizeValue -State $state))
+    }
+    $dwm = $Snapshot['dwm']
+    Write-CaptureLog ("{0} DwmIsCompositionEnabled hresult={1} enabled={2} raw={3}" -f $Label, $dwm.hresult, $dwm.enabled, $dwm.raw)
+}
+
+function Send-ImmersiveSettingChange {
+    param([Parameter(Mandatory = $true)][string]$Reason)
+    $broadcasts = New-Object System.Collections.Generic.List[object]
+    foreach ($setting in @('ImmersiveColorSet', 'UserPreferencesMask')) {
+        $result = [IntPtr]::Zero
+        $ret = [GorkUiShotNative]::SendMessageTimeoutW(
+            [GorkUiShotNative]::HWND_BROADCAST,
+            [GorkUiShotNative]::WM_SETTINGCHANGE,
+            [IntPtr]::Zero,
+            $setting,
+            [GorkUiShotNative]::SMTO_ABORTIFHUNG,
+            2000,
+            [ref]$result
+        )
+        $record = [ordered]@{
+            reason   = $Reason
+            setting  = $setting
+            hwnd     = '0xFFFF'
+            msg      = '0x001A'
+            flags    = '0x0002'
+            timeout  = 2000
+            returned = [int64]$ret
+            result   = [int64]$result
+        }
+        [void]$broadcasts.Add($record)
+        Write-CaptureLog ("SendMessageTimeoutW {0} lParam={1} returned={2} result={3}" -f $Reason, $setting, [int64]$ret, [int64]$result)
+    }
+    return @($broadcasts.ToArray())
+}
+
+function Enable-CiDwmAcrylic {
+    Write-CaptureLog "enabling DWM Acrylic via HKCU Personalize before launching gork-browser.exe"
+    $before = Get-PersonalizeSnapshot
+    Write-PersonalizeSnapshot -Label 'before' -Snapshot $before
+    $script:PersonalizeOriginal = $before
+    $script:PersonalizeMutated = $true
+
+    if (-not (Test-Path -LiteralPath $script:PersonalizeKey)) {
+        New-Item -Path $script:PersonalizeKey -Force | Out-Null
+        Write-CaptureLog "created $($script:PersonalizeKey)"
+    }
+    foreach ($name in $script:PersonalizeValueNames) {
+        New-ItemProperty -LiteralPath $script:PersonalizeKey -Name $name -PropertyType DWord -Value 1 -Force | Out-Null
+    }
+
+    $broadcasts = Send-ImmersiveSettingChange -Reason 'enable'
+    Start-Sleep -Milliseconds 300
+
+    $after = Get-PersonalizeSnapshot
+    Write-PersonalizeSnapshot -Label 'after' -Snapshot $after
+    $script:DwmCaptureState = [ordered]@{
+        personalize_key = $script:PersonalizeKey
+        before          = $before
+        after           = $after
+        broadcasts      = $broadcasts
+        sleep_ms        = 300
+    }
+    foreach ($name in $script:PersonalizeValueNames) {
+        if (-not $after['values'][$name].existed -or [int]$after['values'][$name].value -ne 1) {
+            throw "Failed to set $name=1 under $($script:PersonalizeKey)"
+        }
+    }
+    return $script:DwmCaptureState
+}
+
+function Restore-CiDwmAcrylic {
+    if (-not $script:PersonalizeMutated -or -not $script:PersonalizeOriginal) {
+        Write-CaptureLog "Personalize restore skipped; capture policy was not applied"
+        return
+    }
+    Write-CaptureLog "restoring HKCU Personalize values"
+    try {
+        if (-not (Test-Path -LiteralPath $script:PersonalizeKey)) {
+            New-Item -Path $script:PersonalizeKey -Force | Out-Null
+        }
+        foreach ($name in $script:PersonalizeValueNames) {
+            $original = $script:PersonalizeOriginal['values'][$name]
+            if ($original.existed) {
+                New-ItemProperty -LiteralPath $script:PersonalizeKey -Name $name -PropertyType DWord -Value ([int]$original.value) -Force | Out-Null
+                Write-CaptureLog ("restored {0}={1}" -f $name, $original.value)
+            }
+            else {
+                if (Test-Path -LiteralPath $script:PersonalizeKey) {
+                    Remove-ItemProperty -LiteralPath $script:PersonalizeKey -Name $name -ErrorAction SilentlyContinue
+                }
+                Write-CaptureLog ("deleted {0} because it was missing originally" -f $name)
+            }
+        }
+        $broadcasts = Send-ImmersiveSettingChange -Reason 'restore'
+        Start-Sleep -Milliseconds 300
+        $restored = Get-PersonalizeSnapshot
+        Write-PersonalizeSnapshot -Label 'restored' -Snapshot $restored
+        if ($script:DwmCaptureState) {
+            $script:DwmCaptureState.restore_broadcasts = $broadcasts
+            $script:DwmCaptureState.restored = $restored
+        }
+    }
+    catch {
+        Write-CaptureLog "Personalize restore failed: $($_.Exception.Message)"
+    }
+    finally {
+        $script:PersonalizeMutated = $false
+    }
+}
 
 function Add-LuminousOrb {
     param(
@@ -1848,6 +2037,7 @@ $manifest = [ordered]@{
         fullscreen     = $true
         capture        = 'work-area-copyfromscreen'
     }
+    dwm            = $null
     triggers       = @{
         ask_gork  = 'Ctrl+Shift+A / WM_COMMAND ACCEL_ASK_GORK=2024, fallback ASK_GORK_BUTTON=1032; class GorkAskGorkDropdown'
         settings  = 'WM_COMMAND SETTINGS_BUTTON=1018; class GorkSettingsWindow (no accelerator in shell/src/app.rs)'
@@ -1881,6 +2071,7 @@ $manifest.split_view.pages = @($mainUrl, $splitUrl)
 
 try {
     Write-CaptureLog "capture start exe=$Exe out=$OutDir window=${winW}x${winH} at ${winX},${winY}"
+    $manifest.dwm = Enable-CiDwmAcrylic
     Start-CiBackdrop
     $manifest.backdrop.spi_wallpaper = [bool]$script:WallpaperSpiOk
     Start-ShowcaseServer -Port $port
@@ -2008,6 +2199,7 @@ catch {
     Write-CaptureLog $_.ScriptStackTrace
     $manifest.ok = $false
     $manifest.error = $_.Exception.Message
+    if ($script:DwmCaptureState) { $manifest.dwm = $script:DwmCaptureState }
     if ($manifest.shots -is [System.Collections.IList] -and $manifest.shots.GetType().IsGenericType) {
         $manifest.shots = @($manifest.shots.ToArray())
     }
@@ -2033,6 +2225,7 @@ finally {
     Stop-BrowserTree -RootPid $rootPid
     Stop-ShowcaseServer
     Stop-CiBackdrop
+    Restore-CiDwmAcrylic
     if (Test-Path -LiteralPath $profile) {
         Remove-Item -Recurse -Force -LiteralPath $profile -ErrorAction SilentlyContinue
     }

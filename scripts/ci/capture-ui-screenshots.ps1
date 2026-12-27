@@ -831,9 +831,14 @@ function Save-UiScreenshot {
     [void][GorkUiShotNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
     $isForeground = ([int]$fgPid -eq $ProcessId)
 
+    $overlayVisible = $false
+    foreach ($win in (Get-VisibleProcessWindows -ProcessId $ProcessId)) {
+        if ($win.Class -ne 'GorkBrowserWindow') { $overlayVisible = $true; break }
+    }
     $preferCopy = $false
     if (-not $copyStats.blank) {
-        if ($printStats.blank) {
+        if ($overlayVisible -or $printStats.blank) {
+            # PrintWindow(mainHwnd) misses owned popups such as Ask Gork, Settings, and Passwords.
             $preferCopy = $true
         }
         elseif ($isForeground -and ($copyStats.unique_colors -ge $printStats.unique_colors -or $copyStats.variance -ge $printStats.variance)) {
@@ -1182,7 +1187,7 @@ try {
     $settingsW = [Math]::Min(480, [Math]::Max(360, $work.Width - 24))
     $settingsX = [Math]::Max(0, $work.Width - $settingsW - 12)
     [void][GorkUiShotNative]::MoveWindow([IntPtr]$settings, $settingsX, 8, $settingsW, $settingsH, $true)
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 800
     $shot3 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '03-settings.png') -View 'settings'
     [void]$manifest.shots.Add($shot3)
     Write-CaptureLog "closing Settings"
@@ -1195,9 +1200,9 @@ try {
     if (-not (Set-OmnibarUrl -Hwnd $hwnd -Url $splitUrl)) {
         throw "Could not navigate the second tab to $splitUrl"
     }
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 4
     Open-SplitView -Hwnd $hwnd
-    Start-Sleep -Seconds 3
+    Start-Sleep -Seconds 5
     $shot4 = Save-UiScreenshot -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id -OutPath (Join-Path $OutDir '04-split-view.png') -View 'split-view'
     [void]$manifest.shots.Add($shot4)
     Open-SplitView -Hwnd $hwnd
@@ -1230,16 +1235,19 @@ try {
     Write-CaptureLog "view 05-passwords end"
 
     $manifest.ok = $true
-    $manifest.shots = @($manifest.shots)
+    $manifest.shots = @($manifest.shots.ToArray())
     ($manifest | ConvertTo-Json -Depth 8) | Set-Content -Path (Join-Path $OutDir 'manifest.json') -Encoding utf8
     Write-CaptureLog "wrote $(Join-Path $OutDir 'manifest.json')"
     Get-ChildItem -LiteralPath $OutDir | ForEach-Object { Write-CaptureLog $_.FullName }
 }
 catch {
     Write-CaptureLog "capture failed: $($_.Exception.Message)"
+    Write-CaptureLog $_.ScriptStackTrace
     $manifest.ok = $false
     $manifest.error = $_.Exception.Message
-    $manifest.shots = @($manifest.shots)
+    if ($manifest.shots -is [System.Collections.IList] -and $manifest.shots.GetType().IsGenericType) {
+        $manifest.shots = @($manifest.shots.ToArray())
+    }
     try {
         ($manifest | ConvertTo-Json -Depth 8) | Set-Content -Path (Join-Path $OutDir 'manifest.json') -Encoding utf8
     }

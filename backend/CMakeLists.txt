@@ -119,6 +119,10 @@ add_executable(gork_backend_lifecycle_tests tests/backend_lifecycle_tests.cpp)
 target_include_directories(gork_backend_lifecycle_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_backend_lifecycle_tests PRIVATE gork_backend_test)
 
+add_executable(gork_split_view_hwnd_tests tests/split_view_hwnd_tests.cpp)
+target_include_directories(gork_split_view_hwnd_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_split_view_hwnd_tests PRIVATE gork_backend_test)
+
 add_executable(gork_adblock_tests tests/adblock_tests.cpp)
 target_include_directories(gork_adblock_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_adblock_tests PRIVATE gork_backend_test)
@@ -191,6 +195,7 @@ if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)
     target_link_libraries(gork_engine_stub PRIVATE pthread)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
+    target_link_libraries(gork_split_view_hwnd_tests PRIVATE dl pthread)
     target_link_libraries(gork_adblock_tests PRIVATE dl pthread)
     target_link_libraries(gork_reload_callback_tests PRIVATE dl pthread)
     target_link_libraries(gork_extract_page_context_tests PRIVATE dl pthread)
@@ -205,6 +210,7 @@ endif()
 
 foreach(gork_stub_backend_test
         gork_backend_lifecycle_tests
+        gork_split_view_hwnd_tests
         gork_adblock_tests
         gork_reload_callback_tests
         gork_extract_page_context_tests
@@ -222,6 +228,7 @@ endforeach()
 enable_testing()
 add_test(NAME gork_core_tests COMMAND gork_core_tests)
 add_test(NAME gork_backend_lifecycle_tests COMMAND gork_backend_lifecycle_tests)
+add_test(NAME gork_split_view_hwnd_tests COMMAND gork_split_view_hwnd_tests)
 add_test(NAME gork_adblock_tests COMMAND gork_adblock_tests)
 add_test(NAME gork_reload_callback_tests COMMAND gork_reload_callback_tests)
 add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_tests)
@@ -236,6 +243,7 @@ add_test(NAME gork_shutdown_order_tests COMMAND gork_shutdown_order_tests)
 set(GORK_STUB_ENGINE_TEST_ENV "GORK_ENGINE_DLL=$<TARGET_FILE:gork_engine_stub>")
 foreach(gork_engine_test
         gork_backend_lifecycle_tests
+        gork_split_view_hwnd_tests
         gork_adblock_tests
         gork_reload_callback_tests
         gork_extract_page_context_tests

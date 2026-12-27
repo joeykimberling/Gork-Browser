@@ -36,7 +36,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
-    InvalidateRect, SetWindowRgn, HBRUSH, HFONT, PAINTSTRUCT,
+    InvalidateRect, SetWindowRgn, UpdateWindow, HBRUSH, HFONT, PAINTSTRUCT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -220,6 +220,9 @@ pub fn run() -> windows::core::Result<()> {
         }
 
         let _ = ShowWindow(hwnd, SW_SHOW);
+        if let Some(app) = app_mut(hwnd) {
+            apply_backdrop(hwnd, app.theme.dark, app.settings.glass_backdrop);
+        }
         let accel = create_accelerators();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).into() {
@@ -729,7 +732,9 @@ impl App {
             }
             let visible = self.session.visible_tab_ids();
             for (id, view) in &self.views {
-                if !visible.contains(id) {
+                if visible.contains(id) {
+                    Self::show_view_hwnd(*view);
+                } else {
                     Self::hide_view_hwnd(*view);
                 }
             }
@@ -788,6 +793,7 @@ impl App {
                 );
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = InvalidateRect(hwnd, None, true);
+                let _ = UpdateWindow(hwnd);
             }
         }
     }
@@ -810,6 +816,7 @@ impl App {
                         let hwnd = HWND(view.0.as_raw());
                         if !hwnd.0.is_null() {
                             let _ = InvalidateRect(hwnd, None, true);
+                            let _ = UpdateWindow(hwnd);
                         }
                     }
                 }
@@ -905,6 +912,8 @@ impl App {
             let hwnd = HWND(view.0.as_raw());
             if !hwnd.0.is_null() {
                 let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = InvalidateRect(hwnd, None, true);
+                let _ = UpdateWindow(hwnd);
             }
         }
     }

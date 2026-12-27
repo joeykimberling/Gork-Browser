@@ -144,6 +144,12 @@ fn settings_modal_button_rects_never_overlap() {
             "Settings buttons overlap at {w}x{h}: {rects:?}"
         );
         assert!(rects.clear_passwords.right() <= w);
+        if w >= SETTINGS_WIDTH_DIP {
+            assert!(
+                rects.clear_passwords.width >= 196,
+                "Clear Saved Passwords needs room for the full label at {w}x{h}"
+            );
+        }
         assert!(rects.save.right() <= w);
         assert!(rects.save.bottom() <= h);
         assert!(rects.clear_passwords.bottom() <= rects.save.y);

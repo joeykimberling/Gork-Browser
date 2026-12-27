@@ -72,7 +72,7 @@ fn split_view_native_path_presents_both_webkit_hwnds() {
     assert!(app.contains("UpdateWindow"));
     assert!(app.contains("WS_CLIPCHILDREN"));
     assert!(
-        app.contains("if visible.contains(id)") && app.contains("Self::show_view_hwnd(*view)"),
+        app.contains("if visible.contains(&id)") && app.contains("self.show_tab_surface(id)"),
         "visible split panes must be shown, not only non-visible tabs hidden"
     );
 

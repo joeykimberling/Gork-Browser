@@ -123,6 +123,7 @@ const MAIN_WINDOW_STYLE: WINDOW_STYLE = WINDOW_STYLE(
 );
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const OVERLAY_CLASS: PCWSTR = w!("GorkSidebarOverlay");
+const WEB_HOST_CLASS: PCWSTR = w!("GorkWebHost");
 const IDLE_TIMER: usize = 1;
 const WM_LOADING_CHANGED: u32 = 0x8006;
 const WM_URL_CHANGED: u32 = 0x8016;
@@ -147,6 +148,7 @@ struct App {
     backend_lib: Option<BackendLibrary>,
     backend: Option<Backend>,
     views: HashMap<TabId, ViewHandleWrap>,
+    hosts: HashMap<TabId, HWND>,
     user_data_dir: PathBuf,
     feedback: Option<FeedbackModal>,
     omnibar_modal: Option<OmnibarModal>,
@@ -215,6 +217,7 @@ pub fn run() -> windows::core::Result<()> {
 
     unsafe {
         register_class()?;
+        register_web_host()?;
         register_overlay()?;
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -369,6 +372,7 @@ impl App {
             backend_lib: None,
             backend: None,
             views: HashMap::new(),
+            hosts: HashMap::new(),
             user_data_dir,
             feedback: None,
             omnibar_modal: None,
@@ -821,11 +825,11 @@ impl App {
                 self.place_view(id, placement.content, dpi);
             }
             let visible = self.session.visible_tab_ids();
-            for (id, view) in &self.views {
-                if visible.contains(id) {
-                    Self::show_view_hwnd(*view);
+            for id in self.views.keys().copied().collect::<Vec<_>>() {
+                if visible.contains(&id) {
+                    self.show_tab_surface(id);
                 } else {
-                    Self::hide_view_hwnd(*view);
+                    self.hide_tab_surface(id);
                 }
             }
             if let (Some(glance), Some(view)) = (placement.glance, self.glance_view) {
@@ -864,24 +868,51 @@ impl App {
             view.0
         };
         self.views.insert(id, ViewHandleWrap(live));
-        if let Some(backend) = &self.backend {
-            backend.resize_view(live, content_rect_to_view(rect, dpi));
-        }
-        let hwnd = HWND(live.as_raw());
+        let view = content_rect_to_view(rect, dpi);
+        let host = self.hosts.get(&id).copied().unwrap_or_default();
         unsafe {
-            if !hwnd.0.is_null() {
-                // Drop any stale region from the previous full-width layout before
-                // resizing. A leftover rounded region on a shrunk WKView leaves the
-                // left split pane as an unpainted #D3D3D3 HWND.
-                let _ = SetWindowRgn(hwnd, HRGN::default(), true);
-                let view = content_rect_to_view(rect, dpi);
+            if !host.0.is_null() {
+                let _ = SetWindowRgn(host, HRGN::default(), true);
                 let _ = SetWindowPos(
-                    hwnd,
+                    host,
                     HWND::default(),
                     view.x,
                     view.y,
                     view.width,
                     view.height,
+                    SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                );
+                let _ = ShowWindow(host, SW_SHOW);
+            }
+        }
+        if let Some(backend) = &self.backend {
+            backend.resize_view(
+                live,
+                content_rect_to_view(
+                    gork_core_types::layout::ContentRect {
+                        x: 0,
+                        y: 0,
+                        width: view.width.max(1),
+                        height: view.height.max(1),
+                    },
+                    96,
+                ),
+            );
+        }
+        let hwnd = HWND(live.as_raw());
+        unsafe {
+            if !hwnd.0.is_null() {
+                // Never clip WKView with SetWindowRgn: a leftover/rounded region after the
+                // full-width -> half-width Split View resize leaves the left pane unpainted
+                // and the parent Acrylic shows through.
+                let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    view.width.max(1),
+                    view.height.max(1),
                     SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
                 );
                 let _ = ShowWindow(hwnd, SW_SHOW);
@@ -890,7 +921,8 @@ impl App {
                     WM_SIZE,
                     windows::Win32::Foundation::WPARAM(0),
                     windows::Win32::Foundation::LPARAM(
-                        ((view.height as u32) << 16 | (view.width as u32 & 0xFFFF)) as isize,
+                        ((view.height.max(1) as u32) << 16 | (view.width.max(1) as u32 & 0xFFFF))
+                            as isize,
                     ),
                 );
                 let _ = InvalidateRect(hwnd, None, true);
@@ -901,17 +933,13 @@ impl App {
                     None,
                     RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN,
                 );
-            }
-        }
-        // Never clip WKView with SetWindowRgn: a leftover/rounded region after the
-        // full-width -> half-width Split View resize leaves the left pane unpainted
-        // and the parent Acrylic (#FAF6F4 when R/B were swapped) shows through.
-        unsafe {
-            if !hwnd.0.is_null() {
                 let _ = SetWindowRgn(hwnd, HRGN::default(), true);
             }
+            if !host.0.is_null() {
+                let _ = InvalidateRect(host, None, true);
+                let _ = UpdateWindow(host);
+            }
         }
-        let _ = dpi;
     }
 
     fn reveal_split_panes(&mut self, left: TabId, right: TabId) {
@@ -927,6 +955,7 @@ impl App {
                     }
                 }
                 if let Some(view) = self.views.get(&id).copied() {
+                    self.show_tab_surface(id);
                     Self::show_view_hwnd(view);
                     unsafe {
                         let hwnd = HWND(view.0.as_raw());
@@ -1066,11 +1095,11 @@ impl App {
 
     fn sync_view_visibility(&self) {
         let visible = self.session.visible_tab_ids();
-        for (id, view) in &self.views {
-            if visible.contains(id) {
-                Self::show_view_hwnd(*view);
+        for id in self.views.keys().copied().collect::<Vec<_>>() {
+            if visible.contains(&id) {
+                self.show_tab_surface(id);
             } else {
-                Self::hide_view_hwnd(*view);
+                self.hide_tab_surface(id);
             }
         }
         if let Some(view) = self.glance_view {
@@ -1089,8 +1118,8 @@ impl App {
     }
 
     fn hide_all_views(&self) {
-        for view in self.views.values() {
-            Self::hide_view_hwnd(*view);
+        for id in self.views.keys().copied().collect::<Vec<_>>() {
+            self.hide_tab_surface(id);
         }
         if let Some(view) = self.glance_view {
             Self::hide_view_hwnd(view);
@@ -1110,7 +1139,61 @@ impl App {
         if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
             let live = backend.set_view_focused(view.0, true);
             self.views.insert(id, ViewHandleWrap(live));
+            self.show_tab_surface(id);
             Self::show_view_hwnd(ViewHandleWrap(live));
+        }
+    }
+
+    fn ensure_tab_host(&mut self, id: TabId) -> Result<HWND, String> {
+        if let Some(host) = self.hosts.get(&id).copied() {
+            if !host.0.is_null() {
+                return Ok(host);
+            }
+        }
+        let host = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                WEB_HOST_CLASS,
+                w!("Gork Web Host"),
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                0,
+                0,
+                640,
+                480,
+                self.hwnd,
+                HMENU::default(),
+                None,
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+        self.hosts.insert(id, host);
+        Ok(host)
+    }
+
+    fn show_tab_surface(&self, id: TabId) {
+        if let Some(host) = self.hosts.get(&id).copied() {
+            unsafe {
+                if !host.0.is_null() {
+                    let _ = ShowWindow(host, SW_SHOW);
+                }
+            }
+        }
+        if let Some(view) = self.views.get(&id).copied() {
+            Self::show_view_hwnd(view);
+        }
+    }
+
+    fn hide_tab_surface(&self, id: TabId) {
+        if let Some(view) = self.views.get(&id).copied() {
+            Self::hide_view_hwnd(view);
+        }
+        if let Some(host) = self.hosts.get(&id).copied() {
+            unsafe {
+                if !host.0.is_null() {
+                    let _ = ShowWindow(host, SW_HIDE);
+                }
+            }
         }
     }
 
@@ -1132,9 +1215,10 @@ impl App {
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
+        let host = self.ensure_tab_host(id)?;
         let created = {
             let backend = self.backend.as_ref().expect("backend");
-            unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) }
+            unsafe { backend.create_view(host.0 as *mut _, url, Some(&callbacks)) }
         };
         match created {
             Ok(view) => {
@@ -1162,6 +1246,13 @@ impl App {
         if let (Some(backend), Some(view)) = (&self.backend, self.views.remove(&id)) {
             backend.destroy_view(view.0);
         }
+        if let Some(host) = self.hosts.remove(&id) {
+            unsafe {
+                if !host.0.is_null() {
+                    let _ = DestroyWindow(host);
+                }
+            }
+        }
         self.drop_callback_ctx(id);
     }
 
@@ -1174,6 +1265,13 @@ impl App {
             }
         }
         self.views.clear();
+        for host in self.hosts.drain().map(|(_, host)| host) {
+            unsafe {
+                if !host.0.is_null() {
+                    let _ = DestroyWindow(host);
+                }
+            }
+        }
         self.drain_nav_messages();
         let ids: Vec<TabId> = self.callback_ctxs.keys().copied().collect();
         for id in ids {
@@ -1669,6 +1767,13 @@ impl App {
     fn toggle_split_view(&mut self) {
         self.session.toggle_split();
         if let Some(split) = self.session.split.clone() {
+            // Recreate both pane views inside their own host HWNDs after the
+            // split rects exist. A WKView that was born as a sibling of the
+            // other tab on main_hwnd can keep a loaded title while the left
+            // pane stays Acrylic.
+            for id in [split.left_tab_id, split.right_tab_id] {
+                self.destroy_tab_view(id);
+            }
             for id in [split.left_tab_id, split.right_tab_id] {
                 let url = self
                     .session
@@ -1677,9 +1782,6 @@ impl App {
                     .unwrap_or_else(|| "about:blank".into());
                 let _ = self.ensure_tab_view(id, &url);
             }
-            // Place both WKViews at the split rects before reloading. Reloading
-            // Tab 2 at full width and then shrinking it drops the left-pane
-            // backing store, so main_hwnd Acrylic shows through.
             self.activate_current_tab();
             for id in [split.left_tab_id, split.right_tab_id] {
                 let url = self
@@ -2820,6 +2922,34 @@ unsafe fn register_class() -> windows::core::Result<()> {
         hCursor: LoadCursorW(None, IDC_ARROW)?,
         hbrBackground: HBRUSH(ptr::null_mut()),
         lpszClassName: CLASS,
+        ..Default::default()
+    };
+    if RegisterClassW(&class) == 0 {
+        return Err(windows::core::Error::from_win32());
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn web_host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn register_web_host() -> windows::core::Result<()> {
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(web_host_proc),
+        hInstance: GetModuleHandleW(None)?.into(),
+        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hbrBackground: HBRUSH(ptr::null_mut()),
+        lpszClassName: WEB_HOST_CLASS,
         ..Default::default()
     };
     if RegisterClassW(&class) == 0 {

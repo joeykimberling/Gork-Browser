@@ -500,7 +500,9 @@ function Invoke-QaClickControl {
     )
     $child = [GorkQaWin]::GetDlgItem([IntPtr]$ParentHwnd, $ControlId)
     if ($child -eq [IntPtr]::Zero) { return $false }
-    [void][GorkQaWin]::SendMessage($child, [GorkQaWin]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
+    # PostMessage so the click handler can POST without deadlocking the harness
+    # HttpListener, which is pumped on this same thread.
+    [void][GorkQaWin]::PostMessage($child, [GorkQaWin]::BM_CLICK, [IntPtr]::Zero, [IntPtr]::Zero)
     return $true
 }
 

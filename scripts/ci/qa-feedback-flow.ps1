@@ -68,8 +68,16 @@ function Receive-FeedbackMock {
     while ($true) {
         $ctx = Get-QaHttpContext -Listener $Listener -WaitMs 0
         if (-not $ctx) { break }
-        $reader = New-Object IO.StreamReader($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
-        $body = $reader.ReadToEnd()
+        $body = ''
+        try {
+            $encoding = $ctx.Request.ContentEncoding
+            if (-not $encoding) { $encoding = [Text.Encoding]::UTF8 }
+            $reader = New-Object IO.StreamReader($ctx.Request.InputStream, $encoding)
+            $body = $reader.ReadToEnd()
+        }
+        catch {
+            $body = ''
+        }
         $Items.Add(@{
                 t       = (Get-Date).ToString('o')
                 method  = $ctx.Request.HttpMethod
@@ -77,10 +85,13 @@ function Receive-FeedbackMock {
                 headers = (Get-QaHeaderMap -Request $ctx.Request)
                 body    = $body
             }) | Out-Null
-        $buf = [Text.Encoding]::UTF8.GetBytes('{"ok":true}')
-        $ctx.Response.StatusCode = 200
-        $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
-        $ctx.Response.Close()
+        try {
+            $buf = [Text.Encoding]::UTF8.GetBytes('{"ok":true}')
+            $ctx.Response.StatusCode = 200
+            $ctx.Response.OutputStream.Write($buf, 0, $buf.Length)
+            $ctx.Response.Close()
+        }
+        catch { }
     }
 }
 
@@ -176,18 +187,10 @@ try {
         [void](Set-QaControlText -ParentHwnd $modalHwnd -ControlId 1007 -Text $secretSummary)
         [void](Set-QaControlText -ParentHwnd $modalHwnd -ControlId 1102 -Text 'QA opt-in send with password=hunter2')
         $sendUia = Find-QaUiaElement -Hwnd $modalHwnd -AutomationId 'FeedbackSendButton' -TimeoutSec 2
-        $clicked = $false
         if ($sendUia) {
-            try {
-                $invoke = $sendUia.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-                $invoke.Invoke()
-                $clicked = $true
-            }
-            catch { }
+            Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message 'feedback: FeedbackSendButton UIA found; clicking via BM_CLICK to keep the mock listener pumping'
         }
-        if (-not $clicked) {
-            $clicked = Invoke-QaClickControl -ParentHwnd $modalHwnd -ControlId 1008
-        }
+        $clicked = Invoke-QaClickControl -ParentHwnd $modalHwnd -ControlId 1008
         if (-not $clicked) {
             Add-QaCase -Summary $summary -Id 'F4' -Status 'fail' -Reason 'FeedbackSendButton was not clickable'
             Stop-QaHttpListener -Listener $listener

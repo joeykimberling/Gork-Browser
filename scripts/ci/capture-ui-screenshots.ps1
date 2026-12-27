@@ -12,6 +12,8 @@
     New tab      Ctrl+T                ACCEL_NEW_TAB=2002    button 1004
     Dismiss      Esc
   Passwords rows require an HTTPS tab URL plus vault entries for that origin.
+  Screenshots sit on a locally generated vibrant wallpaper plus a fullscreen
+  WinForms backdrop so DWM Acrylic / Liquid Glass translucency is visible.
 #>
 [CmdletBinding()]
 param(
@@ -41,12 +43,19 @@ if (-not ('GorkUiShotNative' -as [type])) {
             } |
             Where-Object { $_ }
     ) | Select-Object -Unique
+    $winFormsLoc = [System.Windows.Forms.Form].Assembly.Location
+    $drawingLoc = [System.Drawing.Bitmap].Assembly.Location
+    if ($winFormsLoc) { $refAsms = @($refAsms + $winFormsLoc) }
+    if ($drawingLoc) { $refAsms = @($refAsms + $drawingLoc) }
+    $refAsms = @($refAsms | Select-Object -Unique)
     Add-Type -ReferencedAssemblies $refAsms -TypeDefinition @"
 using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 public static class GorkUiShotNative {
     public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
@@ -95,6 +104,18 @@ public static class GorkUiShotNative {
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool SystemParametersInfo(uint uiAction, uint uiParam, string pvParam, uint fWinIni);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    public const uint SPI_SETDESKWALLPAPER = 0x0014;
+    public const uint SPIF_UPDATEINIFILE = 0x01;
+    public const uint SPIF_SENDCHANGE = 0x02;
+    public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+    public const uint SWP_NOSIZE = 0x0001;
+    public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
@@ -110,6 +131,97 @@ public static class GorkUiShotNative {
             finally { gfx.ReleaseHdc(hdc); }
         }
         return bmp;
+    }
+
+    public static bool TrySetDesktopWallpaper(string path) {
+        if (string.IsNullOrEmpty(path)) return false;
+        return SystemParametersInfo(SPI_SETDESKWALLPAPER, 0, path, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    }
+
+    public static bool SendWindowToBottom(IntPtr hwnd) {
+        if (hwnd == IntPtr.Zero) return false;
+        return SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+public sealed class GorkUiShotBackdrop {
+    private Image _image;
+    private readonly ManualResetEvent _ready = new ManualResetEvent(false);
+    private Exception _startError;
+    public Form Form { get; private set; }
+    public Thread Thread { get; private set; }
+    public IntPtr Handle { get; private set; }
+    public bool Visible { get; private set; }
+
+    public void Start(string wallpaperPath, int x, int y, int width, int height) {
+        if (string.IsNullOrEmpty(wallpaperPath)) throw new ArgumentNullException("wallpaperPath");
+        Thread = new Thread(() => {
+            try {
+                using (Image loaded = Image.FromFile(wallpaperPath)) {
+                    _image = new Bitmap(loaded);
+                }
+                Form = new Form();
+                Form.FormBorderStyle = FormBorderStyle.None;
+                Form.StartPosition = FormStartPosition.Manual;
+                Form.Bounds = new Rectangle(x, y, Math.Max(1, width), Math.Max(1, height));
+                Form.TopMost = false;
+                Form.ShowInTaskbar = false;
+                Form.ControlBox = false;
+                Form.MaximizeBox = false;
+                Form.MinimizeBox = false;
+                Form.ShowIcon = false;
+                Form.Text = "Gork CI Wallpaper Backdrop";
+                Form.BackgroundImage = _image;
+                Form.BackgroundImageLayout = ImageLayout.Stretch;
+                Form.Shown += (s, e) => {
+                    Handle = Form.Handle;
+                    Visible = Form.Visible && Form.IsHandleCreated;
+                    _ready.Set();
+                };
+                Application.Run(Form);
+            }
+            catch (Exception ex) {
+                _startError = ex;
+                _ready.Set();
+            }
+        });
+        Thread.IsBackground = true;
+        Thread.SetApartmentState(ApartmentState.STA);
+        Thread.Start();
+        if (!_ready.WaitOne(10000)) {
+            throw new TimeoutException("Wallpaper backdrop form did not become visible");
+        }
+        if (_startError != null) throw _startError;
+        if (Handle == IntPtr.Zero || !Visible) {
+            throw new InvalidOperationException("Wallpaper backdrop handle was not created");
+        }
+        GorkUiShotNative.SendWindowToBottom(Handle);
+    }
+
+    public void SendToBottom() {
+        GorkUiShotNative.SendWindowToBottom(Handle);
+    }
+
+    public void Close() {
+        try {
+            if (Form != null && Form.IsHandleCreated && !Form.IsDisposed) {
+                Form.BeginInvoke(new Action(() => {
+                    try { Form.Close(); } catch { }
+                }));
+            }
+        }
+        catch { }
+        if (Thread != null && Thread.IsAlive) {
+            Thread.Join(3000);
+        }
+        try {
+            if (_image != null) {
+                _image.Dispose();
+                _image = null;
+            }
+        }
+        catch { }
+        try { _ready.Dispose(); } catch { }
     }
 }
 
@@ -226,6 +338,237 @@ $script:HttpHandle = $null
 $script:HttpStopFlag = $null
 $script:BrowserProc = $null
 $script:MainHwnd = [int64]0
+$script:BackdropHost = $null
+$script:WallpaperBitmap = $null
+$script:WallpaperPath = $null
+$script:WallpaperSpiOk = $false
+
+function Add-LuminousOrb {
+    param(
+        [Parameter(Mandatory = $true)][System.Drawing.Graphics]$Graphics,
+        [int]$Cx,
+        [int]$Cy,
+        [int]$Rx,
+        [int]$Ry,
+        [Parameter(Mandatory = $true)][System.Drawing.Color]$Color
+    )
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    try {
+        $path.AddEllipse(($Cx - $Rx), ($Cy - $Ry), [Math]::Max(2, $Rx * 2), [Math]::Max(2, $Ry * 2))
+        $brush = New-Object System.Drawing.Drawing2D.PathGradientBrush $path
+        try {
+            $brush.CenterColor = $Color
+            $brush.SurroundColors = @([System.Drawing.Color]::FromArgb(0, $Color.R, $Color.G, $Color.B))
+            $Graphics.FillPath($brush, $path)
+        }
+        finally {
+            $brush.Dispose()
+        }
+    }
+    finally {
+        $path.Dispose()
+    }
+}
+
+function New-CiWallpaperBitmap {
+    $width = 1920
+    $height = 1080
+    $bmp = New-Object System.Drawing.Bitmap $width, $height, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $gfx.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $gfx.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $gfx.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $gfx.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+
+        $full = New-Object System.Drawing.Rectangle 0, 0, $width, $height
+        $grad = New-Object System.Drawing.Drawing2D.LinearGradientBrush @(
+            $full,
+            [System.Drawing.Color]::FromArgb(255, 64, 156, 255),
+            [System.Drawing.Color]::FromArgb(255, 255, 154, 104),
+            [single]90.0
+        )
+        try {
+            $blend = New-Object System.Drawing.Drawing2D.ColorBlend 5
+            $blend.Colors = [System.Drawing.Color[]]@(
+                [System.Drawing.Color]::FromArgb(255, 58, 150, 255),
+                [System.Drawing.Color]::FromArgb(255, 112, 196, 255),
+                [System.Drawing.Color]::FromArgb(255, 176, 214, 255),
+                [System.Drawing.Color]::FromArgb(255, 255, 196, 146),
+                [System.Drawing.Color]::FromArgb(255, 255, 148, 98)
+            )
+            $blend.Positions = [single[]]@(0.0, 0.26, 0.50, 0.74, 1.0)
+            $grad.InterpolationColors = $blend
+            $gfx.FillRectangle($grad, $full)
+        }
+        finally {
+            $grad.Dispose()
+        }
+
+        Add-LuminousOrb -Graphics $gfx -Cx 280 -Cy 180 -Rx 420 -Ry 260 -Color ([System.Drawing.Color]::FromArgb(170, 186, 156, 255))
+        Add-LuminousOrb -Graphics $gfx -Cx 1580 -Cy 160 -Rx 380 -Ry 240 -Color ([System.Drawing.Color]::FromArgb(160, 92, 214, 196))
+        Add-LuminousOrb -Graphics $gfx -Cx 980 -Cy 420 -Rx 520 -Ry 220 -Color ([System.Drawing.Color]::FromArgb(120, 255, 236, 196))
+        Add-LuminousOrb -Graphics $gfx -Cx 420 -Cy 860 -Rx 460 -Ry 240 -Color ([System.Drawing.Color]::FromArgb(150, 255, 176, 128))
+        Add-LuminousOrb -Graphics $gfx -Cx 1500 -Cy 900 -Rx 440 -Ry 230 -Color ([System.Drawing.Color]::FromArgb(145, 255, 168, 196))
+        Add-LuminousOrb -Graphics $gfx -Cx 1180 -Cy 640 -Rx 300 -Ry 160 -Color ([System.Drawing.Color]::FromArgb(130, 120, 232, 210))
+
+        $bandBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(70, 255, 248, 230))
+        try {
+            $gfx.FillRectangle($bandBrush, 0, 548, $width, 10)
+            $gfx.FillRectangle($bandBrush, 0, 572, $width, 4)
+        }
+        finally {
+            $bandBrush.Dispose()
+        }
+        $horizonPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(150, 255, 214, 168), 3)
+        try {
+            $gfx.DrawLine($horizonPen, 0, 560, $width, 560)
+        }
+        finally {
+            $horizonPen.Dispose()
+        }
+
+        $ribbon = New-Object System.Drawing.Drawing2D.GraphicsPath
+        try {
+            $ribbon.AddBezier(0, 250, 420, 140, 860, 330, 1280, 210)
+            $ribbon.AddBezier(1280, 210, 1540, 130, 1760, 280, 1920, 190)
+            $ribbonPen = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(110, 255, 255, 255), 28)
+            try {
+                $ribbonPen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $ribbonPen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $gfx.DrawPath($ribbonPen, $ribbon)
+            }
+            finally {
+                $ribbonPen.Dispose()
+            }
+        }
+        finally {
+            $ribbon.Dispose()
+        }
+
+        $ribbon2 = New-Object System.Drawing.Drawing2D.GraphicsPath
+        try {
+            $ribbon2.AddBezier(0, 780, 360, 700, 820, 860, 1240, 740)
+            $ribbon2.AddBezier(1240, 740, 1500, 660, 1720, 820, 1920, 760)
+            $ribbonPen2 = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(90, 255, 232, 196), 22)
+            try {
+                $ribbonPen2.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $ribbonPen2.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+                $gfx.DrawPath($ribbonPen2, $ribbon2)
+            }
+            finally {
+                $ribbonPen2.Dispose()
+            }
+        }
+        finally {
+            $ribbon2.Dispose()
+        }
+    }
+    finally {
+        $gfx.Dispose()
+    }
+    return $bmp
+}
+
+function Get-BrowserFrame {
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen
+    $bounds = $screen.Bounds
+    $work = $screen.WorkingArea
+    if ($bounds.Width -ge 1440 -and $bounds.Height -ge 900) {
+        $winW = [Math]::Min(1280, $work.Width)
+        $winH = [Math]::Min(800, $work.Height)
+    }
+    else {
+        $marginX = 32
+        $marginY = 30
+        $winW = [Math]::Max(640, $work.Width - (2 * $marginX))
+        $winH = [Math]::Max(480, $work.Height - (2 * $marginY))
+        $winW = [Math]::Min($winW, $work.Width)
+        $winH = [Math]::Min($winH, $work.Height)
+    }
+    $winX = $work.X + [int][Math]::Floor(($work.Width - $winW) / 2.0)
+    $winY = $work.Y + [int][Math]::Floor(($work.Height - $winH) / 2.0)
+    return [pscustomobject]@{
+        Screen = $bounds
+        Work   = $work
+        X      = $winX
+        Y      = $winY
+        Width  = $winW
+        Height = $winH
+    }
+}
+
+function Start-CiBackdrop {
+    $script:WallpaperPath = Join-Path $env:TEMP 'gork-ci-wallpaper.bmp'
+    Write-CaptureLog "generating deterministic 1920x1080 vibrant wallpaper at $($script:WallpaperPath)"
+    $script:WallpaperBitmap = New-CiWallpaperBitmap
+    $script:WallpaperBitmap.Save($script:WallpaperPath, [System.Drawing.Imaging.ImageFormat]::Bmp)
+
+    try {
+        # SPI_SETDESKWALLPAPER = 0x0014; SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 0x03.
+        $script:WallpaperSpiOk = [GorkUiShotNative]::SystemParametersInfo(0x0014, 0, $script:WallpaperPath, (0x01 -bor 0x02))
+        Write-CaptureLog "SystemParametersInfo(SPI_SETDESKWALLPAPER) ok=$($script:WallpaperSpiOk)"
+    }
+    catch {
+        $script:WallpaperSpiOk = $false
+        Write-CaptureLog "SystemParametersInfo wallpaper skipped: $($_.Exception.Message)"
+    }
+
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    Write-CaptureLog ("starting fullscreen wallpaper backdrop {0}x{1} at {2},{3} on STA thread" -f $bounds.Width, $bounds.Height, $bounds.X, $bounds.Y)
+    $hostObj = New-Object GorkUiShotBackdrop
+    $hostObj.Start($script:WallpaperPath, $bounds.X, $bounds.Y, $bounds.Width, $bounds.Height)
+    $script:BackdropHost = $hostObj
+    $deadline = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $form = $script:BackdropHost.Form
+            if ($form -and $form.IsHandleCreated -and $form.Visible) { break }
+        }
+        catch { }
+        Start-Sleep -Milliseconds 50
+    }
+    Send-CiBackdropToBottom
+    Write-CaptureLog ("wallpaper backdrop hwnd={0}" -f [int64]$script:BackdropHost.Handle)
+}
+
+function Send-CiBackdropToBottom {
+    if (-not $script:BackdropHost) { return }
+    $hwnd = $script:BackdropHost.Handle
+    if ($hwnd -eq [IntPtr]::Zero) { return }
+    try {
+        # HWND_BOTTOM = 1; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        [void][GorkUiShotNative]::SetWindowPos($hwnd, [IntPtr]1, 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0010))
+    }
+    catch { }
+}
+
+function Stop-CiBackdrop {
+    Write-CaptureLog "stopping wallpaper backdrop"
+    if ($script:BackdropHost) {
+        $form = $script:BackdropHost.Form
+        $thread = $script:BackdropHost.Thread
+        if ($form) {
+            try {
+                [void]$form.BeginInvoke([Action] { $form.Close() })
+            }
+            catch { }
+        }
+        if ($thread) {
+            try { [void]$thread.Join(3000) } catch { }
+        }
+        try { $script:BackdropHost.Close() } catch { }
+        $script:BackdropHost = $null
+    }
+    if ($script:WallpaperBitmap) {
+        try { $script:WallpaperBitmap.Dispose() } catch { }
+        $script:WallpaperBitmap = $null
+    }
+    if ($script:WallpaperPath -and (Test-Path -LiteralPath $script:WallpaperPath)) {
+        Remove-Item -Force -LiteralPath $script:WallpaperPath -ErrorAction SilentlyContinue
+    }
+    $script:WallpaperPath = $null
+}
 
 function Get-RepoRoot {
     if ($env:GITHUB_WORKSPACE -and (Test-Path -LiteralPath $env:GITHUB_WORKSPACE)) {
@@ -817,6 +1160,8 @@ function Measure-SplitViewPanes {
     $originX = 0
     $originY = 0
     if ($ShotRecord.method -eq 'copyfromscreen' -and $ShotRecord.capture_rect) {
+        # Pane crops are screen-space; subtract the capture rect origin so an
+        # inset/centered browser window still maps onto the saved PNG.
         $originX = [int]$ShotRecord.capture_rect.left
         $originY = [int]$ShotRecord.capture_rect.top
     }
@@ -884,18 +1229,24 @@ function Get-CaptureUnionRect {
         [long]$MainHwnd,
         [int]$ProcessId
     )
-    $mainRect = Get-HwndRect -Hwnd ([IntPtr]$MainHwnd)
-    if (-not $mainRect) { throw "GetWindowRect failed for main window" }
-    $left = $mainRect.Left
-    $top = $mainRect.Top
-    $right = $mainRect.Right
-    $bottom = $mainRect.Bottom
-    foreach ($win in (Get-VisibleProcessWindows -ProcessId $ProcessId)) {
-        if ($win.Class -eq 'GorkBrowserWindow') { continue }
-        $left = [Math]::Min($left, $win.Rect.Left)
-        $top = [Math]::Min($top, $win.Rect.Top)
-        $right = [Math]::Max($right, $win.Rect.Right)
-        $bottom = [Math]::Max($bottom, $win.Rect.Bottom)
+    # Capture the full work area so CopyFromScreen includes the vibrant wallpaper
+    # border around the inset browser plus DWM Acrylic / Liquid Glass compositing.
+    $work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $left = $work.Left
+    $top = $work.Top
+    $right = $work.Right
+    $bottom = $work.Bottom
+    if ($MainHwnd -gt 0) {
+        $mainRect = Get-HwndRect -Hwnd ([IntPtr]$MainHwnd)
+        if (-not $mainRect) { throw "GetWindowRect failed for main window" }
+    }
+    if ($ProcessId -gt 0) {
+        foreach ($win in (Get-VisibleProcessWindows -ProcessId $ProcessId)) {
+            $left = [Math]::Min($left, $win.Rect.Left)
+            $top = [Math]::Min($top, $win.Rect.Top)
+            $right = [Math]::Max($right, $win.Rect.Right)
+            $bottom = [Math]::Max($bottom, $win.Rect.Bottom)
+        }
     }
     $screenLeft = [GorkUiShotNative]::GetSystemMetrics([GorkUiShotNative]::SM_XVIRTUALSCREEN)
     $screenTop = [GorkUiShotNative]::GetSystemMetrics([GorkUiShotNative]::SM_YVIRTUALSCREEN)
@@ -935,7 +1286,8 @@ function Save-UiScreenshot {
         [string]$OutPath,
         [string]$View
     )
-    Write-CaptureLog "capturing $View via PrintWindow + CopyFromScreen"
+    Write-CaptureLog "capturing $View via CopyFromScreen (PrintWindow diagnostic/fallback)"
+    Send-CiBackdropToBottom
     Invoke-FocusWindow -Hwnd $MainHwnd
     Start-Sleep -Milliseconds 250
     $printBmp = New-PrintWindowBitmap -Hwnd ([IntPtr]$MainHwnd)
@@ -944,7 +1296,6 @@ function Save-UiScreenshot {
     $union = Get-CaptureUnionRect -MainHwnd $MainHwnd -ProcessId $ProcessId
     $copyBmp = New-CopyFromScreenBitmap -Union $union
     $copyStats = Get-BitmapStats -Bitmap $copyBmp
-    Write-CaptureLog ("CopyFromScreen stats {0}: {1}x{2} unique={3} variance={4} blank={5}" -f $View, $copyStats.width, $copyStats.height, $copyStats.unique_colors, $copyStats.variance, $copyStats.blank)
     $fg = [GorkUiShotNative]::GetForegroundWindow()
     $fgPid = [uint32]0
     [void][GorkUiShotNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
@@ -954,35 +1305,23 @@ function Save-UiScreenshot {
     foreach ($win in (Get-VisibleProcessWindows -ProcessId $ProcessId)) {
         if ($win.Class -ne 'GorkBrowserWindow') { $overlayVisible = $true; break }
     }
-    $preferCopy = $false
-    if (-not $copyStats.blank) {
-        if ($overlayVisible -or $printStats.blank) {
-            # PrintWindow(mainHwnd) misses owned popups such as Ask Gork, Settings, and Passwords.
-            $preferCopy = $true
-        }
-        elseif ($isForeground -and ($copyStats.unique_colors -ge $printStats.unique_colors -or $copyStats.variance -ge $printStats.variance)) {
-            $preferCopy = $true
-        }
-        elseif ($copyStats.unique_colors -gt $printStats.unique_colors) {
-            $preferCopy = $true
-        }
-    }
+    Write-CaptureLog ("CopyFromScreen stats {0}: {1}x{2} unique={3} variance={4} blank={5} overlay={6}" -f $View, $copyStats.width, $copyStats.height, $copyStats.unique_colors, $copyStats.variance, $copyStats.blank, $overlayVisible)
+    # Prefer CopyFromScreen for every view: PrintWindow does not capture DWM
+    # Acrylic / Liquid Glass compositing over the wallpaper behind the window.
+    $preferCopy = -not $copyStats.blank
 
     $method = 'printwindow'
     $chosen = $printBmp
     $stats = $printStats
-    $discard = $copyBmp
     if ($preferCopy) {
         $method = 'copyfromscreen'
         $chosen = $copyBmp
         $stats = $copyStats
-        $discard = $printBmp
     }
     elseif ($printStats.blank -and -not $copyStats.blank) {
         $method = 'copyfromscreen'
         $chosen = $copyBmp
         $stats = $copyStats
-        $discard = $printBmp
     }
 
     $dir = Split-Path -Parent $OutPath
@@ -1184,13 +1523,12 @@ if (Test-Path -LiteralPath $OutDir) {
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$work = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$winW = [Math]::Min([Math]::Max($work.Width, 800), 1280)
-$winH = [Math]::Min([Math]::Max($work.Height, 600), 800)
-if ($work.Width -le 1024) { $winW = [Math]::Min($work.Width, 1024) }
-if ($work.Height -le 768) { $winH = [Math]::Min($work.Height, 740) }
-$winW = [Math]::Min($winW, $work.Width)
-$winH = [Math]::Min($winH, $work.Height)
+$frame = Get-BrowserFrame
+$work = $frame.Work
+$winX = [int]$frame.X
+$winY = [int]$frame.Y
+$winW = [int]$frame.Width
+$winH = [int]$frame.Height
 
 $profile = Join-Path $env:TEMP ("gork-ui-shot-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $profile | Out-Null
@@ -1217,7 +1555,13 @@ $manifest = [ordered]@{
     commit         = $env:GITHUB_SHA
     runner         = "$($env:ImageOS) $($env:ImageVersion)"
     exe            = $Exe
-    window         = @{ x = 0; y = 0; width = $winW; height = $winH; work_area = "$($work.Width)x$($work.Height)" }
+    window         = @{ x = $winX; y = $winY; width = $winW; height = $winH; work_area = "$($work.Width)x$($work.Height)"; screen = "$($frame.Screen.Width)x$($frame.Screen.Height)" }
+    backdrop       = @{
+        wallpaper      = 'generated-1920x1080-bmp'
+        spi_wallpaper  = $false
+        fullscreen     = $true
+        capture        = 'work-area-copyfromscreen'
+    }
     triggers       = @{
         ask_gork  = 'Ctrl+Shift+A / WM_COMMAND ACCEL_ASK_GORK=2024, fallback ASK_GORK_BUTTON=1032; class GorkAskGorkDropdown'
         settings  = 'WM_COMMAND SETTINGS_BUTTON=1018; class GorkSettingsWindow (no accelerator in shell/src/app.rs)'
@@ -1250,7 +1594,9 @@ $splitUrl = "http://127.0.0.1:$port/split.html"
 $manifest.split_view.pages = @($mainUrl, $splitUrl)
 
 try {
-    Write-CaptureLog "capture start exe=$Exe out=$OutDir window=${winW}x${winH}"
+    Write-CaptureLog "capture start exe=$Exe out=$OutDir window=${winW}x${winH} at ${winX},${winY}"
+    Start-CiBackdrop
+    $manifest.backdrop.spi_wallpaper = [bool]$script:WallpaperSpiOk
     Start-ShowcaseServer -Port $port
 
     Write-CaptureLog "launching browser $mainUrl"
@@ -1272,7 +1618,10 @@ try {
     Write-CaptureLog "main hwnd=$hwnd"
 
     Write-CaptureLog "sizing and focusing main window"
-    [void][GorkUiShotNative]::MoveWindow([IntPtr]$hwnd, 0, 0, $winW, $winH, $true)
+    Send-CiBackdropToBottom
+    [void][GorkUiShotNative]::MoveWindow([IntPtr]$hwnd, $winX, $winY, $winW, $winH, $true)
+    Invoke-FocusWindow -Hwnd $hwnd
+    Send-CiBackdropToBottom
     Invoke-FocusWindow -Hwnd $hwnd
     Write-CaptureLog "waiting for WebKitWebProcess render"
     $webkitReady = Wait-WebKitRender -ProcessId $script:BrowserProc.Id -TimeoutSec 20
@@ -1399,6 +1748,7 @@ finally {
     }
     Stop-BrowserTree -RootPid $rootPid
     Stop-ShowcaseServer
+    Stop-CiBackdrop
     if (Test-Path -LiteralPath $profile) {
         Remove-Item -Recurse -Force -LiteralPath $profile -ErrorAction SilentlyContinue
     }

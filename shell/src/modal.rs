@@ -94,17 +94,24 @@ pub unsafe fn clamp_popup_to_parent(hwnd: HWND, pos: *mut WINDOWPOS) {
         width: (bounds.width - inset * 2).max(1),
         height: (bounds.height - inset * 2).max(1),
     };
+    let live = window_rect(hwnd);
+    let no_move = ((*pos).flags.0 & SWP_NOMOVE.0) != 0;
+    let no_size = ((*pos).flags.0 & SWP_NOSIZE.0) != 0;
     let current = ContentRect {
-        x: (*pos).x,
-        y: (*pos).y,
-        width: (*pos).cx,
-        height: (*pos).cy,
+        x: if no_move { live.x } else { (*pos).x },
+        y: if no_move { live.y } else { (*pos).y },
+        width: if no_size { live.width } else { (*pos).cx },
+        height: if no_size { live.height } else { (*pos).cy },
     };
     let clamped = clamp_rect_inside(current, outer);
-    (*pos).x = clamped.x;
-    (*pos).y = clamped.y;
-    (*pos).cx = clamped.width.max(1);
-    (*pos).cy = clamped.height.max(1);
+    if !no_move {
+        (*pos).x = clamped.x;
+        (*pos).y = clamped.y;
+    }
+    if !no_size {
+        (*pos).cx = clamped.width.max(1);
+        (*pos).cy = clamped.height.max(1);
+    }
 }
 
 pub fn glass_fill(theme: &Theme) -> COLORREF {

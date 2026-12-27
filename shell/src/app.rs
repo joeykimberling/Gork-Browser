@@ -57,14 +57,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
     TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
-    IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_PAINT,
-    WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCPAINT, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -264,6 +265,10 @@ pub fn run() -> windows::core::Result<()> {
                     }
                     if app.session.glance.is_some() && glance_escape_scope(hwnd, &msg, app) {
                         app.dismiss_glance();
+                        continue;
+                    }
+                    if app.settings_ui.is_some() {
+                        app.close_settings_view();
                         continue;
                     }
                 }
@@ -733,7 +738,20 @@ impl App {
         }
         self.layout_web_views(dpi, metrics);
         self.sync_view_visibility();
+        self.layout_settings_modal();
         self.log_split_diagnostics();
+    }
+
+    fn layout_settings_modal(&mut self) {
+        let Some(parent) = self.settings_ui.as_ref().map(|ui| ui.hwnd()) else {
+            return;
+        };
+        unsafe {
+            crate::modal::place_settings_modal(parent, self.hwnd);
+        }
+        if let Some(view) = self.settings_view {
+            self.layout_modal_view(parent, view.0);
+        }
     }
 
     fn log_split_diagnostics(&self) {
@@ -917,6 +935,15 @@ impl App {
                             // backing store and the left Split View HWND never
                             // rebuilds, so main_hwnd Acrylic shows through.
                             let _ = ShowWindow(hwnd, SW_SHOW);
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                            );
                             let _ = SetWindowRgn(hwnd, HRGN::default(), true);
                             let _ = InvalidateRect(hwnd, None, true);
                             let _ = UpdateWindow(hwnd);
@@ -1412,6 +1439,8 @@ impl App {
         if let Ok(view) = created {
             self.settings_view = Some(ViewHandleWrap(view));
             self.layout_modal_view(parent, view);
+        } else {
+            self.close_settings_view();
         }
     }
 
@@ -1647,12 +1676,25 @@ impl App {
                     .map(|t| t.url.clone())
                     .unwrap_or_else(|| "about:blank".into());
                 let _ = self.ensure_tab_view(id, &url);
+            }
+            // Place both WKViews at the split rects before reloading. Reloading
+            // Tab 2 at full width and then shrinking it drops the left-pane
+            // backing store, so main_hwnd Acrylic shows through.
+            self.activate_current_tab();
+            for id in [split.left_tab_id, split.right_tab_id] {
+                let url = self
+                    .session
+                    .tab(id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "about:blank".into());
                 if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
                     let live = backend.live_view(view.0);
                     self.views.insert(id, ViewHandleWrap(live));
                     let _ = backend.load_url(live, &url);
                 }
             }
+            self.reveal_split_panes(split.left_tab_id, split.right_tab_id);
+            return;
         }
         self.activate_current_tab();
     }
@@ -2194,6 +2236,10 @@ impl App {
                 self.dismiss_glance();
                 return true;
             }
+            if self.settings_ui.is_some() {
+                self.close_settings_view();
+                return true;
+            }
             return false;
         }
         if !ctrl {
@@ -2311,6 +2357,9 @@ impl App {
                     true
                 } else if self.session.glance.is_some() {
                     self.dismiss_glance();
+                    true
+                } else if self.settings_ui.is_some() {
+                    self.close_settings_view();
                     true
                 } else {
                     false

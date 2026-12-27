@@ -281,14 +281,14 @@ fn inset_rect(rect: ContentRect, inset: i32) -> ContentRect {
     }
 }
 
-/// Center the Settings card inside the parent browser window.
+/// Right-align the Settings card inside the parent browser window.
 pub fn settings_modal_rect(parent: ContentRect) -> ContentRect {
     let bounds = inset_rect(parent, MODAL_WINDOW_INSET_DIP);
     let width = SETTINGS_WIDTH_DIP.min(bounds.width.max(0));
     let height = SETTINGS_HEIGHT_DIP.min(bounds.height.max(0));
     clamp_rect_inside(
         ContentRect {
-            x: bounds.x + (bounds.width - width) / 2,
+            x: bounds.right() - width,
             y: bounds.y + (bounds.height - height) / 2,
             width,
             height,

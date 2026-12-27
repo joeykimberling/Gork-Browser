@@ -34,11 +34,14 @@ void go_forward(GorkEngine* engine, GorkHwnd view)
     engine_go_forward_native_view(engine, view);
 }
 
-void reload(GorkEngine* engine, GorkHwnd view, int)
+void reload(GorkEngine* engine, GorkHwnd view, int bypass_cache)
 {
-    auto it = engine->views.find(view);
-    if (it != engine->views.end())
-        engine_load_native_url(engine, view, it->second.url.c_str());
+    engine_reload_native_view(engine, view, bypass_cache);
+}
+
+int last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_last_reload_bypass_cache(engine, view);
 }
 
 void stop(GorkEngine* engine, GorkHwnd view)
@@ -62,6 +65,23 @@ int view_is_loading(GorkEngine* engine, GorkHwnd view)
     return engine_view_is_loading(engine, view);
 }
 
+void set_adblock_enabled(GorkEngine* engine, int enabled)
+{
+    if (engine)
+        engine->adblock.set_enabled(enabled != 0);
+}
+
+void set_adblock_domains(GorkEngine* engine, const char* newline_separated)
+{
+    if (engine)
+        engine->adblock.set_domains_from_text(newline_separated);
+}
+
+int url_is_blocked(GorkEngine* engine, const char* url)
+{
+    return engine && engine->adblock.url_is_blocked(url) ? 1 : 0;
+}
+
 const GorkEngineVTable kVTable = {
     GORK_BACKEND_ABI_VERSION,
     &create_engine,
@@ -79,6 +99,10 @@ const GorkEngineVTable kVTable = {
     &view_is_sleeping,
     &view_is_loading,
     &engine_webkit_version_string,
+    &set_adblock_enabled,
+    &set_adblock_domains,
+    &url_is_blocked,
+    &last_reload_bypass_cache,
 };
 
 }  // namespace

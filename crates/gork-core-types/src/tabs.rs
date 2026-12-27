@@ -1,6 +1,17 @@
-use crate::layout::{ChromeLayout, SidebarMode, TabLayout, GORK_EMERALD_RGB};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+use crate::layout::{ChromeLayout, SidebarMode, TabLayout, GORK_EMERALD_RGB};
+use crate::omnibar::resolve_omnibar;
+
+/// Sentinel tab id used by Glance preview callbacks. Real tabs start at 1.
+pub const GLANCE_CALLBACK_TAB_ID: u64 = 0;
+
+pub const SPLIT_RATIO_MIN: f32 = 0.2;
+pub const SPLIT_RATIO_MAX: f32 = 0.8;
+pub const SPLIT_RATIO_DEFAULT: f32 = 0.5;
+pub const SPLIT_RATIO_STEP: f32 = 0.05;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub u64);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +64,139 @@ impl Essential {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SplitPane {
+    #[default]
+    Left,
+    Right,
+}
+
+impl SplitPane {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// Two tabs shown side-by-side in the active workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitPair {
+    pub left_tab_id: TabId,
+    pub right_tab_id: TabId,
+    pub ratio: f32,
+    pub focus: SplitPane,
+}
+
+impl SplitPair {
+    pub fn new(left_tab_id: TabId, right_tab_id: TabId) -> Option<Self> {
+        if left_tab_id == right_tab_id {
+            return None;
+        }
+        Some(Self {
+            left_tab_id,
+            right_tab_id,
+            ratio: SPLIT_RATIO_DEFAULT,
+            focus: SplitPane::Left,
+        })
+    }
+
+    pub fn contains(&self, id: TabId) -> bool {
+        self.left_tab_id == id || self.right_tab_id == id
+    }
+
+    pub fn focused_tab(&self) -> TabId {
+        match self.focus {
+            SplitPane::Left => self.left_tab_id,
+            SplitPane::Right => self.right_tab_id,
+        }
+    }
+
+    pub fn pane_for(&self, id: TabId) -> Option<SplitPane> {
+        if id == self.left_tab_id {
+            Some(SplitPane::Left)
+        } else if id == self.right_tab_id {
+            Some(SplitPane::Right)
+        } else {
+            None
+        }
+    }
+
+    pub fn clamp_ratio(ratio: f32) -> f32 {
+        if !ratio.is_finite() {
+            return SPLIT_RATIO_DEFAULT;
+        }
+        ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
+    }
+
+    pub fn set_ratio(&mut self, ratio: f32) {
+        self.ratio = Self::clamp_ratio(ratio);
+    }
+
+    pub fn nudge_ratio(&mut self, delta: f32) {
+        self.set_ratio(self.ratio + delta);
+    }
+}
+
+/// Transient overlay preview. Never written to session JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlancePreview {
+    pub url: String,
+    pub title: String,
+}
+
+impl GlancePreview {
+    pub fn open(url: impl Into<String>) -> Self {
+        let url = url.into();
+        Self {
+            title: url.clone(),
+            url,
+        }
+    }
+
+    /// Resolve a Glance target from an optional explicit URL or the current tab.
+    /// Blank / `about:blank` tabs open Kagi.
+    pub fn resolve_url(explicit: Option<&str>, current_tab_url: Option<&str>) -> String {
+        if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+            return resolve_omnibar(url)
+                .target_url()
+                .unwrap_or("https://kagi.com")
+                .to_string();
+        }
+        let current = current_tab_url.unwrap_or("").trim();
+        if current.is_empty() || current == "about:blank" {
+            "https://kagi.com".into()
+        } else {
+            current.to_string()
+        }
+    }
+}
+
+/// Collapsible group of tabs inside a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabFolder {
+    pub id: u64,
+    pub name: String,
+    pub collapsed: bool,
+    pub tab_ids: Vec<TabId>,
+}
+
+impl TabFolder {
+    pub fn new(id: u64, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            collapsed: false,
+            tab_ids: Vec::new(),
+        }
+    }
+
+    pub fn contains(&self, id: TabId) -> bool {
+        self.tab_ids.contains(&id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub id: u64,
@@ -60,6 +204,8 @@ pub struct Workspace {
     pub color_rgb: (u8, u8, u8),
     pub tabs: Vec<Tab>,
     pub active: Option<TabId>,
+    pub folders: Vec<TabFolder>,
+    pub split: Option<SplitPair>,
     closed: Vec<Tab>,
 }
 
@@ -71,6 +217,8 @@ impl Workspace {
             color_rgb: GORK_EMERALD_RGB,
             tabs: Vec::new(),
             active: None,
+            folders: Vec::new(),
+            split: None,
             closed: Vec::new(),
         }
     }
@@ -84,9 +232,13 @@ pub struct BrowserSession {
     pub essentials: Vec<Essential>,
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
+    pub folders: Vec<TabFolder>,
+    pub split: Option<SplitPair>,
+    pub glance: Option<GlancePreview>,
     closed: Vec<Tab>,
     next_id: u64,
     next_workspace_id: u64,
+    next_folder_id: u64,
 }
 
 impl Default for BrowserSession {
@@ -98,9 +250,13 @@ impl Default for BrowserSession {
             essentials: Vec::new(),
             workspaces: vec![Workspace::personal()],
             active_workspace: 0,
+            folders: Vec::new(),
+            split: None,
+            glance: None,
             closed: Vec::new(),
             next_id: 1,
             next_workspace_id: 2,
+            next_folder_id: 1,
         };
         session.open_tab("about:blank");
         session
@@ -113,6 +269,7 @@ impl BrowserSession {
         self.next_id += 1;
         self.tabs.push(Tab::new(id, url));
         self.active = Some(id);
+        self.sync_split_with_active();
         id
     }
 
@@ -120,6 +277,8 @@ impl BrowserSession {
         let index = self.tabs.iter().position(|t| t.id == id)?;
         let tab = self.tabs.remove(index);
         self.closed.push(tab.clone());
+        self.remove_tab_from_folders(id);
+        self.unsplit_if_contains(id);
         if self.active == Some(id) {
             self.active = self
                 .tabs
@@ -129,6 +288,8 @@ impl BrowserSession {
         }
         if self.tabs.is_empty() {
             self.open_tab("about:blank");
+        } else {
+            self.sync_split_with_active();
         }
         Some(tab)
     }
@@ -138,12 +299,14 @@ impl BrowserSession {
         let id = tab.id;
         self.tabs.push(tab);
         self.active = Some(id);
+        self.sync_split_with_active();
         Some(id)
     }
 
     pub fn activate(&mut self, id: TabId) -> bool {
         if self.tabs.iter().any(|t| t.id == id) {
             self.active = Some(id);
+            self.sync_split_with_active();
             true
         } else {
             false
@@ -160,8 +323,26 @@ impl BrowserSession {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
     pub fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
         self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Update loading for one tab. Returns false when `id` is unknown.
+    pub fn set_tab_loading(&mut self, id: TabId, loading: bool) -> bool {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.loading = loading;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn active_loading(&self) -> bool {
+        self.active_tab().map(|tab| tab.loading).unwrap_or(false)
     }
 
     pub fn cycle(&mut self, delta: isize) {
@@ -175,6 +356,7 @@ impl BrowserSession {
         let len = self.tabs.len() as isize;
         let next = (current as isize + delta).rem_euclid(len) as usize;
         self.active = Some(self.tabs[next].id);
+        self.sync_split_with_active();
     }
 
     pub fn jump_to(&mut self, one_based: usize) {
@@ -182,11 +364,25 @@ impl BrowserSession {
             if let Some(last) = self.tabs.last() {
                 self.active = Some(last.id);
             }
+            self.sync_split_with_active();
             return;
         }
         if let Some(tab) = self.tabs.get(one_based.saturating_sub(1)) {
             self.active = Some(tab.id);
+            self.sync_split_with_active();
         }
+    }
+
+    /// Reorder a tab. Moving a paired tab unsplits so views cannot be stranded.
+    pub fn move_tab(&mut self, id: TabId, to_index: usize) -> bool {
+        let Some(from) = self.tabs.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        self.unsplit_if_contains(id);
+        let tab = self.tabs.remove(from);
+        let dest = to_index.min(self.tabs.len());
+        self.tabs.insert(dest, tab);
+        true
     }
 
     pub fn toggle_tab_layout(&mut self) {
@@ -242,6 +438,7 @@ impl BrowserSession {
         if let Some(existing) = self.tabs.iter().find(|t| t.url == url) {
             let id = existing.id;
             self.active = Some(id);
+            self.sync_split_with_active();
             return Some(id);
         }
         Some(self.open_tab(url))
@@ -252,6 +449,8 @@ impl BrowserSession {
             ws.tabs = self.tabs.clone();
             ws.active = self.active;
             ws.closed = self.closed.clone();
+            ws.folders = self.folders.clone();
+            ws.split = self.split.clone();
         }
     }
 
@@ -262,9 +461,15 @@ impl BrowserSession {
         self.tabs = ws.tabs.clone();
         self.active = ws.active;
         self.closed = ws.closed.clone();
+        self.folders = ws.folders.clone();
+        self.split = ws.split.clone();
         self.active_workspace = index;
+        self.glance = None;
         if self.tabs.is_empty() {
             self.open_tab("about:blank");
+        } else {
+            self.sanitize_split();
+            self.sanitize_folders();
         }
     }
 
@@ -278,6 +483,8 @@ impl BrowserSession {
             color_rgb: GORK_EMERALD_RGB,
             tabs: Vec::new(),
             active: None,
+            folders: Vec::new(),
+            split: None,
             closed: Vec::new(),
         });
         let index = self.workspaces.len() - 1;
@@ -317,5 +524,234 @@ impl BrowserSession {
             .get(self.active_workspace)
             .map(|w| w.color_rgb)
             .unwrap_or(GORK_EMERALD_RGB)
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.split.is_some()
+    }
+
+    pub fn visible_tab_ids(&self) -> Vec<TabId> {
+        if let Some(split) = &self.split {
+            vec![split.left_tab_id, split.right_tab_id]
+        } else {
+            self.active.into_iter().collect()
+        }
+    }
+
+    /// Pair the active tab with the next workspace tab, or open a blank right pane.
+    pub fn toggle_split(&mut self) {
+        if self.split.is_some() {
+            self.unsplit();
+            return;
+        }
+        let Some(active) = self.active else {
+            return;
+        };
+        let partner = self
+            .tabs
+            .iter()
+            .map(|t| t.id)
+            .find(|id| *id != active)
+            .unwrap_or_else(|| {
+                let id = TabId(self.next_id);
+                self.next_id += 1;
+                self.tabs.push(Tab::new(id, "about:blank"));
+                id
+            });
+        if let Some(mut pair) = SplitPair::new(active, partner) {
+            pair.focus = SplitPane::Left;
+            self.split = Some(pair);
+            self.active = Some(active);
+        }
+    }
+
+    pub fn unsplit(&mut self) {
+        if let Some(split) = self.split.take() {
+            self.active = Some(split.focused_tab());
+        }
+    }
+
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        if let Some(split) = &mut self.split {
+            split.set_ratio(ratio);
+        }
+    }
+
+    pub fn nudge_split_ratio(&mut self, delta: f32) {
+        if let Some(split) = &mut self.split {
+            split.nudge_ratio(delta);
+        }
+    }
+
+    pub fn focus_split_pane(&mut self, pane: SplitPane) -> bool {
+        let Some(split) = self.split.as_mut() else {
+            return false;
+        };
+        split.focus = pane;
+        self.active = Some(split.focused_tab());
+        true
+    }
+
+    pub fn focus_split_left(&mut self) -> bool {
+        self.focus_split_pane(SplitPane::Left)
+    }
+
+    pub fn focus_split_right(&mut self) -> bool {
+        self.focus_split_pane(SplitPane::Right)
+    }
+
+    fn unsplit_if_contains(&mut self, id: TabId) {
+        if self.split.as_ref().is_some_and(|s| s.contains(id)) {
+            self.split = None;
+        }
+    }
+
+    fn sync_split_with_active(&mut self) {
+        let Some(active) = self.active else {
+            self.split = None;
+            return;
+        };
+        if let Some(split) = &mut self.split {
+            if let Some(pane) = split.pane_for(active) {
+                split.focus = pane;
+            } else {
+                self.split = None;
+            }
+        }
+    }
+
+    fn sanitize_split(&mut self) {
+        let Some(split) = &self.split else {
+            return;
+        };
+        let left_ok = self.tabs.iter().any(|t| t.id == split.left_tab_id);
+        let right_ok = self.tabs.iter().any(|t| t.id == split.right_tab_id);
+        if !left_ok || !right_ok || split.left_tab_id == split.right_tab_id {
+            self.split = None;
+            return;
+        }
+        if let Some(split) = &mut self.split {
+            split.set_ratio(split.ratio);
+        }
+        self.sync_split_with_active();
+    }
+
+    pub fn open_glance(&mut self, explicit_url: Option<&str>) {
+        let current = self.active_tab().map(|t| t.url.as_str());
+        let url = GlancePreview::resolve_url(explicit_url, current);
+        self.glance = Some(GlancePreview::open(url));
+    }
+
+    pub fn dismiss_glance(&mut self) -> Option<GlancePreview> {
+        self.glance.take()
+    }
+
+    /// Promote Glance into a normal tab without implying a reload. The shell
+    /// transfers the existing native view after this returns the new tab id.
+    pub fn promote_glance_to_tab(&mut self) -> Option<TabId> {
+        let glance = self.glance.take()?;
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        let mut tab = Tab::new(id, glance.url);
+        tab.title = glance.title;
+        self.tabs.push(tab);
+        self.active = Some(id);
+        self.sync_split_with_active();
+        Some(id)
+    }
+
+    pub fn create_folder(&mut self, name: impl Into<String>) -> u64 {
+        let id = self.next_folder_id;
+        self.next_folder_id += 1;
+        self.folders.push(TabFolder::new(id, name));
+        id
+    }
+
+    pub fn create_folder_from_active(&mut self) -> Option<u64> {
+        let tab_id = self.active?;
+        let name = self
+            .active_tab()
+            .map(|t| {
+                if t.title.trim().is_empty() {
+                    "Folder".to_string()
+                } else {
+                    t.title.clone()
+                }
+            })
+            .unwrap_or_else(|| "Folder".into());
+        let folder_id = self.create_folder(name);
+        self.add_tab_to_folder(folder_id, tab_id);
+        Some(folder_id)
+    }
+
+    pub fn add_tab_to_folder(&mut self, folder_id: u64, tab_id: TabId) -> bool {
+        if !self.tabs.iter().any(|t| t.id == tab_id) {
+            return false;
+        }
+        if !self.folders.iter().any(|f| f.id == folder_id) {
+            return false;
+        }
+        self.remove_tab_from_folders(tab_id);
+        if let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            folder.tab_ids.push(tab_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn remove_tab_from_folder(&mut self, folder_id: u64, tab_id: TabId) -> bool {
+        let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) else {
+            return false;
+        };
+        let before = folder.tab_ids.len();
+        folder.tab_ids.retain(|id| *id != tab_id);
+        folder.tab_ids.len() != before
+    }
+
+    pub fn toggle_folder_collapsed(&mut self, folder_id: u64) -> bool {
+        let Some(folder) = self.folders.iter_mut().find(|f| f.id == folder_id) else {
+            return false;
+        };
+        folder.collapsed = !folder.collapsed;
+        true
+    }
+
+    /// Delete a folder and ungroup its tabs. Tabs stay open.
+    pub fn delete_folder(&mut self, folder_id: u64) -> bool {
+        let before = self.folders.len();
+        self.folders.retain(|f| f.id != folder_id);
+        self.folders.len() != before
+    }
+
+    pub fn folder_for_tab(&self, tab_id: TabId) -> Option<&TabFolder> {
+        self.folders.iter().find(|f| f.contains(tab_id))
+    }
+
+    fn remove_tab_from_folders(&mut self, tab_id: TabId) {
+        for folder in &mut self.folders {
+            folder.tab_ids.retain(|id| *id != tab_id);
+        }
+    }
+
+    fn sanitize_folders(&mut self) {
+        let live: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        for folder in &mut self.folders {
+            folder.tab_ids.retain(|id| live.contains(id));
+        }
+        let max_id = self.folders.iter().map(|f| f.id).max().unwrap_or(0);
+        if self.next_folder_id <= max_id {
+            self.next_folder_id = max_id + 1;
+        }
+    }
+
+    pub fn restore_folders(&mut self, folders: Vec<TabFolder>) {
+        self.folders = folders;
+        self.sanitize_folders();
+    }
+
+    pub fn restore_split(&mut self, split: Option<SplitPair>) {
+        self.split = split;
+        self.sanitize_split();
     }
 }

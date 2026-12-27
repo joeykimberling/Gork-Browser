@@ -1,3 +1,4 @@
+#include "adblock.h"
 #include "crash_dump.h"
 #include "memory_config.h"
 #include "profile_store.h"
@@ -68,6 +69,13 @@ int main()
     std::string error;
     expect(gork::write_minidump(dump_dir.string(), true, &error), "qa minidump writes locally");
     expect(std::filesystem::exists(dump_dir / "gork-crash.dmp"), "dump file exists");
+
+    gork::DomainBlocker blocker;
+    blocker.set_domains_from_text("||doubleclick.net^\n0.0.0.0 ads.example\n");
+    expect(blocker.url_is_blocked("https://ads.doubleclick.net/x"), "core matcher blocks subdomain");
+    expect(!blocker.url_is_blocked("https://notdoubleclick.net/x"), "core matcher allows lookalike");
+    blocker.set_enabled(false);
+    expect(!blocker.url_is_blocked("https://ads.doubleclick.net/x"), "core matcher respects toggle");
 
     if (g_fails) {
         std::cerr << g_fails << " checks failed\n";

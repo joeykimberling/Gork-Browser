@@ -51,6 +51,8 @@ void ensure_class()
 }
 #endif
 
+void invoke_loading_changed(GorkEngine* engine, GorkHwnd view, int loading, double progress);
+
 void stub_worker_loop(GorkEngine* engine)
 {
     std::unique_lock<std::mutex> lock(engine->stub_mu);
@@ -80,23 +82,18 @@ void stub_worker_loop(GorkEngine* engine)
         engine->stub_pending.swap(remain);
         lock.unlock();
         for (const auto& item : due) {
-            void (*callback)(void*, int, double) = nullptr;
-            void* user = nullptr;
             {
                 std::lock_guard<std::mutex> view_lock(engine->stub_mu);
                 if (engine->stub_worker_stop)
                     break;
                 auto it = engine->views.find(item.view);
-                if (it == engine->views.end())
+                if (it == engine->views.end() || it->second.destroying)
                     continue;
                 if (it->second.load_generation != item.generation || !it->second.loading)
                     continue;
                 it->second.loading = false;
-                callback = it->second.callbacks.on_loading_changed;
-                user = it->second.callbacks.user;
             }
-            if (callback)
-                callback(user, 0, 1.0);
+            invoke_loading_changed(engine, item.view, 0, 1.0);
         }
         lock.lock();
     }
@@ -124,6 +121,57 @@ void schedule_stub_load(GorkEngine* engine, GorkHwnd view, uint64_t generation)
     engine->stub_cv.notify_all();
 }
 
+thread_local GorkEngine* tls_callback_engine = nullptr;
+thread_local GorkHwnd tls_callback_view = nullptr;
+
+bool begin_view_callback(GorkEngine* engine, GorkHwnd view, GorkViewCallbacks* callbacks)
+{
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end() || it->second.destroying)
+        return false;
+    ++it->second.callback_inflight;
+    *callbacks = it->second.callbacks;
+    tls_callback_engine = engine;
+    tls_callback_view = view;
+    return true;
+}
+
+void end_view_callback(GorkEngine* engine, GorkHwnd view)
+{
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it != engine->views.end() && it->second.callback_inflight > 0)
+            --it->second.callback_inflight;
+    }
+    tls_callback_engine = nullptr;
+    tls_callback_view = nullptr;
+    engine->stub_cv.notify_all();
+}
+
+void invoke_loading_changed(GorkEngine* engine, GorkHwnd view, int loading, double progress)
+{
+    GorkViewCallbacks callbacks {};
+    if (!begin_view_callback(engine, view, &callbacks))
+        return;
+    if (callbacks.on_loading_changed)
+        callbacks.on_loading_changed(callbacks.user, loading, progress);
+    end_view_callback(engine, view);
+}
+
+void invoke_url_and_title(GorkEngine* engine, GorkHwnd view, const char* url)
+{
+    GorkViewCallbacks callbacks {};
+    if (!begin_view_callback(engine, view, &callbacks))
+        return;
+    if (callbacks.on_url_changed)
+        callbacks.on_url_changed(callbacks.user, url);
+    if (callbacks.on_title_changed)
+        callbacks.on_title_changed(callbacks.user, url);
+    end_view_callback(engine, view);
+}
+
 }  // namespace
 
 void engine_prepare_destroy(GorkEngine* engine)
@@ -148,7 +196,10 @@ GorkHwnd engine_create_native_view(
 {
     EngineView view;
     view.parent = parent;
-    view.url = url ? url : "about:blank";
+    const char* requested = url ? url : "about:blank";
+    if (engine && engine->adblock.url_is_blocked(requested))
+        requested = "about:blank";
+    view.url = requested;
     view.title = view.url;
     view.history.push_back(view.url);
     view.history_index = 0;
@@ -192,19 +243,40 @@ GorkHwnd engine_create_native_view(
 
 void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 {
-    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    std::unique_lock<std::mutex> lock(engine->stub_mu);
     auto it = engine->views.find(view);
     if (it == engine->views.end())
         return;
+    it->second.destroying = true;
+    it->second.callbacks = {};
     engine->stub_pending.erase(
         std::remove_if(
             engine->stub_pending.begin(),
             engine->stub_pending.end(),
             [&](const StubPendingLoad& item) { return item.view == view; }),
         engine->stub_pending.end());
+    const bool reentrant =
+        tls_callback_engine == engine && tls_callback_view == view;
+    if (!reentrant) {
+        engine->stub_cv.wait(lock, [&] {
+            auto current = engine->views.find(view);
+            return current == engine->views.end() || current->second.callback_inflight == 0;
+        });
+        it = engine->views.find(view);
+        if (it == engine->views.end())
+            return;
+    }
 #if defined(_WIN32)
-    if (it->second.hwnd && IsWindow(it->second.hwnd))
-        DestroyWindow(it->second.hwnd);
+    HWND hwnd = it->second.hwnd;
+    // DestroyWindow must run on the thread that created the HWND. Drop the
+    // engine lock first so WM_DESTROY cannot re-enter stub_mu.
+    lock.unlock();
+    if (hwnd && IsWindow(hwnd))
+        DestroyWindow(hwnd);
+    lock.lock();
+    it = engine->views.find(view);
+    if (it == engine->views.end())
+        return;
 #endif
     engine->views.erase(it);
 }
@@ -234,7 +306,6 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     if (sleeping)
         engine_wake_native_view(engine, view);
 
-    GorkViewCallbacks callbacks {};
     std::string loaded_url;
     uint64_t generation = 0;
 #if defined(_WIN32)
@@ -243,9 +314,11 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
-        if (it == engine->views.end())
+        if (it == engine->views.end() || it->second.destroying)
             return 0;
         const std::string next = url ? url : "about:blank";
+        if (engine->adblock.url_is_blocked(next.c_str()))
+            return 0;
         if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
             if (!it->second.history.empty() && it->second.history_index + 1 < it->second.history.size())
                 it->second.history.resize(it->second.history_index + 1);
@@ -256,18 +329,13 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         it->second.title = it->second.url;
         it->second.loading = true;
         generation = ++it->second.load_generation;
-        callbacks = it->second.callbacks;
         loaded_url = it->second.url;
 #if defined(_WIN32)
         hwnd = it->second.hwnd;
 #endif
     }
-    if (callbacks.on_loading_changed)
-        callbacks.on_loading_changed(callbacks.user, 1, 0.1);
-    if (callbacks.on_url_changed)
-        callbacks.on_url_changed(callbacks.user, loaded_url.c_str());
-    if (callbacks.on_title_changed)
-        callbacks.on_title_changed(callbacks.user, loaded_url.c_str());
+    invoke_loading_changed(engine, view, 1, 0.1);
+    invoke_url_and_title(engine, view, loaded_url.c_str());
     schedule_stub_load(engine, view, generation);
 #if defined(_WIN32)
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -313,20 +381,40 @@ void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view)
 #endif
 }
 
-void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
+void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cache)
 {
-    GorkViewCallbacks callbacks {};
+    std::string url;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
-        if (it == engine->views.end())
+        if (it == engine->views.end() || it->second.destroying)
+            return;
+        it->second.last_reload_bypass_cache = bypass_cache != 0 ? 1 : 0;
+        url = it->second.url;
+    }
+    engine_load_native_url(engine, view, url.c_str());
+}
+
+int engine_last_reload_bypass_cache(GorkEngine* engine, GorkHwnd view)
+{
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return -1;
+    return it->second.last_reload_bypass_cache;
+}
+
+void engine_stop_native_view(GorkEngine* engine, GorkHwnd view)
+{
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
             return;
         it->second.loading = false;
         ++it->second.load_generation;
-        callbacks = it->second.callbacks;
     }
-    if (callbacks.on_loading_changed)
-        callbacks.on_loading_changed(callbacks.user, 0, 1.0);
+    invoke_loading_changed(engine, view, 0, 1.0);
 }
 
 void engine_sleep_native_view(GorkEngine* engine, GorkHwnd view)

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 gork-core-types.workspace = true
+gork-adblock.workspace = true
 gork-backend.workspace = true
 gork-backend-sys.workspace = true
 

@@ -56,9 +56,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MoveWindow, PeekMessageW, PostQuitMessage,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
     TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
-    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, IDC_ARROW,
-    IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
+    CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, HTCLIENT,
+    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE,
+    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
     WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
@@ -922,6 +923,7 @@ impl App {
             self.webkit_resize_calls = self.webkit_resize_calls.saturating_add(1);
             backend.resize_view(live, content_rect_to_view(rect, dpi));
         }
+        self.reapply_tab_zoom(id);
         let hwnd = HWND(live.as_raw());
         unsafe {
             if !hwnd.0.is_null() {
@@ -1314,6 +1316,7 @@ impl App {
                     backend.live_view(view.0)
                 };
                 self.views.insert(id, ViewHandleWrap(live));
+                self.reapply_tab_zoom(id);
                 let _ = backend.load_url(live, url);
                 self.loading = backend.view_is_loading(live);
             }
@@ -2360,6 +2363,13 @@ impl App {
         self.views.get(&id).map(|v| v.0)
     }
 
+    fn reapply_tab_zoom(&self, id: TabId) {
+        let zoom = self.session.tab(id).map(|tab| tab.zoom).unwrap_or(1.0);
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let _ = backend.set_page_zoom(view.0, zoom);
+        }
+    }
+
     fn apply_zoom(&mut self, zoom: f64) {
         let Some(id) = self.session.active else {
             return;
@@ -2412,6 +2422,10 @@ impl App {
         let query = find.query();
         if query.is_empty() {
             find.set_count(0, 0);
+            self.find_active = 0;
+            if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+                backend.hide_find_ui(view);
+            }
             return;
         }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
@@ -2499,8 +2513,10 @@ impl App {
                 }
                 5102 => {
                     if let Some(id) = tab.or(self.session.active) {
-                        let _ = self.session.duplicate_tab(id);
-                        self.activate_current_tab();
+                        if let Some(created) = self.session.duplicate_tab(id) {
+                            self.activate_current_tab();
+                            self.reapply_tab_zoom(created);
+                        }
                     }
                 }
                 5103 => {
@@ -2759,12 +2775,150 @@ impl App {
         }
     }
 
+    fn compact_hit_session(&self) -> BrowserSession {
+        let mut session = self.session.clone();
+        if session.compact.enabled {
+            session.chrome.sidebar = match session.compact.previous_sidebar {
+                SidebarMode::Hidden => SidebarMode::Expanded,
+                other => other,
+            };
+            session.chrome.compact_overlay = true;
+        }
+        session
+    }
+
+    fn compact_overlay_metrics(&self) -> (u32, WindowMetrics) {
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
+        let mut client = RECT::default();
+        if let Some(ui) = self.compact_ui.as_ref() {
+            unsafe {
+                let _ = GetClientRect(ui.sidebar, &mut client);
+            }
+        }
+        let metrics = WindowMetrics {
+            width_dip: ((client.right as i64 * 96) / dpi as i64) as i32,
+            height_dip: ((client.bottom as i64 * 96) / dpi as i64) as i32,
+        };
+        (dpi, metrics)
+    }
+
+    fn handle_compact_caption(&mut self, hit: u32) {
+        unsafe {
+            match hit {
+                x if x == HTCLOSE => {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                        self.hwnd,
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+                x if x == HTMINBUTTON => {
+                    let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                x if x == HTMAXBUTTON => {
+                    if IsZoomed(self.hwnd).as_bool() {
+                        let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                    } else {
+                        let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn handle_compact_nchittest(&self, lparam: LPARAM) -> LRESULT {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        let (dpi, metrics) = self.compact_overlay_metrics();
+        let session = self.compact_hit_session();
+        let xd = ((x as i64 * 96) / dpi as i64) as i32;
+        let yd = ((y as i64 * 96) / dpi as i64) as i32;
+        let buttons = session.chrome.caption_button_rects(metrics);
+        if gork_core_types::layout::rect_contains(buttons[0], xd, yd) {
+            return LRESULT(HTCLOSE as isize);
+        }
+        if gork_core_types::layout::rect_contains(buttons[1], xd, yd) {
+            return LRESULT(HTMINBUTTON as isize);
+        }
+        if gork_core_types::layout::rect_contains(buttons[2], xd, yd) {
+            return LRESULT(HTMAXBUTTON as isize);
+        }
+        LRESULT(HTCLIENT as isize)
+    }
+
+    fn handle_compact_input(&mut self, msg: u32, lparam: LPARAM) {
+        let x = (lparam.0 & 0xFFFF) as i16 as i32;
+        let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        let (dpi, metrics) = self.compact_overlay_metrics();
+        match msg {
+            WM_LBUTTONDOWN => {
+                let hit = self.handle_compact_nchittest(lparam).0 as u32;
+                if hit == HTCLOSE || hit == HTMINBUTTON || hit == HTMAXBUTTON {
+                    self.handle_compact_caption(hit);
+                } else {
+                    self.handle_sidebar_click_in(x, y, dpi, metrics, true);
+                }
+            }
+            WM_RBUTTONUP => {
+                let session = self.compact_hit_session();
+                let hit = crate::sidebar::hit_test_sidebar_px(
+                    &session,
+                    x,
+                    y,
+                    dpi,
+                    metrics,
+                    self.tab_scroll,
+                );
+                let tab = match hit {
+                    Some(
+                        crate::sidebar::SidebarClick::Tab(id)
+                        | crate::sidebar::SidebarClick::TabClose(id),
+                    ) => Some(id),
+                    _ => None,
+                };
+                self.show_context_menu(tab);
+            }
+            WM_MOUSEMOVE => {
+                let session = self.compact_hit_session();
+                let hover = hover_target_px(&session, x, y, dpi, metrics, self.tab_scroll);
+                if hover != self.hover {
+                    self.hover = hover;
+                }
+                self.tick_compact();
+            }
+            WM_MOUSELEAVE => {
+                self.hover = HoverTarget::None;
+                self.tick_compact();
+            }
+            _ => {}
+        }
+        self.sync_compact_overlay();
+    }
+
     fn handle_sidebar_click(&mut self, x: i32, y: i32, dpi: u32) {
+        let (_, metrics, _) = self.metrics();
+        self.handle_sidebar_click_in(x, y, dpi, metrics, false);
+    }
+
+    fn handle_sidebar_click_in(
+        &mut self,
+        x: i32,
+        y: i32,
+        dpi: u32,
+        metrics: WindowMetrics,
+        overlay: bool,
+    ) {
         if self.session.chrome.tab_layout != TabLayout::Vertical {
             return;
         }
-        let (_, metrics, _) = self.metrics();
-        match hit_test_sidebar_px(&self.session, x, y, dpi, metrics, self.tab_scroll) {
+        let session = if overlay {
+            self.compact_hit_session()
+        } else {
+            self.session.clone()
+        };
+        match hit_test_sidebar_px(&session, x, y, dpi, metrics, self.tab_scroll) {
             Some(SidebarClick::Essential(i)) => {
                 self.blur_active_view();
                 if self.session.essentials.get(i).is_some() {
@@ -2951,6 +3105,11 @@ const ACCEL_GLANCE: u16 = 2021;
 const ACCEL_GLANCE_EXPAND: u16 = 2022;
 const ACCEL_NEW_FOLDER: u16 = 2023;
 const ACCEL_ASK_GORK: u16 = 2024;
+const ACCEL_FIND: u16 = 2025;
+const ACCEL_ZOOM_IN: u16 = 2026;
+const ACCEL_ZOOM_OUT: u16 = 2027;
+const ACCEL_ZOOM_RESET: u16 = 2028;
+const ACCEL_COPY_URL: u16 = 2029;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -3074,6 +3233,46 @@ unsafe fn create_accelerators() -> HACCEL {
             key: VK_TAB.0,
             cmd: ACCEL_PREV_TAB,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_F.0,
+            cmd: ACCEL_FIND,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0xBB,
+            cmd: ACCEL_ZOOM_IN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x6B,
+            cmd: ACCEL_ZOOM_IN,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0xBD,
+            cmd: ACCEL_ZOOM_OUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x6D,
+            cmd: ACCEL_ZOOM_OUT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x30,
+            cmd: ACCEL_ZOOM_RESET,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x60,
+            cmd: ACCEL_ZOOM_RESET,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_C.0,
+            cmd: ACCEL_COPY_URL,
+        },
     ];
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -3138,6 +3337,11 @@ impl App {
                 self.session.cycle(-1);
                 self.activate_current_tab();
             }
+            ACCEL_FIND => self.open_find_bar(),
+            ACCEL_ZOOM_IN => self.nudge_zoom(gork_core_types::ZOOM_STEP),
+            ACCEL_ZOOM_OUT => self.nudge_zoom(-gork_core_types::ZOOM_STEP),
+            ACCEL_ZOOM_RESET => self.apply_zoom(1.0),
+            ACCEL_COPY_URL => self.copy_current_url(),
             _ => return false,
         }
         true
@@ -3581,6 +3785,36 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         crate::compact_overlay::WM_COMPACT_PAINT => {
             app.sync_compact_overlay();
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_INPUT => {
+            app.handle_compact_input(wparam.0 as u32, lparam);
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_WHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let (_, metrics) = app.compact_overlay_metrics();
+            let session = app.compact_hit_session();
+            app.tab_scroll = clamp_tab_scroll(app.tab_scroll - delta / 4, &session, metrics);
+            app.sync_compact_overlay();
+            LRESULT(0)
+        }
+        crate::compact_overlay::WM_COMPACT_NCHITTEST => app.handle_compact_nchittest(lparam),
+        crate::compact_overlay::WM_COMPACT_CAPTION => {
+            app.handle_compact_caption(wparam.0 as u32);
+            LRESULT(0)
+        }
+        crate::toast::WM_TOAST_GONE => {
+            if app
+                .toast
+                .as_ref()
+                .is_some_and(|toast| toast.hwnd.0 as usize == wparam.0)
+            {
+                if let Some(toast) = app.toast.as_mut() {
+                    toast.forget();
+                }
+                app.toast = None;
+            }
             LRESULT(0)
         }
         WM_OMNIBAR_NAVIGATE => {

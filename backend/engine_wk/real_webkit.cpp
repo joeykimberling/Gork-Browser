@@ -50,6 +50,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -1120,6 +1121,7 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
     std::string url;
     GorkHwnd parent = nullptr;
     GorkViewCallbacks callbacks {};
+    double zoom = 1.0;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
@@ -1130,9 +1132,13 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
         url = it->second.url;
         parent = it->second.parent;
         callbacks = it->second.callbacks;
+        zoom = it->second.zoom;
     }
     engine_destroy_native_view(engine, view);
-    return engine_create_native_view(engine, parent, url.c_str(), &callbacks);
+    GorkHwnd woken = engine_create_native_view(engine, parent, url.c_str(), &callbacks);
+    if (woken)
+        engine_set_page_zoom(engine, woken, zoom);
+    return woken;
 }
 
 int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
@@ -1360,14 +1366,22 @@ void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
 #endif
 }
 
-int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom)
+static double clamp_page_zoom(double zoom)
 {
-    if (!engine || !view)
-        return 0;
+    if (!std::isfinite(zoom))
+        zoom = 1.0;
     if (zoom < 0.5)
         zoom = 0.5;
     if (zoom > 3.0)
         zoom = 3.0;
+    return zoom;
+}
+
+int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom)
+{
+    if (!engine || !view)
+        return 0;
+    zoom = clamp_page_zoom(zoom);
 #if defined(_WIN32)
     WKPageRef page = nullptr;
 #endif

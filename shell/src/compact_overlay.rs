@@ -8,13 +8,17 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWM_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowRect, IsIconic,
-    RegisterClassW, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, HTCLIENT, HWND_TOP,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, GetWindowRect,
+    IsIconic, PostMessageW, RegisterClassW, SendMessageW, SetWindowPos, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, GW_OWNER, HMENU, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HWND_TOP,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use crate::chrome::{ChromePainter, HoverTarget};
@@ -24,6 +28,11 @@ use crate::titlebar::scale;
 const SENSOR_CLASS: windows::core::PCWSTR = w!("GorkCompactEdgeSensor");
 const SIDEBAR_CLASS: windows::core::PCWSTR = w!("GorkCompactSidebar");
 pub const WM_COMPACT_PAINT: u32 = 0x8045;
+pub const WM_COMPACT_INPUT: u32 = 0x8046;
+pub const WM_COMPACT_WHEEL: u32 = 0x8047;
+pub const WM_COMPACT_NCHITTEST: u32 = 0x8048;
+pub const WM_COMPACT_CAPTION: u32 = 0x8049;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub struct CompactOverlay {
     pub sensor: HWND,
@@ -212,6 +221,41 @@ unsafe extern "system" fn sensor_proc(
     }
 }
 
+fn pack_client(x: i32, y: i32) -> LPARAM {
+    LPARAM((((y as u16 as u32) << 16) | (x as u16 as u32)) as isize)
+}
+
+unsafe fn overlay_owner(hwnd: HWND) -> HWND {
+    GetWindow(hwnd, GW_OWNER).unwrap_or_default()
+}
+
+unsafe fn client_from_screen(hwnd: HWND, lparam: LPARAM) -> LPARAM {
+    let mut pt = POINT {
+        x: (lparam.0 as i16) as i32,
+        y: ((lparam.0 >> 16) as i16) as i32,
+    };
+    let _ = ScreenToClient(hwnd, &mut pt);
+    pack_client(pt.x, pt.y)
+}
+
+unsafe fn forward_input(hwnd: HWND, msg: u32, lparam: LPARAM) -> LRESULT {
+    let owner = overlay_owner(hwnd);
+    if owner.0.is_null() {
+        return LRESULT(0);
+    }
+    SendMessageW(owner, WM_COMPACT_INPUT, WPARAM(msg as usize), lparam)
+}
+
+unsafe fn track_leave(hwnd: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    let _ = TrackMouseEvent(&mut track);
+}
+
 unsafe extern "system" fn sidebar_proc(
     hwnd: HWND,
     msg: u32,
@@ -220,19 +264,67 @@ unsafe extern "system" fn sidebar_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_PAINT => {
-            let owner = windows::Win32::UI::WindowsAndMessaging::GetWindow(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GW_OWNER,
-            )
-            .unwrap_or_default();
+        WM_NCHITTEST => {
+            let owner = overlay_owner(hwnd);
+            if owner.0.is_null() {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let client = client_from_screen(hwnd, lparam);
+            let hit = SendMessageW(owner, WM_COMPACT_NCHITTEST, WPARAM(0), client);
+            if matches!(
+                hit.0 as u32,
+                x if x == HTCLOSE || x == HTMINBUTTON || x == HTMAXBUTTON
+            ) {
+                hit
+            } else {
+                LRESULT(HTCLIENT as isize)
+            }
+        }
+        WM_NCLBUTTONDOWN => LRESULT(0),
+        WM_NCLBUTTONUP => {
+            let owner = overlay_owner(hwnd);
             if !owner.0.is_null() {
-                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                    owner,
-                    WM_COMPACT_PAINT,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                let _ = SendMessageW(owner, WM_COMPACT_CAPTION, wparam, LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP => {
+            let _ = forward_input(hwnd, msg, lparam);
+            let owner = overlay_owner(hwnd);
+            if !owner.0.is_null() {
+                let _ = PostMessageW(owner, WM_COMPACT_PAINT, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            let _ = forward_input(hwnd, msg, lparam);
+            let owner = overlay_owner(hwnd);
+            if !owner.0.is_null() {
+                let _ = PostMessageW(owner, WM_COMPACT_PAINT, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let _ = forward_input(hwnd, msg, LPARAM(0));
+            let owner = overlay_owner(hwnd);
+            if !owner.0.is_null() {
+                let _ = PostMessageW(owner, WM_COMPACT_PAINT, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let owner = overlay_owner(hwnd);
+            if !owner.0.is_null() {
+                let _ = SendMessageW(owner, WM_COMPACT_WHEEL, wparam, lparam);
+                let _ = PostMessageW(owner, WM_COMPACT_PAINT, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let owner = overlay_owner(hwnd);
+            if !owner.0.is_null() {
+                let _ = PostMessageW(owner, WM_COMPACT_PAINT, WPARAM(0), LPARAM(0));
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

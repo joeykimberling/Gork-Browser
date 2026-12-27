@@ -70,3 +70,49 @@ fn daily_driver_clipboard_zoom_find_and_menus_exist() {
     assert!(read_repo("shell/src/find_bar.rs").contains("GorkFindBar"));
     assert!(read_repo("shell/assets/ui/settings.html").contains("Compact Mode"));
 }
+
+#[test]
+fn audit_blockers_are_wired() {
+    let overlay = read_repo("shell/src/compact_overlay.rs");
+    let app = read_repo("shell/src/app.rs");
+    let find = read_repo("shell/src/find_bar.rs");
+    let toast = read_repo("shell/src/toast.rs");
+    let webkit = read_repo("backend/engine_wk/real_webkit.cpp");
+    let backend = read_repo("backend/core/backend.cpp");
+    assert!(overlay.contains("WM_LBUTTONDOWN"));
+    assert!(overlay.contains("WM_RBUTTONUP"));
+    assert!(overlay.contains("WM_MOUSEMOVE"));
+    assert!(overlay.contains("WM_MOUSELEAVE"));
+    assert!(overlay.contains("WM_MOUSEWHEEL"));
+    assert!(overlay.contains("WM_NCHITTEST"));
+    assert!(overlay.contains("TrackMouseEvent"));
+    assert!(app.contains("WM_COMPACT_INPUT"));
+    assert!(app.contains("ACCEL_FIND"));
+    assert!(app.contains("ACCEL_ZOOM_IN"));
+    assert!(app.contains("ACCEL_COPY_URL"));
+    assert!(app.contains("0xBB"));
+    assert!(app.contains("0x6B"));
+    assert!(app.contains("text_input_focused"));
+    assert!(find.contains("GWLP_WNDPROC"));
+    assert!(find.contains("VK_F3"));
+    assert!(find.contains("WM_CHAR"));
+    assert!(app.contains("hide_find_ui"));
+    assert!(toast.contains("Once"));
+    assert!(toast.contains("IsWindow"));
+    assert!(toast.contains("WM_TOAST_GONE"));
+    assert!(!toast.contains("DeleteObject(brush)"));
+    assert!(webkit.contains("std::isfinite"));
+    assert!(backend.contains("std::isfinite"));
+    assert!(app.contains("reapply_tab_zoom"));
+}
+
+#[test]
+fn duplicate_tab_keeps_zoom_and_nan_zoom_resets() {
+    let mut session = gork_core_types::BrowserSession::default();
+    let id = session.tabs[0].id;
+    session.set_tab_zoom(id, 1.4);
+    let copy = session.duplicate_tab(id).expect("duplicate");
+    assert!((session.tab(copy).unwrap().zoom - 1.4).abs() < f64::EPSILON);
+    assert_eq!(gork_core_types::clamp_zoom(f64::NAN), 1.0);
+    assert_eq!(gork_core_types::clamp_zoom(f64::INFINITY), 1.0);
+}

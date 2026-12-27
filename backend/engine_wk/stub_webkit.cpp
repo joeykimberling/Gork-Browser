@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -777,6 +778,8 @@ int engine_set_page_zoom(GorkEngine* engine, GorkHwnd view, double zoom)
 {
     if (!engine || !view)
         return 0;
+    if (!std::isfinite(zoom))
+        zoom = 1.0;
     if (zoom < 0.5)
         zoom = 0.5;
     if (zoom > 3.0)

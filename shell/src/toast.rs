@@ -1,5 +1,7 @@
 //! Non-activating Liquid Glass toast overlay.
 
+use std::sync::{Once, OnceLock};
+
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -7,22 +9,26 @@ use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, SetBkMode,
-    SetTextColor, DT_CENTER, DT_SINGLELINE, DT_VCENTER, PAINTSTRUCT, TRANSPARENT,
+    BeginPaint, CreateSolidBrush, DrawTextW, EndPaint, FillRect, SetBkMode, SetTextColor,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, HBRUSH, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, RegisterClassW,
-    SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, HWND_TOP, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, IsWindow, KillTimer,
+    RegisterClassW, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, HWND_TOP,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_MOUSEACTIVATE, WM_PAINT,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CLASS: windows::core::PCWSTR = w!("GorkToastOverlay");
 const TOAST_TIMER: usize = 41;
 const TOAST_MS: u32 = 1800;
+pub const WM_TOAST_GONE: u32 = 0x804A;
+
+static REGISTER: Once = Once::new();
+static TOAST_BRUSH: OnceLock<isize> = OnceLock::new();
 
 pub struct ToastOverlay {
-    hwnd: HWND,
+    pub hwnd: HWND,
 }
 
 impl ToastOverlay {
@@ -80,14 +86,21 @@ impl ToastOverlay {
         }
     }
 
+    pub fn forget(&mut self) {
+        self.hwnd = HWND::default();
+    }
+
     pub fn close(&mut self) {
-        if !self.hwnd.0.is_null() {
-            unsafe {
+        if self.hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            if IsWindow(self.hwnd).as_bool() {
                 let _ = KillTimer(self.hwnd, TOAST_TIMER);
                 let _ = DestroyWindow(self.hwnd);
             }
-            self.hwnd = HWND::default();
         }
+        self.hwnd = HWND::default();
     }
 }
 
@@ -97,18 +110,25 @@ impl Drop for ToastOverlay {
     }
 }
 
+unsafe fn toast_brush() -> HBRUSH {
+    let raw = *TOAST_BRUSH.get_or_init(|| CreateSolidBrush(COLORREF(0x00FAF6F4)).0 as isize);
+    HBRUSH(raw as *mut _)
+}
+
 unsafe fn register() {
-    let class = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(toast_proc),
-        hInstance: windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
-            .unwrap_or_default()
-            .into(),
-        lpszClassName: CLASS,
-        hbrBackground: CreateSolidBrush(COLORREF(0x00FAF6F4)),
-        ..Default::default()
-    };
-    let _ = RegisterClassW(&class);
+    REGISTER.call_once(|| {
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(toast_proc),
+            hInstance: windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                .unwrap_or_default()
+                .into(),
+            lpszClassName: CLASS,
+            hbrBackground: toast_brush(),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&class);
+    });
 }
 
 unsafe extern "system" fn toast_proc(
@@ -128,9 +148,7 @@ unsafe extern "system" fn toast_proc(
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rect = RECT::default();
             let _ = GetClientRect(hwnd, &mut rect);
-            let brush = CreateSolidBrush(COLORREF(0x00FAF6F4));
-            let _ = FillRect(hdc, &rect, brush);
-            let _ = DeleteObject(brush);
+            let _ = FillRect(hdc, &rect, toast_brush());
             let _ = SetBkMode(hdc, TRANSPARENT);
             let _ = SetTextColor(hdc, COLORREF(0x001A1415));
             let ptr = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
@@ -159,6 +177,24 @@ unsafe extern "system" fn toast_proc(
             ) as *mut String;
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                    hwnd,
+                    windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+                    0,
+                );
+            }
+            let owner = windows::Win32::UI::WindowsAndMessaging::GetWindow(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::GW_OWNER,
+            )
+            .unwrap_or_default();
+            if !owner.0.is_null() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    owner,
+                    WM_TOAST_GONE,
+                    WPARAM(hwnd.0 as usize),
+                    LPARAM(0),
+                );
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }

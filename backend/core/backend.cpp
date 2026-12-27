@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "tab_sleep.h"
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -441,6 +442,12 @@ int gork_backend_set_page_zoom(GorkBackend* backend, GorkHwnd view, double zoom)
 {
     if (!backend || !backend->engine)
         return 0;
+    if (!std::isfinite(zoom))
+        zoom = 1.0;
+    if (zoom < 0.5)
+        zoom = 0.5;
+    if (zoom > 3.0)
+        zoom = 3.0;
     using Fn = int (*)(GorkEngine*, GorkHwnd, double);
     auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetPageZoom"));
     if (!fn)

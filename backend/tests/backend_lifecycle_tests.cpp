@@ -1,5 +1,6 @@
 #include "gork_backend.h"
 
+#include <cmath>
 #include <iostream>
 
 #if defined(_WIN32)
@@ -79,10 +80,22 @@ int main()
     expect(gork_backend_view_is_sleeping(backend, view), "inactive tab sleeps after threshold");
     expect(!gork_backend_view_is_sleeping(backend, other), "active tab is not unloaded");
 
+    expect(gork_backend_set_page_zoom(backend, view, 1.4) == 1, "finite zoom applies");
+    expect(gork_backend_get_page_zoom(backend, view) > 1.39
+               && gork_backend_get_page_zoom(backend, view) < 1.41,
+           "stored zoom is 1.4");
+    expect(gork_backend_set_page_zoom(backend, other, std::nan("")) == 1, "NaN zoom is accepted");
+    expect(gork_backend_get_page_zoom(backend, other) > 0.99
+               && gork_backend_get_page_zoom(backend, other) < 1.01,
+           "NaN zoom falls back to 1.0");
+
     gork_backend_set_view_focused(backend, view, 1);
     GorkHwnd live = gork_backend_live_view(backend, view);
     expect(live != nullptr, "wake returns a live view");
     expect(!gork_backend_view_is_sleeping(backend, live), "focused view wakes");
+    expect(gork_backend_get_page_zoom(backend, live) > 1.39
+               && gork_backend_get_page_zoom(backend, live) < 1.41,
+           "wake keeps the stored zoom");
 
     g_loading = 0;
     g_load_finished = 0;

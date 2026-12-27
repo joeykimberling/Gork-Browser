@@ -243,7 +243,7 @@ unsafe extern "system" fn sidebar_proc(
 pub fn pointer_sample(owner: HWND) -> Option<(i32, i32, bool, bool)> {
     unsafe {
         let mut pt = POINT::default();
-        if !windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).as_bool() {
+        if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_err() {
             return None;
         }
         let foreground = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();

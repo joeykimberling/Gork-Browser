@@ -15,9 +15,9 @@ use gork_core_types::ask_gork::{
 };
 use gork_core_types::chrome_events::{on_window_activate, ViewVisibilityAction};
 use gork_core_types::layout::{
-    SidebarMode, TabLayout, WindowMetrics, COMPACT_HOVER_EDGE_DIP, DEFAULT_ESSENTIALS,
-    DEFAULT_WINDOW_HEIGHT_DIP, DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP,
-    MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP, VIEWPORT_CLIP_RADIUS_DIP,
+    SidebarMode, TabLayout, WindowMetrics, DEFAULT_ESSENTIALS, DEFAULT_WINDOW_HEIGHT_DIP,
+    DEFAULT_WINDOW_WIDTH_DIP, MIN_WINDOW_HEIGHT_DIP, MIN_WINDOW_WIDTH_DIP, SIDEBAR_FOOTER_DIP,
+    VIEWPORT_CLIP_RADIUS_DIP,
 };
 use gork_core_types::passwords::{PasswordDropdownRow, PasswordDropdownState};
 use gork_core_types::settings::BrowserSettings;
@@ -63,9 +63,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
     WM_NCPAINT, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
-    WS_THICKFRAME, WS_VISIBLE,
+    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TRANSPARENT,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::ask_gork::{
@@ -1761,7 +1760,12 @@ impl App {
         }
         let now = now_ms();
         crate::compact_overlay::apply_pointer(&mut self.session, self.hwnd, now);
-        self.sync_compact_overlay();
+        if self.session.compact.sidebar_visible() {
+            self.show_overlay();
+        } else {
+            self.sync_compact_overlay();
+        }
+        let _ = crate::compact_overlay::animations_enabled();
     }
 
     fn toggle_split_view(&mut self) {
@@ -2347,7 +2351,7 @@ impl App {
         if url.is_empty() {
             return;
         }
-        copy_text_to_clipboard(self.hwnd, &url);
+        let _ = crate::http::copy_to_clipboard(self.hwnd, &url);
         self.show_toast("Copied URL");
     }
 
@@ -2513,7 +2517,7 @@ impl App {
                 5105 => {
                     if let Some(id) = tab {
                         if let Some(url) = self.session.tab(id).map(|t| t.url.clone()) {
-                            copy_text_to_clipboard(self.hwnd, &url);
+                            let _ = crate::http::copy_to_clipboard(self.hwnd, &url);
                             self.show_toast("Copied URL");
                         }
                     }
@@ -3410,13 +3414,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        WM_MOVE | WM_SIZE | WM_DPICHANGED => {
+        WM_MOVE => {
             app.sync_compact_overlay();
-            if msg == WM_MOVE {
-                LRESULT(0)
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
+            LRESULT(0)
         }
         WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -3773,32 +3773,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn copy_text_to_clipboard(hwnd: HWND, text: &str) {
-    unsafe {
-        if windows::Win32::System::DataExchange::OpenClipboard(hwnd).is_err() {
-            return;
-        }
-        let _ = windows::Win32::System::DataExchange::EmptyClipboard();
-        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        let bytes = wide.len() * 2;
-        if let Ok(handle) = windows::Win32::System::Memory::GlobalAlloc(
-            windows::Win32::System::Memory::GMEM_MOVEABLE,
-            bytes,
-        ) {
-            let ptr = windows::Win32::System::Memory::GlobalLock(handle) as *mut u16;
-            if !ptr.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
-                let _ = windows::Win32::System::Memory::GlobalUnlock(handle);
-                let _ = windows::Win32::System::DataExchange::SetClipboardData(
-                    13, // CF_UNICODETEXT
-                    windows::Win32::Foundation::HANDLE(handle.0),
-                );
-            }
-        }
-        let _ = windows::Win32::System::DataExchange::CloseClipboard();
-    }
 }
 
 fn now_ms() -> u64 {

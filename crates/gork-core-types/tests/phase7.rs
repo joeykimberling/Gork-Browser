@@ -61,7 +61,8 @@ fn daily_driver_clipboard_zoom_find_and_menus_exist() {
     let app = read_repo("shell/src/app.rs");
     assert!(app.contains("copy_current_url"));
     assert!(app.contains("Copied URL"));
-    assert!(app.contains("OpenClipboard"));
+    assert!(app.contains("copy_to_clipboard"));
+    assert!(read_repo("shell/src/http.rs").contains("OpenClipboard"));
     assert!(app.contains("open_find_bar"));
     assert!(app.contains("show_context_menu"));
     assert!(app.contains("Duplicate Tab"));

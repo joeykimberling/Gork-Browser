@@ -1,6 +1,6 @@
 //! Floating Liquid Glass Find in Page bar.
 
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -8,10 +8,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowTextW, RegisterClassW, SendMessageW,
-    SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HMENU, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_SHOW, WINDOW_STYLE, WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, HMENU, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WINDOW_STYLE,
+    WM_COMMAND, WM_KEYDOWN, WNDCLASSW, WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
@@ -257,11 +256,6 @@ unsafe extern "system" fn find_proc(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
-        _ => {
-            let _ = GetWindowTextW;
-            let _ = SendMessageW;
-            let _ = PCWSTR::null();
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }

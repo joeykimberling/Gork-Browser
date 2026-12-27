@@ -23,7 +23,6 @@ const TOAST_MS: u32 = 1800;
 
 pub struct ToastOverlay {
     hwnd: HWND,
-    text: String,
 }
 
 impl ToastOverlay {
@@ -77,10 +76,7 @@ impl ToastOverlay {
             );
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetTimer(hwnd, TOAST_TIMER, TOAST_MS, None);
-            Some(Self {
-                hwnd,
-                text: text.to_string(),
-            })
+            Some(Self { hwnd })
         }
     }
 

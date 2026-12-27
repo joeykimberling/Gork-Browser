@@ -14,6 +14,11 @@
   Passwords rows require an HTTPS tab URL plus vault entries for that origin.
   Screenshots sit on a locally generated vibrant wallpaper plus a fullscreen
   WinForms backdrop so DWM Acrylic / Liquid Glass translucency is visible.
+  Runner console windows are minimized and the backdrop is stacked immediately
+  behind gork-browser.exe so Acrylic blurs the wallpaper, not a black console.
+  Split View pane crops use SIDEBAR_EXPANDED_DIP=236 (fallback 260px) because
+  the Liquid Glass sidebar is painted in Direct2D; the QA tab-strip HWND 1002
+  stays hidden.
 #>
 [CmdletBinding()]
 param(
@@ -62,6 +67,8 @@ public static class GorkUiShotNative {
     public const uint SMTO_ABORTIFHUNG = 0x0002;
     public const int SW_RESTORE = 9;
     public const int SW_SHOW = 5;
+    public const int SW_MINIMIZE = 6;
+    public const int SW_SHOWNOACTIVATE = 4;
     public const uint KEYEVENTF_KEYUP = 0x0002;
     public const byte VK_SHIFT = 0x10;
     public const byte VK_CONTROL = 0x11;
@@ -80,7 +87,13 @@ public static class GorkUiShotNative {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -105,12 +118,20 @@ public static class GorkUiShotNative {
     public const uint SPIF_UPDATEINIFILE = 0x01;
     public const uint SPIF_SENDCHANGE = 0x02;
     public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+    public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint GW_HWNDNEXT = 2;
+    public const uint GW_OWNER = 4;
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT { public int X; public int Y; }
 
     public static Bitmap CapturePrintWindow(IntPtr hwnd) {
         RECT rect;
@@ -518,6 +539,7 @@ function Start-CiBackdrop {
         Start-Sleep -Milliseconds 50
     }
     Send-CiBackdropToBottom
+    [void](Minimize-NonBrowserWindows -ProcessId 0)
     Write-CaptureLog ("wallpaper backdrop hwnd={0}" -f [int64]$script:BackdropHwnd)
 }
 
@@ -528,6 +550,198 @@ function Send-CiBackdropToBottom {
         [void][GorkUiShotNative]::SetWindowPos($script:BackdropHwnd, [IntPtr]1, 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0010))
     }
     catch { }
+}
+
+function Get-CiVisibleConsoleWindows {
+    $script:consoleWindows = New-Object System.Collections.Generic.List[object]
+    $callback = [GorkUiShotNative+EnumProc]{
+        param([IntPtr]$hWnd, [IntPtr]$lParam)
+        if (-not [GorkUiShotNative]::IsWindowVisible($hWnd)) { return $true }
+        if ([GorkUiShotNative]::IsIconic($hWnd)) { return $true }
+        $cls = New-Object System.Text.StringBuilder 256
+        [void][GorkUiShotNative]::GetClassName($hWnd, $cls, $cls.Capacity)
+        $title = New-Object System.Text.StringBuilder 512
+        [void][GorkUiShotNative]::GetWindowText($hWnd, $title, $title.Capacity)
+        $className = $cls.ToString()
+        $titleText = $title.ToString()
+        $consoleLike = $false
+        switch ($className) {
+            'ConsoleWindowClass' { $consoleLike = $true }
+            'CASCADIA_HOSTING_WINDOW_CLASS' { $consoleLike = $true }
+            'PseudoConsoleWindow' { $consoleLike = $true }
+            'WindowsTerminal' { $consoleLike = $true }
+        }
+        if (-not $consoleLike) {
+            $blob = ('{0} {1}' -f $className, $titleText)
+            $consoleLike = [bool]($blob -match '(?i)powershell|pwsh|\bcmd\.exe\b|\bconhost\b|WindowsTerminal|Runner\.Worker|Runner\.Listener|OpenConsole')
+        }
+        if ($consoleLike) {
+            $script:consoleWindows.Add([pscustomobject]@{
+                    Hwnd  = $hWnd
+                    Class = $className
+                    Title = $titleText
+                }) | Out-Null
+        }
+        return $true
+    }
+    [void][GorkUiShotNative]::EnumWindows($callback, [IntPtr]::Zero)
+    return @($script:consoleWindows.ToArray())
+}
+
+function Minimize-NonBrowserWindows {
+    param([int]$ProcessId = 0)
+    $minimized = 0
+    try {
+        $consoleHwnd = [GorkUiShotNative]::GetConsoleWindow()
+        if ($consoleHwnd -ne [IntPtr]::Zero -and [GorkUiShotNative]::IsWindow($consoleHwnd) -and -not [GorkUiShotNative]::IsIconic($consoleHwnd)) {
+            [void][GorkUiShotNative]::ShowWindow($consoleHwnd, [GorkUiShotNative]::SW_MINIMIZE)
+            $minimized++
+        }
+    }
+    catch { }
+
+    $script:minimizeCount = 0
+    $script:minimizeBrowserPid = [uint32]([Math]::Max(0, $ProcessId))
+    $script:minimizeBackdrop = $script:BackdropHwnd
+    $callback = [GorkUiShotNative+EnumProc]{
+        param([IntPtr]$hWnd, [IntPtr]$lParam)
+        if ($hWnd -eq [IntPtr]::Zero) { return $true }
+        if ($script:minimizeBackdrop -ne [IntPtr]::Zero -and $hWnd -eq $script:minimizeBackdrop) { return $true }
+        if (-not [GorkUiShotNative]::IsWindowVisible($hWnd)) { return $true }
+        if ([GorkUiShotNative]::IsIconic($hWnd)) { return $true }
+
+        $pidOut = [uint32]0
+        [void][GorkUiShotNative]::GetWindowThreadProcessId($hWnd, [ref]$pidOut)
+        if ($script:minimizeBrowserPid -gt 0 -and $pidOut -eq $script:minimizeBrowserPid) { return $true }
+
+        $owner = [GorkUiShotNative]::GetWindow($hWnd, [GorkUiShotNative]::GW_OWNER)
+        if ($owner -ne [IntPtr]::Zero) {
+            if ($script:minimizeBackdrop -ne [IntPtr]::Zero -and $owner -eq $script:minimizeBackdrop) { return $true }
+            $ownerPid = [uint32]0
+            [void][GorkUiShotNative]::GetWindowThreadProcessId($owner, [ref]$ownerPid)
+            if ($script:minimizeBrowserPid -gt 0 -and $ownerPid -eq $script:minimizeBrowserPid) { return $true }
+        }
+
+        $exStyle = [GorkUiShotNative]::GetWindowLong($hWnd, [GorkUiShotNative]::GWL_EXSTYLE)
+        if (($exStyle -band [GorkUiShotNative]::WS_EX_TOOLWINDOW) -ne 0) { return $true }
+
+        $cls = New-Object System.Text.StringBuilder 256
+        [void][GorkUiShotNative]::GetClassName($hWnd, $cls, $cls.Capacity)
+        $className = $cls.ToString()
+        if ($className -eq 'Progman' -or $className -eq 'WorkerW' -or $className -eq 'Shell_TrayWnd' -or $className -eq 'Shell_SecondaryTrayWnd') {
+            return $true
+        }
+
+        $rect = New-Object GorkUiShotNative+RECT
+        if ([GorkUiShotNative]::GetWindowRect($hWnd, [ref]$rect)) {
+            $w = $rect.Right - $rect.Left
+            $h = $rect.Bottom - $rect.Top
+            if ($w -lt 8 -or $h -lt 8) { return $true }
+        }
+
+        [void][GorkUiShotNative]::ShowWindow($hWnd, [GorkUiShotNative]::SW_MINIMIZE)
+        $script:minimizeCount++
+        return $true
+    }
+    [void][GorkUiShotNative]::EnumWindows($callback, [IntPtr]::Zero)
+    $minimized += [int]$script:minimizeCount
+    Start-Sleep -Milliseconds 120
+    $remaining = @(Get-CiVisibleConsoleWindows)
+    Write-CaptureLog ("minimized non-browser windows count={0} remaining_visible_consoles={1}" -f $minimized, $remaining.Count)
+    foreach ($win in $remaining) {
+        Write-CaptureLog ("visible console still present class={0} title={1} hwnd={2}" -f $win.Class, $win.Title, [int64]$win.Hwnd)
+    }
+    return $minimized
+}
+
+function Get-CiWindowBelow {
+    param([IntPtr]$Hwnd)
+    if ($Hwnd -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    return [GorkUiShotNative]::GetWindow($Hwnd, [GorkUiShotNative]::GW_HWNDNEXT)
+}
+
+function Write-CiCaptureZOrder {
+    param([long]$MainHwnd, [int]$ProcessId)
+    $browser = [IntPtr]$MainHwnd
+    $below = Get-CiWindowBelow -Hwnd $browser
+    $belowClass = ''
+    $belowTitle = ''
+    if ($below -ne [IntPtr]::Zero) {
+        $belowClass = Get-HwndClass -Hwnd $below
+        $belowTitle = Get-HwndTitle -Hwnd $below
+    }
+    $backdropIsBehind = ($script:BackdropHwnd -ne [IntPtr]::Zero -and $below -eq $script:BackdropHwnd)
+    $consoles = @(Get-CiVisibleConsoleWindows)
+    Write-CaptureLog ("z-order browser={0} below_hwnd={1} below_class={2} below_title={3} backdrop_immediately_behind={4} visible_consoles={5}" -f $MainHwnd, [int64]$below, $belowClass, $belowTitle, $backdropIsBehind, $consoles.Count)
+
+    $overlays = @()
+    if ($ProcessId -gt 0) {
+        $overlays = @(Get-VisibleProcessWindows -ProcessId $ProcessId | Where-Object { $_.Class -ne 'GorkBrowserWindow' })
+    }
+    foreach ($ov in $overlays) {
+        Write-CaptureLog ("overlay hwnd={0} class={1} title={2}" -f [int64]$ov.Hwnd, $ov.Class, $ov.Title)
+    }
+}
+
+function Set-CiCaptureStack {
+    param(
+        [long]$MainHwnd,
+        [int]$ProcessId = 0
+    )
+    if ($MainHwnd -le 0) { return }
+    $browserPid = $ProcessId
+    if ($browserPid -le 0 -and $script:BrowserProc) {
+        try { $browserPid = [int]$script:BrowserProc.Id } catch { $browserPid = 0 }
+    }
+    [void](Minimize-NonBrowserWindows -ProcessId $browserPid)
+
+    Invoke-FocusWindow -Hwnd $MainHwnd
+    $overlays = @()
+    if ($browserPid -gt 0) {
+        $overlays = @(Get-VisibleProcessWindows -ProcessId $browserPid | Where-Object { $_.Class -ne 'GorkBrowserWindow' })
+    }
+    foreach ($ov in $overlays) {
+        Invoke-FocusWindow -Hwnd ([int64]$ov.Hwnd)
+    }
+
+    $browser = [IntPtr]$MainHwnd
+    $placeFlags = [GorkUiShotNative]::SWP_NOMOVE -bor [GorkUiShotNative]::SWP_NOSIZE -bor [GorkUiShotNative]::SWP_SHOWWINDOW
+    $noActivateFlags = $placeFlags -bor [GorkUiShotNative]::SWP_NOACTIVATE
+    [void][GorkUiShotNative]::SetWindowPos($browser, [GorkUiShotNative]::HWND_TOP, 0, 0, 0, 0, $placeFlags)
+    foreach ($ov in $overlays) {
+        [void][GorkUiShotNative]::SetWindowPos($ov.Hwnd, [GorkUiShotNative]::HWND_TOP, 0, 0, 0, 0, $noActivateFlags)
+    }
+
+    if ($script:BackdropHwnd -ne [IntPtr]::Zero) {
+        # Insert the fullscreen wallpaper immediately beneath the browser so any
+        # leftover console/background HWND cannot sit in the Acrylic sample.
+        [void][GorkUiShotNative]::SetWindowPos(
+            $script:BackdropHwnd,
+            $browser,
+            0, 0, 0, 0,
+            $noActivateFlags
+        )
+        [void][GorkUiShotNative]::ShowWindow($script:BackdropHwnd, [GorkUiShotNative]::SW_SHOWNOACTIVATE)
+    }
+
+    foreach ($ov in $overlays) {
+        [void][GorkUiShotNative]::BringWindowToTop($ov.Hwnd)
+        [void][GorkUiShotNative]::SetWindowPos($ov.Hwnd, [GorkUiShotNative]::HWND_TOP, 0, 0, 0, 0, $noActivateFlags)
+    }
+    if ($overlays.Count -eq 0) {
+        Invoke-FocusWindow -Hwnd $MainHwnd
+        if ($script:BackdropHwnd -ne [IntPtr]::Zero) {
+            [void][GorkUiShotNative]::SetWindowPos(
+                $script:BackdropHwnd,
+                $browser,
+                0, 0, 0, 0,
+                $noActivateFlags
+            )
+        }
+    }
+
+    Start-Sleep -Milliseconds 180
+    Write-CiCaptureZOrder -MainHwnd $MainHwnd -ProcessId $browserPid
 }
 
 function Stop-CiBackdrop {
@@ -599,6 +813,28 @@ function Get-HwndRect {
         return $null
     }
     return $rect
+}
+
+function Get-HwndClientScreenRect {
+    param([IntPtr]$Hwnd)
+    $client = New-Object GorkUiShotNative+RECT
+    if (-not [GorkUiShotNative]::GetClientRect($Hwnd, [ref]$client)) {
+        return $null
+    }
+    $origin = New-Object GorkUiShotNative+POINT
+    $origin.X = 0
+    $origin.Y = 0
+    if (-not [GorkUiShotNative]::ClientToScreen($Hwnd, [ref]$origin)) {
+        return $null
+    }
+    return [pscustomobject]@{
+        Left   = [int]$origin.X
+        Top    = [int]$origin.Y
+        Right  = [int]($origin.X + $client.Right)
+        Bottom = [int]($origin.Y + $client.Bottom)
+        Width  = [int]$client.Right
+        Height = [int]$client.Bottom
+    }
 }
 
 function Find-ProcessMainWindow {
@@ -1075,33 +1311,83 @@ function Get-BitmapStats {
 
 function Get-SplitContentRects {
     param([long]$MainHwnd)
-    $window = Get-HwndRect -Hwnd ([IntPtr]$MainHwnd)
+    $hwnd = [IntPtr]$MainHwnd
+    $window = Get-HwndRect -Hwnd $hwnd
     if (-not $window) { throw "GetWindowRect failed for split-pane analysis" }
-    $sidebarRight = $window.Left
-    $contentTop = $window.Top + 28
-    $strip = [GorkUiShotNative]::GetDlgItem([IntPtr]$MainHwnd, 1002)
-    if ($strip -ne [IntPtr]::Zero -and [GorkUiShotNative]::IsWindowVisible($strip)) {
+
+    # Liquid Glass sidebar is painted in Direct2D. QA child 1002 stays hidden, so
+    # probe its rect without requiring IsWindowVisible. SIDEBAR_EXPANDED_DIP=236;
+    # fall back to 260px when the strip HWND cannot be measured.
+    $sidebarExpandedDip = 236
+    $sidebarFallbackPx = 260
+    $sidebarRailDip = 48
+    $sidebarMaxDip = 280
+    $glassRimDip = 6
+    $glassGutterDip = 6
+    $viewportHeaderDip = 36
+    $splitDividerDip = 6
+    $inset = 4
+
+    $client = Get-HwndClientScreenRect -Hwnd $hwnd
+    $originX = $window.Left
+    $originY = $window.Top
+    $frameRight = $window.Right
+    $frameBottom = $window.Bottom
+    if ($client -and $client.Width -gt 200 -and $client.Height -gt 200) {
+        $originX = $client.Left
+        $originY = $client.Top
+        $frameRight = $client.Right
+        $frameBottom = $client.Bottom
+    }
+
+    $sidebarWidth = $sidebarExpandedDip
+    $probedSidebar = $false
+    $strip = [GorkUiShotNative]::GetDlgItem($hwnd, 1002)
+    if ($strip -ne [IntPtr]::Zero) {
         $stripRect = Get-HwndRect -Hwnd $strip
-        if ($stripRect -and ($stripRect.Right - $stripRect.Left) -gt 8) {
-            $sidebarRight = $stripRect.Right
-            if ($stripRect.Top -gt $contentTop) { $contentTop = $stripRect.Top }
+        if ($stripRect) {
+            $stripWidth = $stripRect.Right - $stripRect.Left
+            if ($stripWidth -ge $sidebarRailDip -and $stripWidth -le $sidebarMaxDip) {
+                $sidebarWidth = $stripWidth
+                $probedSidebar = $true
+            }
         }
     }
-    $contentLeft = [Math]::Max($window.Left, $sidebarRight)
-    $contentRight = $window.Right
-    $contentBottom = $window.Bottom
+    if (-not $probedSidebar) {
+        $sidebarWidth = $sidebarFallbackPx
+    }
+
+    # Painted Liquid Glass card: GLASS_RIM_DIP + sidebar width. The hidden QA
+    # strip is laid out at x=0, so its Right edge is origin+sidebarWidth.
+    $sidebarRight = $originX + $glassRimDip + $sidebarWidth
+    if ($probedSidebar) {
+        $stripRect = Get-HwndRect -Hwnd $strip
+        if ($stripRect -and $stripRect.Right -gt $originX) {
+            $sidebarRight = [Math]::Max($sidebarRight, [int]$stripRect.Right + $glassRimDip)
+        }
+    }
+
+    # Content starts after the sidebar card plus the glass gutter, matching
+    # ChromeLayout::web_content_rect (sidebar.right + GLASS_GUTTER_DIP + 1).
+    $contentLeft = $sidebarRight + $glassGutterDip + 1
+    $contentTop = $originY + $glassRimDip + $viewportHeaderDip
+    $contentRight = $frameRight - $glassRimDip
+    $contentBottom = $frameBottom - $glassRimDip
     $contentWidth = [Math]::Max(2, $contentRight - $contentLeft)
-    $mid = $contentLeft + [int]($contentWidth / 2)
-    $inset = 4
+    $divider = [Math]::Min($splitDividerDip, [Math]::Max(1, $contentWidth - 2))
+    $usable = [Math]::Max(2, $contentWidth - $divider)
+    $leftWidth = [int][Math]::Floor($usable / 2.0)
+    $dividerLeft = $contentLeft + $leftWidth
+    $dividerRight = $dividerLeft + $divider
     return [pscustomobject]@{
         LeftPane = [pscustomobject]@{
             Left   = $contentLeft + $inset
             Top    = $contentTop + $inset
-            Right  = [Math]::Max($contentLeft + $inset + 1, $mid - $inset)
+            Right  = [Math]::Max($contentLeft + $inset + 1, $dividerLeft - $inset)
             Bottom = [Math]::Max($contentTop + $inset + 1, $contentBottom - $inset)
         }
         RightPane = [pscustomobject]@{
-            Left   = [Math]::Min($contentRight - $inset - 1, $mid + $inset)
+            Left   = [Math]::Min($contentRight - $inset - 1, $dividerRight + $inset)
             Top    = $contentTop + $inset
             Right  = $contentRight - $inset
             Bottom = [Math]::Max($contentTop + $inset + 1, $contentBottom - $inset)
@@ -1288,8 +1574,7 @@ function Save-UiScreenshot {
         [string]$View
     )
     Write-CaptureLog "capturing $View via CopyFromScreen (PrintWindow diagnostic/fallback)"
-    Send-CiBackdropToBottom
-    Invoke-FocusWindow -Hwnd $MainHwnd
+    Set-CiCaptureStack -MainHwnd $MainHwnd -ProcessId $ProcessId
     Start-Sleep -Milliseconds 250
     $printBmp = New-PrintWindowBitmap -Hwnd ([IntPtr]$MainHwnd)
     $printStats = Get-BitmapStats -Bitmap $printBmp
@@ -1619,11 +1904,9 @@ try {
     Write-CaptureLog "main hwnd=$hwnd"
 
     Write-CaptureLog "sizing and focusing main window"
-    Send-CiBackdropToBottom
+    [void](Minimize-NonBrowserWindows -ProcessId $script:BrowserProc.Id)
     [void][GorkUiShotNative]::MoveWindow([IntPtr]$hwnd, $winX, $winY, $winW, $winH, $true)
-    Invoke-FocusWindow -Hwnd $hwnd
-    Send-CiBackdropToBottom
-    Invoke-FocusWindow -Hwnd $hwnd
+    Set-CiCaptureStack -MainHwnd $hwnd -ProcessId $script:BrowserProc.Id
     Write-CaptureLog "waiting for WebKitWebProcess render"
     $webkitReady = Wait-WebKitRender -ProcessId $script:BrowserProc.Id -TimeoutSec 20
     $manifest.webkit_webprocess = [bool]$webkitReady

@@ -1490,6 +1490,26 @@ impl App {
         }
     }
 
+    fn drain_phase10_messages(&mut self) {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(
+                &mut msg,
+                self.hwnd,
+                WM_PHASE10_LOGIN,
+                WM_PHASE10_SELECTION,
+                PM_REMOVE,
+            )
+            .as_bool()
+            {
+                if msg.lParam.0 == 0 {
+                    continue;
+                }
+                drop(Box::from_raw(msg.lParam.0 as *mut String));
+            }
+        }
+    }
+
     fn drain_nav_messages(&mut self) {
         unsafe {
             let mut msg = MSG::default();
@@ -4540,6 +4560,7 @@ impl App {
         self.destroy_glance_view();
         self.destroy_all_views();
         self.drain_nav_messages();
+        self.drain_phase10_messages();
         if !self.find_cb_ctx.is_null() {
             unsafe {
                 drop(Box::from_raw(self.find_cb_ctx));

@@ -722,6 +722,15 @@ void release_shared_webkit(GorkEngine* engine)
             WKRelease(static_cast<WKWebsiteDataStoreRef>(store));
     }
     engine->webkit.container_stores.clear();
+    // Custom-configured stores talk to NetworkProcess during release. Pump
+    // that IPC before dropping the default store and context.
+    {
+        bool saw_quit = false;
+        WPARAM quit_wparam = 0;
+        pump_pending_messages(saw_quit, quit_wparam);
+        if (saw_quit)
+            PostQuitMessage(static_cast<int>(quit_wparam));
+    }
     if (engine->webkit.data_store) {
         WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
         engine->webkit.data_store = nullptr;
@@ -915,6 +924,12 @@ WKWebsiteDataStoreRef store_for_profile(GorkEngine* engine, const char* containe
         return static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store);
     }
     const std::string id = sanitize_container_id_cpp(container_id);
+    // The default personal profile is the persistent store created in
+    // ensure_shared_webkit. Allocating a second WKWebsiteDataStore for it
+    // leaves qa-smoke's default tab on a custom-configured store whose
+    // NetworkProcess shutdown has crashed WM_CLOSE with 0xC0000005.
+    if (id == "personal")
+        return shared_store(engine);
     if (WKWebsiteDataStoreRef store = container_store(engine, id))
         return store;
     return shared_store(engine);
@@ -1029,15 +1044,21 @@ GorkHwnd engine_create_native_view_ex(
         page_conf, store_for_profile(engine, container_id, view.private_mode ? 1 : 0));
     WKPageConfigurationSetPreferences(page_conf, shared_preferences(engine));
 #if defined(GORK_HAS_WK_USER_CONTENT)
-    WKUserContentControllerRef ucc = WKUserContentControllerCreate();
+    // WKPageConfigurationGetUserContentController is a borrowed Get. Retain it
+    // for this view and attach the login handler to the configuration's own
+    // controller. Replacing that controller with WKUserContentControllerCreate
+    // made WM_CLOSE tear down a custom controller the page did not start with.
+    WKUserContentControllerRef ucc = WKPageConfigurationGetUserContentController(page_conf);
+    if (ucc) {
+        WKRetain(ucc);
 #if defined(GORK_HAS_WK_SCRIPT_MESSAGE)
-    WKStringRef handler_name = WKStringCreateWithUTF8CString("gorkLogin");
-    WKUserContentControllerAddScriptMessageHandler(ucc, handler_name, &on_script_message, engine);
-    if (handler_name)
-        WKRelease(handler_name);
+        WKStringRef handler_name = WKStringCreateWithUTF8CString("gorkLogin");
+        WKUserContentControllerAddScriptMessageHandler(ucc, handler_name, &on_script_message, engine);
+        if (handler_name)
+            WKRelease(handler_name);
 #endif
-    WKPageConfigurationSetUserContentController(page_conf, ucc);
-    view.wk_ucc = const_cast<void*>(static_cast<const void*>(ucc));
+        view.wk_ucc = const_cast<void*>(static_cast<const void*>(ucc));
+    }
 #endif
 
     // Isolate every WKView in its own GorkPaneHost. Two WKView HWNDs that share
@@ -1158,6 +1179,9 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
         DestroyWindow(hwnd);
     if (wk_view)
         WKRelease(static_cast<WKViewRef>(wk_view));
+    // Drop our retain only after the page and WKView are gone. This is the
+    // retain taken from the configuration's borrowed controller, not a
+    // separately created controller.
     if (wk_ucc)
         WKRelease(static_cast<WKUserContentControllerRef>(wk_ucc));
 #else

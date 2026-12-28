@@ -65,14 +65,60 @@ try {
         'mixpanel.com',
         'segment.io'
     )
-    $flagged = @($clean | Where-Object { $h = $_; $flagHosts | Where-Object { $h -match [regex]::Escape($_) } })
+    # Tight static allowlist: BOTH the binary filename (OrdinalIgnoreCase) AND the
+    # URL (ordinal exact equality) must match. Not a substring or domain wildcard.
+    # Does not apply to gork-browser.exe, OrionEngineWK.dll, or any other binary,
+    # and does not weaken PKTMON / IDLE60 attributed=0 runtime network checks.
+    #
+    # Pinned WebKit 52009c01cc59 Source/WebCore/contentextensions/ContentExtensionsBackend.cpp:395
+    # (inside processContentRuleListsForLoad, guarded by #if ENABLE(CONTENT_EXTENSIONS)
+    # at lines 29-515) embeds this URL only as a Google anti-flicker quirk console-log
+    # string. When a content blocker blocks analytics.js, WebKit evaluates
+    # window.dataLayer.hide.end() in the page; it does not fetch Google Analytics.
+    $staticAllowBinary = 'WebKit2.dll'
+    $staticAllowUrl = 'https://www.google-analytics.com/analytics.js'
+    $staticAllowReason = 'Pinned WebKit 52009c01cc59 Source/WebCore/contentextensions/ContentExtensionsBackend.cpp:395 ENABLE(CONTENT_EXTENSIONS) Google anti-flicker quirk console-log string; not outbound telemetry.'
+
+    $uniqueHits = @($clean | Select-Object -Unique)
+    $allowlisted = [System.Collections.Generic.List[string]]::new()
+    $flaggedHits = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in $uniqueHits) {
+        $isFlagHost = $false
+        foreach ($flagHost in $flagHosts) {
+            if ($entry -match [regex]::Escape($flagHost)) { $isFlagHost = $true; break }
+        }
+        if (-not $isFlagHost) { continue }
+
+        $tab = $entry.IndexOf("`t")
+        $binary = $entry
+        $url = ''
+        if ($tab -ge 0) {
+            $binary = $entry.Substring(0, $tab)
+            $url = $entry.Substring($tab + 1)
+        }
+        $isAllowlisted = $binary.Equals($staticAllowBinary, [System.StringComparison]::OrdinalIgnoreCase) -and ($url -ceq $staticAllowUrl)
+        if ($isAllowlisted) {
+            $allowlisted.Add($entry) | Out-Null
+        }
+        else {
+            $flaggedHits.Add($entry) | Out-Null
+        }
+    }
+    $flagged = @($flaggedHits)
+    $allowlistedArr = @($allowlisted)
     $static = @{
-        scanned_at = Get-QaNow
-        url_count  = @($clean | Select-Object -Unique).Count
-        flagged    = @($flagged)
-        note       = 'Static telemetry-pattern hits fail the job with exit 4.'
+        scanned_at        = Get-QaNow
+        url_count         = $uniqueHits.Count
+        flagged           = @($flagged)
+        allowlisted       = @($allowlistedArr)
+        allowlist_reason  = $staticAllowReason
+        note              = 'Static telemetry-pattern hits fail the job with exit 4. Allowlisted hits are recorded and do not fail STATIC.'
     }
     ($static | ConvertTo-Json -Depth 5) | Set-Content (Join-Path $ArtifactRoot 'network-audit\static-scan.json') -Encoding utf8
+    if ($allowlistedArr.Count -gt 0) {
+        $allowMsg = ("STATIC allowlisted: " + ($allowlistedArr -join '; ') + " | " + $staticAllowReason)
+        Write-GorkHarnessLog -ArtifactRoot $ArtifactRoot -Message $allowMsg
+    }
     if ($flagged.Count -gt 0) {
         Add-QaCase -Summary $summary -Id 'STATIC' -Status 'fail' -Reason (($flagged | Select-Object -First 8) -join '; ') -Evidence @('network-audit/static-scan.json', 'network-audit/binary-strings-urls.txt')
         Complete-QaJob -Summary $summary -ArtifactRoot $ArtifactRoot -ExitCode $script:QaExitTelemetry

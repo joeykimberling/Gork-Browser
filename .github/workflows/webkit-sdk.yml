@@ -10,12 +10,20 @@ on:
   schedule:
     # Weekly Sunday 06:17 UTC
     - cron: '17 6 * * 0'
+  pull_request:
+    paths:
+      - 'scripts/ci/webkit-sdk-pin.json'
+      - 'scripts/ci/build-webkit-sdk.ps1'
+      - 'scripts/ci/GorkCi.psm1'
+      - 'ports/webkit-win/WEBKIT_REF'
+      - '.github/workflows/webkit-sdk.yml'
   push:
     branches:
       - main
     paths:
       - 'scripts/ci/webkit-sdk-pin.json'
       - 'scripts/ci/build-webkit-sdk.ps1'
+      - 'scripts/ci/GorkCi.psm1'
       - 'ports/webkit-win/WEBKIT_REF'
       - '.github/workflows/webkit-sdk.yml'
 
@@ -95,6 +103,55 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/build-webkit-sdk.ps1 -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-stage"
 
+      - name: Verify content-extension exports
+        if: steps.existing.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          $dll = Join-Path $pwd 'webkit-sdk-stage\bin\WebKit2.dll'
+          $lib = Join-Path $pwd 'webkit-sdk-stage\lib\WebKit2.lib'
+          if (-not (Test-Path -LiteralPath $dll)) { throw "Staged SDK is missing $dll" }
+          $dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+          if (-not $dumpbin) { throw 'dumpbin.exe is not on PATH after MSVC setup' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $required = @(
+            'WKUserContentExtensionStoreCompile',
+            'WKUserContentControllerAddUserContentFilter',
+            'WKUserContentControllerAddUserScript'
+          )
+          Write-Host "=== dumpbin /exports $dll ==="
+          $dllText = & dumpbin.exe /exports $dll 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for $dll" }
+          $missing = @()
+          foreach ($symbol in $required) {
+            $match = [regex]::Match($dllText, ('(?m)^.*\b{0}\b.*$' -f [regex]::Escape($symbol)))
+            if ($match.Success) {
+              Write-Host ("export ok: {0}" -f $match.Value.Trim())
+            } else {
+              Write-Host ("export MISSING: {0}" -f $symbol)
+              $missing += $symbol
+            }
+          }
+          if (Test-Path -LiteralPath $lib) {
+            Write-Host "=== dumpbin WebKit2.lib $lib ==="
+            $libText = & dumpbin.exe /exports $lib 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($libText)) {
+              $libText = & dumpbin.exe /symbols $lib 2>&1 | Out-String
+            }
+            foreach ($symbol in $required) {
+              $match = [regex]::Match($libText, ('(?m)^.*\b{0}\b.*$' -f [regex]::Escape($symbol)))
+              if ($match.Success) {
+                Write-Host ("lib symbol ok: {0}" -f $match.Value.Trim())
+              } else {
+                Write-Host ("lib symbol MISSING: {0}" -f $symbol)
+                if ($missing -notcontains $symbol) { $missing += $symbol }
+              }
+            }
+          }
+          if ($missing.Count -gt 0) {
+            throw ("WebKit SDK is missing required content-extension exports: {0}" -f ($missing -join ', '))
+          }
+          Write-Host 'All required content-extension C APIs are exported.'
+
       - name: Upload WebKit SDK diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -120,7 +177,7 @@ jobs:
         run: ./scripts/ci/package-webkit-sdk.ps1 -StageDir "$pwd\webkit-sdk-stage" -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-dist"
 
       - name: Publish GitHub Release asset
-        if: steps.existing.outputs.skip != 'true'
+        if: steps.existing.outputs.skip != 'true' && github.event_name != 'pull_request'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

@@ -29,7 +29,7 @@ Write-GorkOutput -Name 'release_tag' -Value $keyInfo.ReleaseTag
 
 $releases = @()
 try {
-    $raw = gh release list --repo $Repo --limit 100 --json tagName,isDraft
+    $raw = gh release list --repo $Repo --limit 100 --json tagName,isDraft,publishedAt,createdAt
     if ($raw) {
         $releases = @($raw | ConvertFrom-Json | Where-Object { -not $_.isDraft -and $_.tagName -like 'webkit-sdk-*' })
     }
@@ -71,6 +71,54 @@ if ($sdkPresent) {
     Write-GorkOutput -Name 'sdk_dir' -Value $probeDest
     Write-GorkOutput -Name 'sdk_release_exists' -Value 'true'
     Write-Host "Keyed WebKit SDK restored."
+    exit 0
+}
+
+# A new SDK key (for example ENABLE_CONTENT_EXTENSIONS=ON) is unpublished until
+# webkit-sdk.yml lands on main. PR CI must stay green: restore the newest
+# already-published webkit-sdk-* asset for app/QA jobs. Main keeps fail-fast
+# once any SDK release exists, and never overwrites the live tag from a PR.
+$isPullRequest = $env:GITHUB_EVENT_NAME -eq 'pull_request'
+if (-not $sdkPresent -and $isPullRequest -and $anySdkRelease -and -not $requireSdk) {
+    $fallback = $releases |
+        Where-Object { $_.tagName -ne $keyInfo.ReleaseTag } |
+        Sort-Object {
+            if ($_.publishedAt) { [datetime]$_.publishedAt }
+            elseif ($_.createdAt) { [datetime]$_.createdAt }
+            else { [datetime]'1970-01-01' }
+        } -Descending |
+        Select-Object -First 1
+    if ($fallback) {
+        Write-Host "Keyed SDK $($keyInfo.ReleaseTag) is unpublished; restoring previous SDK $($fallback.tagName) for this pull request."
+        & $fetch -Destination $probeDest -ReleaseTag $fallback.tagName -AllowMissing
+        $sdkPresent = Test-Path (Join-Path $probeDest 'bin\WebKit2.dll')
+        if ($sdkPresent) {
+            Write-GorkStepSummary @"
+## WebKit mode: previous published SDK (PR spike)
+
+The keyed SDK ``$($keyInfo.ReleaseTag)`` is not published yet. This pull request restored ``$($fallback.tagName)`` so ``ci.yml`` stays green without compiling WebKit from source and without modifying the live SDK release.
+
+The PR ``webkit-sdk.yml`` job builds and verifies the new key, and does not publish a GitHub Release.
+"@
+            Write-GorkOutput -Name 'mode' -Value 'sdk'
+            Write-GorkOutput -Name 'use_stub' -Value 'false'
+            Write-GorkOutput -Name 'sdk_dir' -Value $probeDest
+            Write-GorkOutput -Name 'sdk_release_exists' -Value 'true'
+            Write-Host "Previous published WebKit SDK restored for PR CI."
+            exit 0
+        }
+        Write-Warning "Previous SDK restore failed for $($fallback.tagName); falling back to stub WebKit on this pull request."
+    }
+
+    Write-GorkStepSummary @'
+## WARNING: keyed WebKit SDK is unpublished on this pull request
+
+PR CI is falling back to stub WebKit so required checks stay green while the new SDK key is unpublished. Main continues to fail fast when a keyed asset is missing after SDK releases exist.
+'@
+    Write-Warning "Keyed WebKit SDK is unpublished on this pull request; using GORK_USE_STUB_WEBKIT=ON."
+    Write-GorkOutput -Name 'mode' -Value 'stub'
+    Write-GorkOutput -Name 'use_stub' -Value 'true'
+    Write-GorkOutput -Name 'sdk_release_exists' -Value 'true'
     exit 0
 }
 

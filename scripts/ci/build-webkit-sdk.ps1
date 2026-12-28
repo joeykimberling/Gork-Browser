@@ -202,6 +202,298 @@ function Invoke-Native {
     }
 }
 
+function Get-GorkCxxFunctionBody {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceText,
+        [Parameter(Mandatory = $true)][string]$FunctionName
+    )
+    $pattern = [regex]::Escape($FunctionName) + '\s*\('
+    $match = [regex]::Match($SourceText, $pattern)
+    if (-not $match.Success) { return $null }
+    $brace = $SourceText.IndexOf('{', $match.Index)
+    if ($brace -lt 0) { return $null }
+    $depth = 0
+    for ($i = $brace; $i -lt $SourceText.Length; $i++) {
+        $ch = $SourceText[$i]
+        if ($ch -eq '{') { $depth++ }
+        elseif ($ch -eq '}') {
+            $depth--
+            if ($depth -eq 0) {
+                return $SourceText.Substring($brace, $i - $brace + 1)
+            }
+        }
+    }
+    return $null
+}
+
+function Assert-GorkContentExtensionsSource {
+    param([Parameter(Mandatory = $true)][string]$WebKitSrc)
+    $storePath = Join-Path $WebKitSrc 'Source\WebKit\UIProcess\API\C\WKUserContentExtensionStoreRef.cpp'
+    $controllerPath = Join-Path $WebKitSrc 'Source\WebKit\UIProcess\API\C\WKUserContentControllerRef.cpp'
+    foreach ($path in @($storePath, $controllerPath)) {
+        if (-not (Test-GorkFsPath $path)) {
+            throw "Pinned WebKit source is missing $path; cannot confirm CONTENT_EXTENSIONS C API guards."
+        }
+    }
+
+    $storeText = Get-Content -Raw -LiteralPath $storePath
+    $controllerText = Get-Content -Raw -LiteralPath $controllerPath
+    $checks = @(
+        @{
+            Name = 'WKUserContentExtensionStoreCompile'
+            Path = $storePath
+            Text = $storeText
+            RealToken = 'compileContentRuleList'
+            RequireEnableGuard = $true
+        },
+        @{
+            Name = 'WKUserContentControllerAddUserContentFilter'
+            Path = $controllerPath
+            Text = $controllerText
+            RealToken = 'addContentRuleList'
+            RequireEnableGuard = $true
+        },
+        @{
+            Name = 'WKUserContentControllerAddUserScript'
+            Path = $controllerPath
+            Text = $controllerText
+            RealToken = 'addUserScript'
+            RequireEnableGuard = $false
+        }
+    )
+
+    Write-Host "=== CONTENT_EXTENSIONS source guards ($WebKitSrc) ==="
+    foreach ($check in $checks) {
+        $body = Get-GorkCxxFunctionBody -SourceText $check.Text -FunctionName $check.Name
+        if ([string]::IsNullOrWhiteSpace($body)) {
+            throw "$($check.Name) was not found in $($check.Path)"
+        }
+        $hasGuard = $body -match 'ENABLE\s*\(\s*CONTENT_EXTENSIONS\s*\)'
+        $hasReal = $body -match [regex]::Escape($check.RealToken)
+        $stubOnly = (-not $hasReal) -and (
+            $body -match 'UNUSED_PARAM' -or
+            $body -match 'return nullptr' -or
+            $body -match 'CompileFailed'
+        )
+        Write-Host ("{0}: enable_guard={1} real_impl={2} ({3})" -f $check.Name, $hasGuard, $hasReal, $check.RealToken)
+        if ($check.RequireEnableGuard -and -not $hasGuard) {
+            throw "$($check.Name) is not guarded by #if ENABLE(CONTENT_EXTENSIONS) in $($check.Path)"
+        }
+        if (-not $hasReal -or $stubOnly) {
+            throw "$($check.Name) looks unconditionally stubbed in $($check.Path); expected a real implementation when ENABLE_CONTENT_EXTENSIONS=ON"
+        }
+        if ($hasGuard) {
+            Write-Host ("  confirmed {0} is compiled from the ENABLE(CONTENT_EXTENSIONS) branch" -f $check.Name)
+        }
+        else {
+            Write-Host ("  confirmed {0} is a real implementation (not stubbed); this WebKit revision does not wrap it in ENABLE(CONTENT_EXTENSIONS)" -f $check.Name)
+        }
+    }
+}
+
+function Repair-GorkWindowsContentExtensionsCompile {
+    param([Parameter(Mandatory = $true)][string]$WebKitSrc)
+    # Windows PORT=Win uses USE(CURL), so NetworkCache::Data has both
+    # Data(Vector<uint8_t>&&) and Data(Variant<...>&&). After Latin1Character
+    # became distinct from uint8_t, Data(sourceJSON.span8()) is ambiguous.
+    # The 16-bit path already uses asBytes(); apply the same conversion.
+    # Also provide ContentRuleListStore::defaultStorePath(), which Cocoa/GLib
+    # implement in platform files that PORT=Win does not compile.
+    $path = Join-Path $WebKitSrc 'Source\WebKit\UIProcess\API\APIContentRuleListStore.cpp'
+    if (-not (Test-GorkFsPath $path)) {
+        throw "Pinned WebKit source is missing $path; cannot apply the Windows CONTENT_EXTENSIONS compile fix."
+    }
+    $text = [System.IO.File]::ReadAllText($path)
+    $changed = $false
+
+    $old = 'writeToFile(WebKit::NetworkCache::Data(sourceJSON.span8()));'
+    $new = 'writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span8())));'
+    if ($text.Contains($new)) {
+        Write-Host "Windows CONTENT_EXTENSIONS asBytes(span8()) fix already present in $path"
+    }
+    elseif ($text.Contains($old)) {
+        $text = $text.Replace($old, $new)
+        $changed = $true
+        Write-Host "Applied Windows CONTENT_EXTENSIONS compile fix: Data(sourceJSON.span8()) -> Data(asBytes(sourceJSON.span8()))"
+    }
+    else {
+        throw "Expected Windows CONTENT_EXTENSIONS compile site not found in $path"
+    }
+
+    if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+        $text = $text.Replace("#include `"config.h`"`r`n", "#include `"config.h`"`r`n#include <wtf/FileSystem.h>`r`n")
+        if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+            $text = $text.Replace("#include `"config.h`"`n", "#include `"config.h`"`n#include <wtf/FileSystem.h>`n")
+        }
+        if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+            throw "Unable to add wtf/FileSystem.h include to $path"
+        }
+        $changed = $true
+    }
+
+    $defaultStoreMarker = 'ContentRuleListStore::defaultStorePath()'
+    if ($text.Contains($defaultStoreMarker)) {
+        Write-Host "Windows CONTENT_EXTENSIONS defaultStorePath() already present in $path"
+    }
+    else {
+        $impl = @'
+
+WTF::String ContentRuleListStore::defaultStorePath()
+{
+    auto directory = FileSystem::pathByAppendingComponent(FileSystem::localUserSpecificStorageDirectory(), "ContentRuleLists"_s);
+    FileSystem::makeAllDirectories(directory.get());
+    return directory;
+}
+
+'@
+        $needle = "} // namespace API"
+        $idx = $text.LastIndexOf($needle)
+        if ($idx -lt 0) {
+            throw "Unable to find namespace API close in $path"
+        }
+        $text = $text.Insert($idx, $impl)
+        $changed = $true
+        Write-Host "Applied Windows CONTENT_EXTENSIONS link fix: ContentRuleListStore::defaultStorePath()"
+    }
+
+    if ($changed) {
+        [System.IO.File]::WriteAllText($path, $text)
+    }
+}
+
+function Assert-GorkCMakeContentExtensionsEnabled {
+    param([Parameter(Mandatory = $true)][string]$BuildRoot)
+    $cachePath = Join-Path $BuildRoot 'CMakeCache.txt'
+    if (-not (Test-GorkFsPath $cachePath)) {
+        throw "CMakeCache.txt not found at $cachePath; cannot confirm ENABLE_CONTENT_EXTENSIONS"
+    }
+    Write-Host "=== CMakeCache ENABLE_CONTENT_EXTENSIONS ==="
+    $lines = @(Select-String -LiteralPath $cachePath -Pattern 'ENABLE_CONTENT_EXTENSIONS' | ForEach-Object { $_.Line })
+    if ($lines.Count -eq 0) {
+        throw "CMakeCache.txt has no ENABLE_CONTENT_EXTENSIONS entry at $cachePath"
+    }
+    foreach ($line in $lines) {
+        Write-Host $line
+    }
+    $on = @($lines | Where-Object { $_ -match 'ENABLE_CONTENT_EXTENSIONS:.*=ON\s*$' })
+    $off = @($lines | Where-Object { $_ -match 'ENABLE_CONTENT_EXTENSIONS:.*=OFF\s*$' })
+    if ($on.Count -eq 0 -or $off.Count -gt 0) {
+        throw "CMake did not keep ENABLE_CONTENT_EXTENSIONS=ON (OptionsWin.cmake / cache resolved OFF or unset). Cache lines: $($lines -join ' | ')"
+    }
+    Write-Host "CMake kept ENABLE_CONTENT_EXTENSIONS=ON"
+}
+
+function Resolve-GorkDumpbin {
+    $cmd = Get-Command dumpbin.exe, dumpbin -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd -and -not [string]::IsNullOrWhiteSpace($cmd.Source) -and (Test-GorkFsPath $cmd.Source)) {
+        return $cmd.Source
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-GorkFsPath $vswhere) {
+        $install = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($install) {
+            $msvcRoot = Join-Path $install 'VC\Tools\MSVC'
+            if (Test-GorkFsPath $msvcRoot) {
+                $found = Get-ChildItem -Path $msvcRoot -Recurse -Filter 'dumpbin.exe' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } |
+                    Sort-Object FullName -Descending |
+                    Select-Object -First 1
+                if ($found) { return $found.FullName }
+            }
+        }
+    }
+    throw "dumpbin.exe is required to verify WebKit2 content-extension exports and was not found on PATH."
+}
+
+function Get-GorkDumpbinText {
+    param(
+        [Parameter(Mandatory = $true)][string]$Dumpbin,
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList
+    )
+    $loggedArgs = @($ArgumentList | ForEach-Object { ConvertTo-GorkNativeArgumentLog $_ })
+    Write-Host ("+ {0} {1}" -f (ConvertTo-GorkNativeArgumentLog $Dumpbin), ($loggedArgs -join ' '))
+    $prevNativeErrorPref = $null
+    $nativePrefVar = Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue
+    if ($nativePrefVar) {
+        $prevNativeErrorPref = [bool]$nativePrefVar.Value
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    try {
+        $output = & $Dumpbin @ArgumentList 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        if ($null -eq $code) { $code = 0 }
+        return [pscustomobject]@{
+            ExitCode = [int]$code
+            Text     = [string]$output
+        }
+    }
+    finally {
+        if ($null -ne $prevNativeErrorPref) {
+            $PSNativeCommandUseErrorActionPreference = $prevNativeErrorPref
+        }
+    }
+}
+
+function Assert-GorkWebKitContentExtensionExports {
+    param([Parameter(Mandatory = $true)][string]$OutDir)
+    $required = @(
+        'WKUserContentExtensionStoreCompile',
+        'WKUserContentControllerAddUserContentFilter',
+        'WKUserContentControllerAddUserScript'
+    )
+    $dll = Join-GorkRequiredPath -Base $OutDir -Child 'bin\WebKit2.dll' -Name 'OutDir'
+    if (-not (Test-GorkFsPath $dll)) {
+        throw "Cannot verify content-extension exports; missing $dll"
+    }
+    $dumpbin = Resolve-GorkDumpbin
+    Write-Host "=== dumpbin /exports $dll ==="
+    $dllDump = Get-GorkDumpbinText -Dumpbin $dumpbin -ArgumentList @('/exports', $dll)
+    if ($dllDump.ExitCode -ne 0) {
+        throw "dumpbin /exports failed for $dll with exit $($dllDump.ExitCode)"
+    }
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($symbol in $required) {
+        $match = [regex]::Match($dllDump.Text, ('(?m)^.*\b{0}\b.*$' -f [regex]::Escape($symbol)))
+        if ($match.Success) {
+            Write-Host ("export ok: {0}" -f $match.Value.Trim())
+        }
+        else {
+            Write-Host ("export MISSING: {0}" -f $symbol)
+            $missing.Add($symbol) | Out-Null
+        }
+    }
+
+    $lib = Join-GorkRequiredPath -Base $OutDir -Child 'lib\WebKit2.lib' -Name 'OutDir'
+    if (Test-GorkFsPath $lib) {
+        Write-Host "=== dumpbin WebKit2.lib $lib ==="
+        $libDump = Get-GorkDumpbinText -Dumpbin $dumpbin -ArgumentList @('/exports', $lib)
+        if ($libDump.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($libDump.Text)) {
+            $libDump = Get-GorkDumpbinText -Dumpbin $dumpbin -ArgumentList @('/symbols', $lib)
+        }
+        if ($libDump.ExitCode -ne 0) {
+            throw "dumpbin failed for $lib with exit $($libDump.ExitCode)"
+        }
+        foreach ($symbol in $required) {
+            $match = [regex]::Match($libDump.Text, ('(?m)^.*\b{0}\b.*$' -f [regex]::Escape($symbol)))
+            if ($match.Success) {
+                Write-Host ("lib symbol ok: {0}" -f $match.Value.Trim())
+            }
+            else {
+                Write-Host ("lib symbol MISSING: {0}" -f $symbol)
+                if (-not $missing.Contains($symbol)) { $missing.Add($symbol) | Out-Null }
+            }
+        }
+    }
+    else {
+        Write-Host "lib\WebKit2.lib not present; DLL export check is authoritative"
+    }
+
+    if ($missing.Count -gt 0) {
+        throw ("WebKit SDK is missing required content-extension exports: {0}" -f ($missing -join ', '))
+    }
+    Write-Host "All required content-extension C APIs are exported."
+}
+
 function Resolve-GorkNinja {
     # Prefer Visual Studio's bundled ninja.exe over PATH / Chocolatey shims.
     $vsNinja = @(
@@ -362,6 +654,9 @@ else {
     git -C $webkitSrc checkout --force FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw "git checkout WebKit $ref failed" }
 
+    Assert-GorkContentExtensionsSource -WebKitSrc $webkitSrc
+    Repair-GorkWindowsContentExtensionsCompile -WebKitSrc $webkitSrc
+
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir
         if ($LASTEXITCODE -ne 0) { throw "git clone WebKitRequirements failed" }
@@ -390,6 +685,7 @@ else {
         '-DVCPKG_TARGET_TRIPLET=x64-windows-webkit',
         "-DVCPKG_MANIFEST_FEATURES=$($pin.vcpkg_manifest_features)",
         '-DENABLE_EXPERIMENTAL_FEATURES=ON',
+        '-DENABLE_CONTENT_EXTENSIONS=ON',
         '-DUSE_SKIA=ON',
         '-DENABLE_MINIBROWSER=ON',
         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',
@@ -398,6 +694,7 @@ else {
         '-DCMAKE_CXX_FLAGS=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'
     )
     $null = Invoke-Native -File 'cmake' -ArgumentList $cmakeArgs -WorkingDirectory $webkitSrc
+    Assert-GorkCMakeContentExtensionsEnabled -BuildRoot $buildRoot
     Write-GorkDiskFree -Stage 'after configure'
 
     $canaryRel = 'Source/JavaScriptCore/CMakeFiles/LLIntSettingsExtractor.dir/llint/LLIntSettingsExtractor.cpp.obj'
@@ -503,6 +800,17 @@ else {
 # Strip PDBs from the published SDK.
 if (Test-GorkFsPath $OutDir) {
     Get-ChildItem -LiteralPath $OutDir -Recurse -Filter '*.pdb' -ErrorAction SilentlyContinue | Remove-Item -Force
+}
+
+$stagedWebKit2ForVerify = Join-GorkRequiredPath -Base $OutDir -Child 'bin\WebKit2.dll' -Name 'OutDir'
+if (-not (Test-GorkFsPath $stagedWebKit2ForVerify)) {
+    throw "Staged SDK is missing bin\WebKit2.dll"
+}
+Assert-GorkWebKitContentExtensionExports -OutDir $OutDir
+
+# Confirm CONTENT_EXTENSIONS guards again before deleting the pinned source.
+if (Test-GorkFsPath $webkitSrc) {
+    Assert-GorkContentExtensionsSource -WebKitSrc $webkitSrc
 }
 
 # Clean intermediates to protect runner disk.

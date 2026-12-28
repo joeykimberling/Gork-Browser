@@ -46,6 +46,7 @@ $manifest = [ordered]@{
     msvc_version   = $info.MsvcVersion
     clang_cl       = $info.ClangCl
     manifest_hash  = $info.ManifestHash
+    enable_content_extensions = $info.EnableContentExtensions
     packaged_at    = (Get-Date).ToString('o')
     image_os       = $env:ImageOS
     image_version  = $env:ImageVersion

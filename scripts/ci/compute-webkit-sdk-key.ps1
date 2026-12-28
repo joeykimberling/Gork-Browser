@@ -48,6 +48,7 @@ Write-Host "WEBKIT_REF=$($info.WebKitRef)"
 Write-Host "MSVC_VERSION=$($info.MsvcVersion)"
 Write-Host "CLANG_CL=$($info.ClangCl)"
 Write-Host "MANIFEST_HASH=$($info.ManifestHash)"
+Write-Host "ENABLE_CONTENT_EXTENSIONS=$($info.EnableContentExtensions)"
 Write-Host "SDK_KEY=$($info.Key)"
 Write-Host "RELEASE_TAG=$($info.ReleaseTag)"
 Write-Host "ASSET_NAME=$($info.AssetName)"
@@ -56,6 +57,7 @@ Write-GorkOutput -Name 'webkit_ref' -Value $info.WebKitRef
 Write-GorkOutput -Name 'msvc_version' -Value $info.MsvcVersion
 Write-GorkOutput -Name 'clang_cl' -Value $info.ClangCl
 Write-GorkOutput -Name 'manifest_hash' -Value $info.ManifestHash
+Write-GorkOutput -Name 'enable_content_extensions' -Value $info.EnableContentExtensions
 Write-GorkOutput -Name 'sdk_key' -Value $info.Key
 Write-GorkOutput -Name 'release_tag' -Value $info.ReleaseTag
 Write-GorkOutput -Name 'asset_name' -Value $info.AssetName

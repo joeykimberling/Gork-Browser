@@ -1483,6 +1483,9 @@ impl App {
         }
         self.loading = true;
         if let Some(id) = self.session.active {
+            if self.session.media_tab == Some(id) {
+                self.clear_media_tab();
+            }
             let _ = self.ensure_tab_view(id, url);
             if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
                 let live = if backend.view_is_sleeping(view.0) {
@@ -3507,7 +3510,7 @@ impl App {
                             .map(|tab| tab.id)
                             .collect();
                         for other in others {
-                            self.destroy_tab_view(other);
+                            self.unload_tab_ui(other);
                         }
                         self.mark_session_dirty();
                     }

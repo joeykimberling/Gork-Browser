@@ -46,10 +46,9 @@ pub fn site_origin(url: &str) -> Option<SiteOrigin> {
     }
     let (scheme, rest, default_port) = if let Some(rest) = strip_scheme(trimmed, "https://") {
         ("https", rest, 443u16)
-    } else if let Some(rest) = strip_scheme(trimmed, "http://") {
-        ("http", rest, 80u16)
     } else {
-        return None;
+        let rest = strip_scheme(trimmed, "http://")?;
+        ("http", rest, 80u16)
     };
     parse_authority(scheme, rest, default_port)
 }

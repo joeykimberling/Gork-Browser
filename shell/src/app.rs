@@ -178,6 +178,8 @@ struct App {
     callback_ctxs: HashMap<TabId, *mut ViewCallbackCtx>,
     glance_view: Option<ViewHandleWrap>,
     glance_ctx: *mut ViewCallbackCtx,
+    glance_container: String,
+    glance_private: bool,
     glance_chrome: Option<GlanceChrome>,
     split_dragging: bool,
     split_drag_vertical: bool,
@@ -257,6 +259,7 @@ const WM_MEDIA_EVENT: u32 = 0x8020;
 
 struct GlanceRequestPayload {
     url: String,
+    view: usize,
 }
 
 struct MediaEventPayload {
@@ -505,6 +508,8 @@ impl App {
             callback_ctxs: HashMap::new(),
             glance_view: None,
             glance_ctx: ptr::null_mut(),
+            glance_container: String::new(),
+            glance_private: false,
             glance_chrome: None,
             split_dragging: false,
             split_drag_vertical: true,
@@ -1927,11 +1932,13 @@ impl App {
                 }
                 "stop" => self.cancel_ask_stream(),
                 "clear" => {
+                    self.cancel_ask_stream();
                     if let Some(id) = self.session.active {
                         self.ask_memory.clear_tab(id);
                     }
                     self.ask_gork.response.clear();
-                    self.refresh_ask_gork_ui();
+                    self.ask_gork.status.clear();
+                    self.push_ask_gork_state();
                 }
                 _ => {}
             },
@@ -2909,13 +2916,39 @@ impl App {
         }
     }
 
-    fn open_glance_url(&mut self, url: &str) {
-        if !gork_core_types::tabs::GlancePreview::url_allowed(url) {
-            return;
+    fn container_for_view(&self, view: usize) -> String {
+        for (tab_id, handle) in &self.views {
+            if handle.0.as_raw() as usize == view {
+                if let Some(tab) = self.session.tab(*tab_id) {
+                    return tab.container_id.clone();
+                }
+            }
         }
-        self.session.open_glance(Some(url));
+        self.session
+            .active_tab()
+            .map(|tab| tab.container_id.clone())
+            .unwrap_or_else(|| "personal".into())
+    }
+
+    fn glance_profile_matches(&self, container_id: &str) -> bool {
+        self.glance_view.is_some()
+            && self.glance_container == container_id
+            && self.glance_private == self.persistence.private_window
+    }
+
+    fn present_glance(&mut self, url: &str, container_id: &str) {
+        if let Some(glance) = self.session.glance.as_mut() {
+            glance.container_id = container_id.to_string();
+        }
         if self.glance_chrome.is_none() {
             self.glance_chrome = GlanceChrome::create(self.hwnd).ok();
+        }
+        if self.glance_view.is_some() && !self.glance_profile_matches(container_id) {
+            if let (Some(backend), Some(view)) = (&self.backend, self.glance_view.take()) {
+                backend.destroy_view(view.0);
+            }
+            self.drop_glance_ctx();
+            self.glance_container.clear();
         }
         if self.glance_view.is_none() {
             let _ = self.ensure_glance_view(url);
@@ -2924,6 +2957,15 @@ impl App {
         }
         self.layout_children();
         self.painter.discard();
+    }
+
+    fn open_glance_url(&mut self, url: &str, source_view: usize) {
+        if !gork_core_types::tabs::GlancePreview::url_allowed(url) {
+            return;
+        }
+        let container = self.container_for_view(source_view);
+        self.session.open_glance(Some(url));
+        self.present_glance(url, &container);
     }
 
     fn split_glance_with_current(&mut self) {
@@ -2993,16 +3035,12 @@ impl App {
             .as_ref()
             .map(|g| g.url.clone())
             .unwrap_or_else(|| "https://kagi.com".into());
-        if self.glance_chrome.is_none() {
-            self.glance_chrome = GlanceChrome::create(self.hwnd).ok();
-        }
-        if self.glance_view.is_none() {
-            let _ = self.ensure_glance_view(&url);
-        } else if let (Some(backend), Some(view)) = (&self.backend, self.glance_view) {
-            let _ = backend.load_url(view.0, &url);
-        }
-        self.layout_children();
-        self.painter.discard();
+        let container = self
+            .session
+            .active_tab()
+            .map(|tab| tab.container_id.clone())
+            .unwrap_or_else(|| "personal".into());
+        self.present_glance(&url, &container);
     }
 
     fn ensure_glance_view(&mut self, url: &str) -> Result<(), String> {
@@ -3024,19 +3062,19 @@ impl App {
             on_loading_changed: Some(on_loading_changed),
             user: ctx as *mut _,
         };
+        let container = self
+            .session
+            .glance
+            .as_ref()
+            .map(|glance| glance.container_id.clone())
+            .or_else(|| {
+                self.session
+                    .active_tab()
+                    .map(|tab| tab.container_id.clone())
+            })
+            .unwrap_or_else(|| "personal".into());
         let created = {
             let backend = self.backend.as_ref().expect("backend");
-            let container = self
-                .session
-                .glance
-                .as_ref()
-                .map(|glance| glance.container_id.clone())
-                .or_else(|| {
-                    self.session
-                        .active_tab()
-                        .map(|tab| tab.container_id.clone())
-                })
-                .unwrap_or_else(|| "personal".into());
             unsafe {
                 backend.create_view_ex(
                     self.hwnd.0 as *mut _,
@@ -3055,6 +3093,8 @@ impl App {
                         .store(view.as_raw() as usize, Ordering::SeqCst);
                 }
                 self.glance_view = Some(ViewHandleWrap(view));
+                self.glance_container = container;
+                self.glance_private = self.persistence.private_window;
                 Ok(())
             }
             Err(err) => {
@@ -3078,6 +3118,8 @@ impl App {
             backend.destroy_view(view.0);
         }
         self.drop_glance_ctx();
+        self.glance_container.clear();
+        self.glance_private = false;
         if let Some(chrome) = self.glance_chrome.take() {
             chrome.destroy();
         }
@@ -5893,7 +5935,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LOADING_CHANGED => {
             let loading = wparam.0 != 0;
             let tab_id = TabId(lparam.0 as u64);
-            if tab_id.0 == GLANCE_CALLBACK_TAB_ID || tab_id.0 == ASK_GORK_CALLBACK_TAB_ID {
+            if tab_id.0 == ASK_GORK_CALLBACK_TAB_ID {
+                if !loading {
+                    app.push_ask_gork_state();
+                }
+                LRESULT(0)
+            } else if tab_id.0 == GLANCE_CALLBACK_TAB_ID {
                 LRESULT(0)
             } else {
                 if app.session.set_tab_loading(tab_id, loading)
@@ -5933,7 +5980,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_GLANCE_REQUEST => {
             if lparam.0 != 0 {
                 let payload = Box::from_raw(lparam.0 as *mut GlanceRequestPayload);
-                app.open_glance_url(&payload.url);
+                app.open_glance_url(&payload.url, payload.view);
             }
             LRESULT(0)
         }
@@ -6254,7 +6301,10 @@ unsafe extern "C" fn on_glance_request(
     }
     let ctx = &*(user as *const Phase9Ctx);
     let text = std::ffi::CStr::from_ptr(url).to_string_lossy().into_owned();
-    let boxed = Box::into_raw(Box::new(GlanceRequestPayload { url: text }));
+    let boxed = Box::into_raw(Box::new(GlanceRequestPayload {
+        url: text,
+        view: _view as usize,
+    }));
     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
         ctx.hwnd,
         WM_GLANCE_REQUEST,

@@ -4,15 +4,34 @@ use std::fs;
 use std::path::Path;
 
 use gork_security::{
-    format_zone_identifier, motw_should_apply, ClientCertSessionCache, HstsStore,
-    HttpsFirstSession, PermissionStore,
+    format_zone_identifier, motw_should_apply, ClientCertInfo, ClientCertSessionCache, HstsStore,
+    HttpsFirstSession, PermissionKind, PermissionStore,
 };
+
+#[derive(Debug, Clone)]
+pub enum PendingSecurityUi {
+    None,
+    Interstitial {
+        allow_http: bool,
+        http_url: String,
+    },
+    Certs {
+        origin: String,
+        certs: Vec<ClientCertInfo>,
+    },
+    Permission {
+        origin: String,
+        kind: PermissionKind,
+        request_id: u64,
+    },
+}
 
 pub struct SecurityRuntime {
     pub hsts: HstsStore,
     pub permissions: PermissionStore,
     pub https_session: HttpsFirstSession,
     pub cert_cache: ClientCertSessionCache,
+    pub pending: PendingSecurityUi,
 }
 
 impl SecurityRuntime {
@@ -26,6 +45,7 @@ impl SecurityRuntime {
             permissions: PermissionStore::load(user_data_dir, private_window),
             https_session: HttpsFirstSession::default(),
             cert_cache: ClientCertSessionCache::default(),
+            pending: PendingSecurityUi::None,
         }
     }
 
@@ -44,12 +64,4 @@ pub fn write_motw(path: &str, download_url: &str, referrer: &str, private_window
     };
     let ads = format!("{path}:Zone.Identifier");
     let _ = fs::write(ads, body);
-}
-
-pub fn write_interstitial(user_data_dir: &Path, name: &str, html: &str) -> String {
-    let dir = user_data_dir.join("ui");
-    let _ = fs::create_dir_all(&dir);
-    let path = dir.join(name);
-    let _ = fs::write(&path, html);
-    crate::ui_assets::file_url(&path)
 }

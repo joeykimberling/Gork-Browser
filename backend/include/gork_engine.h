@@ -147,6 +147,13 @@ GORK_ENGINE_API int GorkEngineSecurityRespond(
     uint64_t request_id,
     int decision,
     const char* extra_utf8);
+GORK_ENGINE_API int GorkEngineLoadHtml(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8);
+GORK_ENGINE_API void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8);
+GORK_ENGINE_API void GorkEngineClearHttpHosts(GorkEngine* engine);
 
 #ifdef __cplusplus
 }

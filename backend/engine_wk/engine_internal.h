@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct EngineView {
@@ -88,6 +89,13 @@ struct GorkEngine {
     GorkEngineSecurityFn security_cb = nullptr;
     void* security_user = nullptr;
     uint64_t next_security_id = 1;
+    std::unordered_set<std::string> http_bypass_hosts;
+    struct PendingPermissionRequest {
+        GorkHwnd view = nullptr;
+        int kind = 0;
+        void* request = nullptr;
+    };
+    std::unordered_map<uint64_t, PendingPermissionRequest> pending_permissions;
     GorkEngineJsResultFn js_result_cb = nullptr;
     void* js_result_user = nullptr;
     GorkEngineScriptMessageFn script_message_cb = nullptr;
@@ -175,3 +183,10 @@ int engine_security_respond(
     uint64_t request_id,
     int decision,
     const char* extra_utf8);
+int engine_load_native_html(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8);
+void engine_allow_http_host(GorkEngine* engine, const char* host_utf8);
+void engine_clear_http_hosts(GorkEngine* engine);

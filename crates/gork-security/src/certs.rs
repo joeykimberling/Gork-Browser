@@ -59,6 +59,19 @@ pub fn cert_matches_request(cert: &ClientCertInfo, filter: &ClientCertFilter) ->
     true
 }
 
+pub fn cert_by_thumbprint<'a>(
+    certs: &'a [ClientCertInfo],
+    sha1: &str,
+) -> Option<&'a ClientCertInfo> {
+    let wanted = sha1.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    certs
+        .iter()
+        .find(|cert| cert.sha1.trim().eq_ignore_ascii_case(&wanted))
+}
+
 pub fn eku_allows_client_auth(oids: &[String]) -> bool {
     oids.is_empty() || oids.iter().any(|oid| oid == CLIENT_AUTH_EKU)
 }

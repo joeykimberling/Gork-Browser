@@ -754,4 +754,40 @@ int gork_backend_security_respond(
     return fn(backend->engine, request_id, decision, extra_utf8);
 }
 
+int gork_backend_load_html(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    if (!backend || !backend->engine || !html_utf8)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, const char*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineLoadHtml"));
+    if (!fn)
+        return 0;
+    note_user_activity(backend);
+    return fn(backend->engine, backend->resolve(view), html_utf8, base_url_utf8);
+}
+
+void gork_backend_allow_http_host(GorkBackend* backend, const char* host_utf8)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineAllowHttpHost"));
+    if (fn)
+        fn(backend->engine, host_utf8);
+}
+
+void gork_backend_clear_http_hosts(GorkBackend* backend)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineClearHttpHosts"));
+    if (fn)
+        fn(backend->engine);
+}
+
 }  // extern "C"

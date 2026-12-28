@@ -3,14 +3,16 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gork_security::{
-    bundled_hsts_preload, cert_matches_request, cert_picker_html, cookie_policy_allows_third_party,
-    filter_client_certificates, format_zone_identifier, html_has_strict_csp, https_fallback_html,
-    https_first_exempt_host, inject_strict_csp, is_risky_download, motw_should_apply,
-    navigation_decision, parse_sts_header, permission_prompt_html, popup_allowed,
-    sanitize_motw_url, tls_interstitial_html, upgrade_http_url, ClientCertFilter, ClientCertInfo,
-    ClientCertSessionCache, CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession,
-    NavigationDecision, NavigationRequest, PermissionDecision, PermissionKind, PermissionStore,
-    PopupDecision, CLIENT_AUTH_EKU,
+    bundled_hsts_preload, cert_by_thumbprint, cert_matches_request, cert_picker_html,
+    cookie_policy_allows_third_party, encode_permission_event, filter_client_certificates,
+    format_zone_identifier, html_has_strict_csp, https_fallback_html, https_first_exempt_host,
+    https_http_fallback_allowed, inject_strict_csp, is_risky_download, motw_should_apply,
+    navigation_decision, parse_permission_event, parse_sts_header, permission_prompt_html,
+    popup_allowed, rewrite_http_to_https, sanitize_motw_url, tls_interstitial_html,
+    upgrade_http_url, ClientCertFilter, ClientCertInfo, ClientCertSessionCache,
+    CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession, NavigationDecision,
+    NavigationRequest, PermissionDecision, PermissionKind, PermissionStore, PopupDecision,
+    CLIENT_AUTH_EKU,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -137,6 +139,37 @@ fn https_first_session_bypass_is_origin_scoped_and_cleared() {
 }
 
 #[test]
+fn hsts_overrides_session_http_bypass() {
+    let mut session = HttpsFirstSession::default();
+    session.allow_http_this_session("http://github.com/login");
+    match upgrade_http_url("http://github.com/login", true, &session, true) {
+        HttpsFirstDecision::Upgrade { to, .. } => assert_eq!(to, "https://github.com/login"),
+        other => panic!("HSTS must beat session bypass: {other:?}"),
+    }
+    assert!(!https_http_fallback_allowed(true, true, false));
+    assert!(!https_http_fallback_allowed(false, false, false));
+    assert!(!https_http_fallback_allowed(false, true, true));
+    assert!(https_http_fallback_allowed(false, true, false));
+}
+
+#[test]
+fn rewrite_http_to_https_trims_leading_whitespace() {
+    assert_eq!(
+        rewrite_http_to_https("  http://example.com/path"),
+        "https://example.com/path"
+    );
+    match upgrade_http_url(
+        "\thttp://example.com/path",
+        true,
+        &HttpsFirstSession::default(),
+        false,
+    ) {
+        HttpsFirstDecision::Upgrade { to, .. } => assert_eq!(to, "https://example.com/path"),
+        other => panic!("trimmed HTTP should upgrade: {other:?}"),
+    }
+}
+
+#[test]
 fn hsts_matches_include_subdomains_expiry_and_preload() {
     let mut store = HstsStore::with_preload();
     assert!(store.requires_https("github.com", 10));
@@ -157,6 +190,11 @@ fn hsts_matches_include_subdomains_expiry_and_preload() {
     assert_eq!(parsed.max_age, 31_536_000);
     assert!(parsed.include_subdomains);
     assert!(!bundled_hsts_preload().is_empty());
+    assert!(bundled_hsts_preload()
+        .iter()
+        .all(|entry| entry.host.contains('.')));
+    assert!(!store.requires_https("random.gov", 10));
+    assert!(!store.requires_https("army.mil", 10));
 }
 
 #[test]
@@ -245,6 +283,25 @@ fn client_cert_filter_checks_dates_eku_key_and_dn() {
 }
 
 #[test]
+fn client_cert_selection_matches_sha1_thumbprint() {
+    let mut first = sample_cert();
+    first.sha1 = "aabbcc".into();
+    let mut second = sample_cert();
+    second.sha1 = "ddeeff".into();
+    second.subject_cn = "Other".into();
+    let filtered = filter_client_certificates(
+        &[first.clone(), second.clone()],
+        &ClientCertFilter {
+            now_unix: 1_500,
+            ..ClientCertFilter::default()
+        },
+    );
+    let picked = cert_by_thumbprint(&filtered, "DDEEFF").expect("thumbprint match");
+    assert_eq!(picked.subject_cn, "Other");
+    assert!(cert_by_thumbprint(&filtered, "missing").is_none());
+}
+
+#[test]
 fn client_cert_session_cache_isolates_private_windows() {
     let mut cache = ClientCertSessionCache::default();
     cache.remember("https://marine.example", "aaa", false);
@@ -296,6 +353,69 @@ fn navigation_lock_blocks_web_to_internal_and_allows_ui_actions() {
         }),
         NavigationDecision::Allow
     );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "data:text/html,hi",
+            target_url: "gork-ui://settings/save",
+            is_main_frame: true,
+            is_popup: false,
+        }),
+        NavigationDecision::BlockInternal
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "about:blank",
+            target_url: "gork-ui://interstitial/continue-http",
+            is_main_frame: true,
+            is_popup: true,
+        }),
+        NavigationDecision::BlockInternal
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "file:///C:/Windows/notepad.exe",
+            target_url: "gork-ui://certs/select?thumb=aa",
+            is_main_frame: true,
+            is_popup: false,
+        }),
+        NavigationDecision::BlockInternal
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "",
+            target_url: "  gork-ui://permission/allow",
+            is_main_frame: true,
+            is_popup: false,
+        }),
+        NavigationDecision::BlockInternal
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "https://evil.example/",
+            target_url: "  file:///C:/secret.txt",
+            is_main_frame: false,
+            is_popup: true,
+        }),
+        NavigationDecision::BlockInternal
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "file:///C:/Users/me/AppData/Local/GorkBrowser/ui/settings.html",
+            target_url: "gork-ui://settings/close",
+            is_main_frame: true,
+            is_popup: false,
+        }),
+        NavigationDecision::HandleGorkUi
+    );
+    assert_eq!(
+        navigation_decision(&NavigationRequest {
+            current_url: "gork-ui://interstitial/",
+            target_url: "gork-ui://interstitial/back",
+            is_main_frame: true,
+            is_popup: false,
+        }),
+        NavigationDecision::HandleGorkUi
+    );
 }
 
 #[test]
@@ -329,6 +449,26 @@ fn permission_store_is_origin_scoped_and_skips_private_disk() {
     let private = PermissionStore::load(&dir, true);
     assert!(private.origins.is_empty());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn permission_event_encodes_kind_origin_and_request_id() {
+    let encoded = encode_permission_event("geolocation", "https://maps.example/path", 42);
+    let (kind, origin, id) = parse_permission_event(&encoded).expect("payload");
+    assert_eq!(kind, PermissionKind::Geolocation);
+    assert_eq!(origin, "https://maps.example/path");
+    assert_eq!(id, 42);
+    let encoded = encode_permission_event("notification", "https://news.example", 7);
+    assert_eq!(
+        parse_permission_event(&encoded).unwrap().0,
+        PermissionKind::Notifications
+    );
+    let encoded = encode_permission_event("microphone", "https://meet.example", 9);
+    assert_eq!(
+        parse_permission_event(&encoded).unwrap().0,
+        PermissionKind::Microphone
+    );
+    assert!(parse_permission_event("https://example.com").is_none());
 }
 
 #[test]
@@ -383,6 +523,7 @@ fn bundled_ui_html_includes_strict_csp() {
     assert!(html_has_strict_csp(&cert_picker_html(
         "https://marine.example",
         &[(
+            "aabbcc".into(),
             "Jane Doe".into(),
             "DOD CA".into(),
             "2027-01-01".into(),

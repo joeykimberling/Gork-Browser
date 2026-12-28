@@ -246,6 +246,7 @@ struct App {
     find_tab: Option<TabId>,
     persistence: gork_core_types::PersistencePolicy,
     security: crate::security_runtime::SecurityRuntime,
+    https_first_upgrades: HashMap<TabId, String>,
     containers: gork_core_types::ContainerStore,
     never_save: gork_core_types::NeverSaveStore,
     save_login_ui: Option<crate::save_login_ui::SaveLoginPopup>,
@@ -642,6 +643,7 @@ impl App {
                 &user_data_dir,
                 private_window,
             ),
+            https_first_upgrades: HashMap::new(),
             persistence: if private_window {
                 gork_core_types::PersistencePolicy::private()
             } else {
@@ -1724,16 +1726,27 @@ impl App {
             .security
             .hsts
             .requires_https(&host, gork_security::hsts::now_unix());
-        let decided = match gork_security::upgrade_http_url(
+        let decided = gork_security::upgrade_http_url(
             url,
             self.settings.https_first,
             &self.security.https_session,
             hsts,
-        ) {
+        );
+        let decided_url = match &decided {
             gork_security::HttpsFirstDecision::Navigate(next)
-            | gork_security::HttpsFirstDecision::Upgrade { to: next, .. } => next,
+            | gork_security::HttpsFirstDecision::Upgrade { to: next, .. } => next.clone(),
         };
-        let url = decided.as_str();
+        if let Some(id) = self.session.active {
+            match &decided {
+                gork_security::HttpsFirstDecision::Upgrade { from, .. } => {
+                    self.https_first_upgrades.insert(id, from.clone());
+                }
+                gork_security::HttpsFirstDecision::Navigate(_) => {
+                    self.https_first_upgrades.remove(&id);
+                }
+            }
+        }
+        let url = decided_url.as_str();
         if let Some(tab) = self.session.active_tab_mut() {
             tab.url = url.to_string();
             tab.title = url.to_string();
@@ -1933,8 +1946,12 @@ impl App {
             return;
         }
         let _ = write_bundled_ui(&self.user_data_dir);
-        let boot =
-            crate::settings_ui::boot_script(&self.user_data_dir, &self.settings, self.theme.dark);
+        let boot = crate::settings_ui::boot_script(
+            &self.user_data_dir,
+            &self.settings,
+            self.theme.dark,
+            &self.security.permissions,
+        );
         let url = settings_page_url(&self.user_data_dir, &boot);
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
@@ -2030,16 +2047,25 @@ impl App {
         let Some((host, action, pairs)) = parse_gork_ui(url) else {
             return;
         };
-        if host == "interstitial" {
-            self.handle_interstitial_action(&action);
-            return;
-        }
-        if host == "permission" {
-            self.handle_permission_action(&action);
-            return;
-        }
-        if host == "certs" {
-            self.handle_cert_action(&action, &pairs);
+        if host == "interstitial" || host == "permission" || host == "certs" {
+            if !gork_core_types::gork_ui_sender_allowed(&host, self.gork_ui_sender(view)) {
+                return;
+            }
+            match (host.as_str(), &self.security.pending) {
+                (
+                    "interstitial",
+                    crate::security_runtime::PendingSecurityUi::Interstitial { .. },
+                ) => {
+                    self.handle_interstitial_action(&action);
+                }
+                ("permission", crate::security_runtime::PendingSecurityUi::Permission { .. }) => {
+                    self.handle_permission_action(&action);
+                }
+                ("certs", crate::security_runtime::PendingSecurityUi::Certs { .. }) => {
+                    self.handle_cert_action(&action, &pairs);
+                }
+                _ => {}
+            }
             return;
         }
         if !gork_core_types::gork_ui_sender_allowed(&host, self.gork_ui_sender(view)) {
@@ -2064,6 +2090,7 @@ impl App {
                                 &self.user_data_dir,
                                 &self.settings,
                                 self.theme.dark,
+                                &self.security.permissions,
                             );
                             let next = settings_page_url(&self.user_data_dir, &boot);
                             if let Some(backend) = &self.backend {
@@ -2119,65 +2146,102 @@ impl App {
                 }
             }
             "continue-http" => {
-                if let Some(tab) = self.session.active_tab() {
-                    let http = tab.url.replacen("https://", "http://", 1);
-                    self.security.https_session.allow_http_this_session(&http);
-                    self.navigate_to(&http);
+                let crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http,
+                    http_url,
+                } = self.security.pending.clone()
+                else {
+                    return;
+                };
+                if !allow_http {
+                    return;
                 }
+                let host = gork_core_types::site_origin(&http_url)
+                    .map(|origin| origin.host)
+                    .unwrap_or_default();
+                if self
+                    .security
+                    .hsts
+                    .requires_https(&host, gork_security::hsts::now_unix())
+                {
+                    return;
+                }
+                self.security
+                    .https_session
+                    .allow_http_this_session(&http_url);
+                if let Some(backend) = &self.backend {
+                    backend.allow_http_host(&host);
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::None;
+                self.navigate_to(&http_url);
             }
             _ => {}
         }
     }
 
     fn handle_permission_action(&mut self, action: &str) {
-        let Some(tab) = self.session.active_tab() else {
+        let crate::security_runtime::PendingSecurityUi::Permission {
+            origin,
+            kind,
+            request_id,
+        } = self.security.pending.clone()
+        else {
             return;
         };
-        let origin = tab.url.clone();
         let decision = if action == "allow" {
             gork_security::PermissionDecision::Allow
         } else {
             gork_security::PermissionDecision::Deny
         };
-        self.security.permissions.remember(
-            &origin,
-            gork_security::PermissionKind::Camera,
-            decision,
-        );
+        self.finish_permission_decision(&origin, kind, request_id, decision);
+    }
+
+    fn finish_permission_decision(
+        &mut self,
+        origin: &str,
+        kind: gork_security::PermissionKind,
+        request_id: u64,
+        decision: gork_security::PermissionDecision,
+    ) {
+        self.security.permissions.remember(origin, kind, decision);
         let _ = self
             .security
             .permissions
             .save(&self.user_data_dir, self.persistence.private_window);
+        if let Some(backend) = &self.backend {
+            let allow = i32::from(decision == gork_security::PermissionDecision::Allow);
+            let _ = backend.security_respond(request_id, allow, "");
+        }
+        self.security.pending = crate::security_runtime::PendingSecurityUi::None;
     }
 
     fn handle_cert_action(&mut self, action: &str, pairs: &[(String, String)]) {
         if action == "cancel" {
+            self.security.pending = crate::security_runtime::PendingSecurityUi::None;
             return;
         }
         if action == "select" {
-            let index = crate::ui_assets::query_get(pairs, "index")
-                .parse::<usize>()
-                .unwrap_or(0);
-            let certs = gork_certs::enumerate_personal_client_certificates();
-            if let (Some(tab), Some(cert)) = (self.session.active_tab(), certs.get(index)) {
+            let thumb = crate::ui_assets::query_get(pairs, "thumb");
+            let crate::security_runtime::PendingSecurityUi::Certs { origin, certs } =
+                self.security.pending.clone()
+            else {
+                return;
+            };
+            if let Some(cert) = gork_security::cert_by_thumbprint(&certs, thumb) {
                 self.security.cert_cache.remember(
-                    &tab.url,
+                    &origin,
                     &cert.sha1,
                     self.persistence.private_window,
                 );
             }
+            self.security.pending = crate::security_runtime::PendingSecurityUi::None;
         }
     }
 
-    fn show_security_interstitial(&mut self, html: String) {
-        let url = crate::security_runtime::write_interstitial(
-            &self.user_data_dir,
-            "interstitial-live.html",
-            &html,
-        );
+    fn show_security_interstitial(&mut self, html: String, base_url: &str) {
         if let Some(id) = self.session.active {
             if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
-                let _ = backend.load_url(view.0, &url);
+                let _ = backend.load_html(view.0, &html, base_url);
             }
         }
     }
@@ -2708,6 +2772,7 @@ impl App {
                     .iter()
                     .map(|cert| {
                         (
+                            cert.sha1.clone(),
                             cert.subject_cn.clone(),
                             cert.issuer_cn.clone(),
                             cert.not_after_unix.to_string(),
@@ -2715,29 +2780,129 @@ impl App {
                         )
                     })
                     .collect();
-                self.show_security_interstitial(gork_security::cert_picker_html(payload, &rows));
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Certs {
+                    origin: payload.to_string(),
+                    certs,
+                };
+                self.show_security_interstitial(
+                    gork_security::cert_picker_html(payload, &rows),
+                    "gork-ui://certs/",
+                );
             }
             2 => {
-                self.show_security_interstitial(gork_security::permission_prompt_html(
-                    payload,
-                    "camera / microphone / location / notifications",
-                ));
+                let Some((kind, origin, request_id)) =
+                    gork_security::parse_permission_event(payload)
+                else {
+                    return;
+                };
+                if let Some(decision) = self.security.permissions.decision(&origin, kind) {
+                    self.finish_permission_decision(&origin, kind, request_id, decision);
+                    if payload.starts_with("user-media\n") {
+                        self.security.permissions.remember(
+                            &origin,
+                            gork_security::PermissionKind::Microphone,
+                            decision,
+                        );
+                    }
+                    return;
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Permission {
+                    origin: origin.clone(),
+                    kind,
+                    request_id,
+                };
+                let allow = if self.args.qa_mode {
+                    false
+                } else {
+                    prompt_site_permission(self.hwnd, &origin, kind.as_str())
+                };
+                let decision = if allow {
+                    gork_security::PermissionDecision::Allow
+                } else {
+                    gork_security::PermissionDecision::Deny
+                };
+                self.finish_permission_decision(&origin, kind, request_id, decision);
+                if payload.starts_with("user-media\n") {
+                    self.security.permissions.remember(
+                        &origin,
+                        gork_security::PermissionKind::Microphone,
+                        decision,
+                    );
+                    let _ = self
+                        .security
+                        .permissions
+                        .save(&self.user_data_dir, self.persistence.private_window);
+                }
             }
             3 => {
-                self.show_security_interstitial(gork_security::tls_interstitial_html(
-                    payload,
-                    "The certificate could not be validated.",
-                    "",
-                    "",
-                    "",
-                ));
+                if let Some(id) = self.session.active {
+                    self.https_first_upgrades.remove(&id);
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http: false,
+                    http_url: String::new(),
+                };
+                self.show_security_interstitial(
+                    gork_security::tls_interstitial_html(
+                        payload,
+                        "The certificate could not be validated.",
+                        "",
+                        "",
+                        "",
+                    ),
+                    "gork-ui://interstitial/",
+                );
             }
             4 => {
+                if matches!(
+                    self.security.pending,
+                    crate::security_runtime::PendingSecurityUi::Interstitial {
+                        allow_http: false,
+                        ..
+                    }
+                ) {
+                    return;
+                }
                 let http = payload.replacen("https://", "http://", 1);
-                self.show_security_interstitial(gork_security::https_fallback_html(&http));
+                let host = gork_core_types::site_origin(payload)
+                    .map(|origin| origin.host)
+                    .unwrap_or_default();
+                let hsts = self
+                    .security
+                    .hsts
+                    .requires_https(&host, gork_security::hsts::now_unix());
+                let upgraded = self
+                    .session
+                    .active
+                    .is_some_and(|id| self.https_first_upgrades.contains_key(&id));
+                let allow_http = gork_security::https_http_fallback_allowed(hsts, upgraded, false);
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http,
+                    http_url: http.clone(),
+                };
+                self.show_security_interstitial(
+                    gork_security::https_fallback_html_with_http(&http, allow_http),
+                    "gork-ui://interstitial/",
+                );
             }
             5 => {
-                // The engine only emits this event after the popup policy allows it.
+                let current = self
+                    .session
+                    .active_tab()
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                if gork_security::navigation_decision(&gork_security::NavigationRequest {
+                    current_url: &current,
+                    target_url: payload,
+                    is_main_frame: true,
+                    is_popup: true,
+                }) == gork_security::NavigationDecision::BlockInternal
+                {
+                    return;
+                }
+                if gork_security::is_gork_ui(payload) || gork_security::is_file_url(payload) {
+                    return;
+                }
                 self.session.open_tab(payload);
                 self.activate_current_tab();
             }
@@ -5082,6 +5247,9 @@ impl App {
         }
         self.security.cert_cache.clear_all();
         self.security.https_session.clear();
+        if let Some(backend) = &self.backend {
+            backend.clear_http_hosts();
+        }
         self.security
             .persist(&self.user_data_dir, self.persistence.private_window);
         self.close_pip();
@@ -7008,6 +7176,27 @@ unsafe extern "C" fn on_media_event(
         WPARAM(0),
         LPARAM(boxed as isize),
     );
+}
+
+fn prompt_site_permission(owner: HWND, origin: &str, kind: &str) -> bool {
+    let text: Vec<u16> = format!("{origin} wants to use {kind}.\n\nAllow this site?")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = "Site permission"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let answer = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            owner,
+            windows::core::PCWSTR(text.as_ptr()),
+            windows::core::PCWSTR(caption.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_YESNO
+                | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
+        )
+    };
+    answer == windows::Win32::UI::WindowsAndMessaging::IDYES
 }
 
 fn open_download_path_checked(path: &str, reveal: bool) {

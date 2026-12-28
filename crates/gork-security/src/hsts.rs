@@ -185,8 +185,11 @@ pub fn bundled_hsts_preload() -> Vec<HstsEntry> {
         ("mozilla.org", true),
         ("cloudflare.com", true),
         ("paypal.com", true),
-        ("gov", false),
-        ("mil", false),
+        ("irs.gov", true),
+        ("nih.gov", true),
+        ("cdc.gov", true),
+        ("nasa.gov", true),
+        ("login.gov", true),
     ];
     HOSTS
         .iter()

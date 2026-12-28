@@ -50,6 +50,15 @@ pub fn tls_interstitial_html(
 }
 
 pub fn https_fallback_html(http_url: &str) -> String {
+    https_fallback_html_with_http(http_url, true)
+}
+
+pub fn https_fallback_html_with_http(http_url: &str, allow_http: bool) -> String {
+    let continue_http = if allow_http {
+        "<button class=\"primary\" onclick=\"location.href='gork-ui://interstitial/continue-http'\">Continue to HTTP (this session only)</button>"
+    } else {
+        ""
+    };
     page(
         "HTTPS is unavailable",
         &format!(
@@ -57,7 +66,7 @@ pub fn https_fallback_html(http_url: &str) -> String {
              <p>HTTPS-First Mode could not open a secure connection.</p>\
              <p>{url}</p>\
              <p><button onclick=\"location.href='gork-ui://interstitial/back'\">Go Back</button>\
-             <button class=\"primary\" onclick=\"location.href='gork-ui://interstitial/continue-http'\">Continue to HTTP (this session only)</button></p>",
+             {continue_http}</p>",
             url = escape(http_url)
         ),
     )
@@ -77,17 +86,18 @@ pub fn permission_prompt_html(origin: &str, kind: &str) -> String {
     )
 }
 
-pub fn cert_picker_html(origin: &str, rows: &[(String, String, String, bool)]) -> String {
+pub fn cert_picker_html(origin: &str, rows: &[(String, String, String, String, bool)]) -> String {
     let mut list = String::new();
-    for (index, (cn, issuer, expiry, hardware)) in rows.iter().enumerate() {
+    for (sha1, cn, issuer, expiry, hardware) in rows {
         let badge = if *hardware {
             " · Smart Card / Hardware"
         } else {
             ""
         };
         list.push_str(&format!(
-            "<p><button onclick=\"location.href='gork-ui://certs/select?index={index}'\">{cn}</button>\
+            "<p><button onclick=\"location.href='gork-ui://certs/select?thumb={thumb}'\">{cn}</button>\
              <br><span>{issuer} · expires {expiry}{badge}</span></p>",
+            thumb = escape(sha1),
             cn = escape(cn),
             issuer = escape(issuer),
             expiry = escape(expiry),

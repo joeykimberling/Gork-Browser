@@ -206,6 +206,13 @@ GORK_API int gork_backend_security_respond(
     uint64_t request_id,
     int decision,
     const char* extra_utf8);
+GORK_API int gork_backend_load_html(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8);
+GORK_API void gork_backend_allow_http_host(GorkBackend* backend, const char* host_utf8);
+GORK_API void gork_backend_clear_http_hosts(GorkBackend* backend);
 
 #ifdef __cplusplus
 }

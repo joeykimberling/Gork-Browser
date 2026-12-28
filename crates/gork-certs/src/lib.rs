@@ -39,9 +39,10 @@ mod windows_my {
     use windows::Win32::Security::Cryptography::{
         CertCloseStore, CertEnumCertificatesInStore, CertGetCertificateContextProperty,
         CertGetEnhancedKeyUsage, CertGetNameStringW, CertOpenSystemStoreW,
-        CryptAcquireCertificatePrivateKey, NCryptFreeObject, NCryptGetProperty, CERT_CONTEXT,
-        CERT_HASH_PROP_ID, CERT_KEY_SPEC, CERT_NAME_ISSUER_FLAG, CERT_NAME_SIMPLE_DISPLAY_TYPE,
-        CERT_NCRYPT_KEY_SPEC, CRYPT_ACQUIRE_FLAGS, CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, CTL_USAGE,
+        CryptAcquireCertificatePrivateKey, CryptReleaseContext, NCryptFreeObject,
+        NCryptGetProperty, CERT_CONTEXT, CERT_HASH_PROP_ID, CERT_KEY_SPEC, CERT_NAME_ISSUER_FLAG,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NCRYPT_KEY_SPEC, CRYPT_ACQUIRE_FLAGS,
+        CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, CRYPT_ACQUIRE_SILENT_FLAG, CTL_USAGE,
         HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, NCRYPT_HANDLE, NCRYPT_IMPL_HARDWARE_FLAG,
         NCRYPT_IMPL_TYPE_PROPERTY,
     };
@@ -149,9 +150,11 @@ mod windows_my {
         let mut key = HCRYPTPROV_OR_NCRYPT_KEY_HANDLE::default();
         let mut spec = CERT_KEY_SPEC(0);
         let mut caller_free = BOOL(0);
+        let silent_ncrypt =
+            CRYPT_ACQUIRE_FLAGS(CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG.0 | CRYPT_ACQUIRE_SILENT_FLAG.0);
         let acquired = CryptAcquireCertificatePrivateKey(
             ctx,
-            CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG,
+            silent_ncrypt,
             None,
             &mut key,
             Some(&mut spec),
@@ -160,7 +163,7 @@ mod windows_my {
         if acquired.is_err() {
             let acquired = CryptAcquireCertificatePrivateKey(
                 ctx,
-                CRYPT_ACQUIRE_FLAGS(0),
+                CRYPT_ACQUIRE_SILENT_FLAG,
                 None,
                 &mut key,
                 Some(&mut spec),
@@ -171,8 +174,12 @@ mod windows_my {
             }
         }
         let hardware = spec == CERT_NCRYPT_KEY_SPEC && ncrypt_is_hardware(key);
-        if caller_free.as_bool() && spec == CERT_NCRYPT_KEY_SPEC {
-            let _ = NCryptFreeObject(NCRYPT_HANDLE(key.0));
+        if caller_free.as_bool() {
+            if spec == CERT_NCRYPT_KEY_SPEC {
+                let _ = NCryptFreeObject(NCRYPT_HANDLE(key.0));
+            } else {
+                let _ = CryptReleaseContext(key.0, 0);
+            }
         }
         (true, hardware)
     }

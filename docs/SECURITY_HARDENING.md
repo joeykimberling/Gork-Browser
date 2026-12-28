@@ -15,9 +15,13 @@ SDK-side gaps remain.
   stores.
 - `WKPageNavigationClient` handles navigation policy, HTTPS-First upgrades,
   `gork-ui://` interception, and authentication challenges.
-- `WKPageUIClient` default-denies geolocation, notifications, and user media,
-  and blocks `window.open()` unless `WKNavigationActionHasUnconsumedUserGesture`
-  is true.
+- `WKPageUIClient` holds geolocation, notification, and user-media requests
+  (`WKRetain`) until the shell Allow/Deny response, then calls the matching
+  WebKit decision API. Prompts use a Win32 dialog so the active tab is not
+  replaced. Stored per-origin decisions are applied without prompting.
+- Unsolicited `window.open()` is blocked unless
+  `WKNavigationActionHasUnconsumedUserGesture` is true. Popup targets of
+  `gork-ui://` or `file://` from web content are rejected.
 - TLS server-trust challenges are cancelled. Invalid certificates are never
   bypassed.
 - On Windows, curl/WebKit enables `CURLOPT_SSL_OPTIONS` with
@@ -82,5 +86,10 @@ ingestion.
 - Zero telemetry: no startup pings, no remote preload fetch, no OCSP/CRL
   outside OS/WebKit on user navigation.
 - ABI stays at version 2. Security exports are optional `GetProcAddress` /
-  `dlsym` symbols resolved into the heap-stable `Box<Api>`.
+  `dlsym` symbols resolved into the heap-stable `Box<Api>`, including
+  `gork_backend_load_html`, `gork_backend_allow_http_host`, and
+  `gork_backend_clear_http_hosts`.
+- Security interstitials are rendered with `WKPageLoadHTMLString` and a
+  `gork-ui://` base URL. Visited hosts are never written to
+  `interstitial-live.html`.
 - `.github/workflows/` and `scripts/ci/` are unchanged.

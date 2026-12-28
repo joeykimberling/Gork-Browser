@@ -17,6 +17,9 @@ pub fn gork_ui_sender_allowed(host: &str, sender: GorkUiModal) -> bool {
             | ("ask", GorkUiModal::Ask)
             | ("feedback", GorkUiModal::Feedback)
             | ("library", GorkUiModal::Library)
+            | ("interstitial", GorkUiModal::Other)
+            | ("permission", GorkUiModal::Other)
+            | ("certs", GorkUiModal::Other)
     )
 }
 
@@ -36,5 +39,14 @@ mod tests {
         assert!(gork_ui_sender_allowed("library", GorkUiModal::Library));
         assert!(!gork_ui_sender_allowed("library", GorkUiModal::Other));
         assert!(!gork_ui_sender_allowed("library", GorkUiModal::Settings));
+        assert!(gork_ui_sender_allowed("interstitial", GorkUiModal::Other));
+        assert!(gork_ui_sender_allowed("permission", GorkUiModal::Other));
+        assert!(gork_ui_sender_allowed("certs", GorkUiModal::Other));
+        assert!(!gork_ui_sender_allowed(
+            "interstitial",
+            GorkUiModal::Settings
+        ));
+        assert!(!gork_ui_sender_allowed("certs", GorkUiModal::Library));
+        assert!(!gork_ui_sender_allowed("permission", GorkUiModal::Ask));
     }
 }

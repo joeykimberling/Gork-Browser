@@ -268,6 +268,135 @@ void sync_navigation_state(GorkEngine* engine, WKPageRef page)
     emit_title_changed(engine, page, copy_page_title(page));
 }
 
+std::string engine_upgrade_http_url(GorkEngine* engine, const std::string& url);
+
+bool navigation_action_is_main_frame(WKNavigationActionRef action)
+{
+    if (!action)
+        return true;
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return true;
+    using CopyTargetFn = WKFrameInfoRef (*)(WKNavigationActionRef);
+    using IsMainFn = bool (*)(WKFrameInfoRef);
+    auto copy_target = reinterpret_cast<CopyTargetFn>(
+        GetProcAddress(webkit, "WKNavigationActionCopyTargetFrameInfo"));
+    auto is_main =
+        reinterpret_cast<IsMainFn>(GetProcAddress(webkit, "WKFrameInfoGetIsMainFrame"));
+    if (!copy_target || !is_main)
+        return true;
+    WKFrameInfoRef frame = copy_target(action);
+    if (!frame)
+        return true;
+    const bool main = is_main(frame);
+    WKRelease(frame);
+    return main;
+}
+
+void release_pending_permission(GorkEngine::PendingPermissionRequest& pending, bool deny)
+{
+    if (!pending.request)
+        return;
+    if (deny) {
+        if (pending.kind == 0)
+            WKGeolocationPermissionRequestDeny(
+                static_cast<WKGeolocationPermissionRequestRef>(pending.request));
+        else if (pending.kind == 1)
+            WKNotificationPermissionRequestDeny(
+                static_cast<WKNotificationPermissionRequestRef>(pending.request));
+        else
+            WKUserMediaPermissionRequestDeny(
+                static_cast<WKUserMediaPermissionRequestRef>(pending.request),
+                kWKPermissionDenied);
+    }
+    WKRelease(static_cast<WKTypeRef>(pending.request));
+    pending.request = nullptr;
+}
+
+void drop_pending_permissions_for_view(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine)
+        return;
+    std::vector<uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        for (auto& [id, pending] : engine->pending_permissions) {
+            if (pending.view == view)
+                ids.push_back(id);
+        }
+    }
+    for (uint64_t id : ids) {
+        GorkEngine::PendingPermissionRequest pending;
+        {
+            std::lock_guard<std::mutex> lock(engine->stub_mu);
+            auto it = engine->pending_permissions.find(id);
+            if (it == engine->pending_permissions.end())
+                continue;
+            pending = it->second;
+            engine->pending_permissions.erase(it);
+        }
+        release_pending_permission(pending, true);
+    }
+}
+
+uint64_t hold_permission_request(GorkEngine* engine, GorkHwnd view, int kind, void* request)
+{
+    if (!engine || !request)
+        return 0;
+    WKRetain(static_cast<WKTypeRef>(request));
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    const uint64_t id = engine->next_security_id++;
+    engine->pending_permissions[id] = GorkEngine::PendingPermissionRequest{view, kind, request};
+    return id;
+}
+
+std::string user_media_kind_label(WKUserMediaPermissionRequestRef request)
+{
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    using BoolFn = bool (*)(WKUserMediaPermissionRequestRef);
+    BoolFn camera = nullptr;
+    BoolFn microphone = nullptr;
+    if (webkit) {
+        camera = reinterpret_cast<BoolFn>(
+            GetProcAddress(webkit, "WKUserMediaPermissionRequestRequiresCameraCapture"));
+        microphone = reinterpret_cast<BoolFn>(
+            GetProcAddress(webkit, "WKUserMediaPermissionRequestRequiresMicrophoneCapture"));
+    }
+    const bool wants_camera = camera ? camera(request) : true;
+    const bool wants_mic = microphone ? microphone(request) : true;
+    if (wants_camera && wants_mic)
+        return "user-media";
+    if (wants_mic)
+        return "microphone";
+    return "camera";
+}
+
+void emit_permission_event(
+    GorkEngine* engine,
+    WKPageRef page_ref,
+    const std::string& kind,
+    uint64_t request_id)
+{
+    if (!engine || !engine->security_cb)
+        return;
+    GorkHwnd view = nullptr;
+    std::string url;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        EngineView* item = find_view_by_page(engine, page_ref);
+        if (item && !item->destroying) {
+            view = item->hwnd;
+            url = item->url;
+        }
+    }
+    const std::string payload = kind + "\n" + url + "\n" + std::to_string(request_id);
+    engine->security_cb(engine->security_user, view, 2, payload.c_str());
+}
+
 void decide_navigation_policy(WKPageRef page,
                               WKNavigationActionRef action,
                               WKFramePolicyListenerRef listener,
@@ -294,6 +423,8 @@ void decide_navigation_policy(WKPageRef page,
     std::string current;
     if (eng && page)
         current = copy_page_url(page);
+    url = gork::trim_ascii(url);
+    current = gork::trim_ascii(current);
     if (gork::blocks_web_to_internal(current, url)) {
         WKFramePolicyListenerIgnore(listener);
         return;
@@ -308,9 +439,8 @@ void decide_navigation_policy(WKPageRef page,
         WKFramePolicyListenerIgnore(listener);
         return;
     }
-    if (eng) {
-        const std::string upgraded =
-            gork::upgrade_http_url(url, eng->https_first != 0, false);
+    if (eng && navigation_action_is_main_frame(action)) {
+        const std::string upgraded = engine_upgrade_http_url(eng, url);
         if (upgraded != url && page) {
             WKFramePolicyListenerIgnore(listener);
             WKURLRef parsed = WKURLCreateWithUTF8CString(upgraded.c_str());
@@ -592,11 +722,7 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                 return false;
             const auto scheme = WKProtectionSpaceGetAuthenticationScheme(space);
             return scheme == kWKProtectionSpaceAuthenticationSchemeClientCertificateRequested
-                || scheme == kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested
-                || scheme == kWKProtectionSpaceAuthenticationSchemeHTTPBasic
-                || scheme == kWKProtectionSpaceAuthenticationSchemeHTTPDigest
-                || scheme == kWKProtectionSpaceAuthenticationSchemeNTLM
-                || scheme == kWKProtectionSpaceAuthenticationSchemeNegotiate;
+                || scheme == kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested;
         };
     navigation.didReceiveAuthenticationChallenge =
         [](WKPageRef page_ref, WKAuthenticationChallengeRef challenge, const void* info) {
@@ -656,8 +782,7 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                     WKAuthenticationDecisionListenerCancel(listener);
                 return;
             }
-            if (listener)
-                WKAuthenticationDecisionListenerCancel(listener);
+            // Leave Basic / Digest / NTLM / Negotiate to WebKit's default handling.
         };
 #endif
     navigation.didSameDocumentNavigation =
@@ -728,58 +853,70 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
     ui.decidePolicyForGeolocationPermissionRequest =
         [](WKPageRef page_ref, WKFrameRef, WKSecurityOriginRef, WKGeolocationPermissionRequestRef request, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-            if (request)
-                WKGeolocationPermissionRequestDeny(request);
-            if (eng && eng->security_cb) {
-                GorkHwnd view = nullptr;
-                std::string url;
-                {
-                    std::lock_guard<std::mutex> lock(eng->stub_mu);
-                    EngineView* item = find_view_by_page(eng, page_ref);
-                    if (item && !item->destroying) {
-                        view = item->hwnd;
-                        url = item->url;
-                    }
-                }
-                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            if (!eng) {
+                if (request)
+                    WKGeolocationPermissionRequestDeny(request);
+                return;
+            }
+            GorkHwnd view = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(eng->stub_mu);
+                EngineView* item = find_view_by_page(eng, page_ref);
+                if (item && !item->destroying)
+                    view = item->hwnd;
+            }
+            const uint64_t id = hold_permission_request(eng, view, 0, request);
+            if (id == 0) {
+                if (request)
+                    WKGeolocationPermissionRequestDeny(request);
+            } else {
+                emit_permission_event(eng, page_ref, "geolocation", id);
             }
         };
     ui.decidePolicyForNotificationPermissionRequest =
         [](WKPageRef page_ref, WKSecurityOriginRef, WKNotificationPermissionRequestRef request, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-            if (request)
-                WKNotificationPermissionRequestDeny(request);
-            if (eng && eng->security_cb) {
-                GorkHwnd view = nullptr;
-                std::string url;
-                {
-                    std::lock_guard<std::mutex> lock(eng->stub_mu);
-                    EngineView* item = find_view_by_page(eng, page_ref);
-                    if (item && !item->destroying) {
-                        view = item->hwnd;
-                        url = item->url;
-                    }
-                }
-                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            if (!eng) {
+                if (request)
+                    WKNotificationPermissionRequestDeny(request);
+                return;
+            }
+            GorkHwnd view = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(eng->stub_mu);
+                EngineView* item = find_view_by_page(eng, page_ref);
+                if (item && !item->destroying)
+                    view = item->hwnd;
+            }
+            const uint64_t id = hold_permission_request(eng, view, 1, request);
+            if (id == 0) {
+                if (request)
+                    WKNotificationPermissionRequestDeny(request);
+            } else {
+                emit_permission_event(eng, page_ref, "notification", id);
             }
         };
     ui.decidePolicyForUserMediaPermissionRequest =
         [](WKPageRef page_ref, WKFrameRef, WKSecurityOriginRef, WKSecurityOriginRef, WKUserMediaPermissionRequestRef request, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
-            if (request)
-                WKUserMediaPermissionRequestDeny(request, kWKPermissionDenied);
-            if (eng && eng->security_cb) {
-                GorkHwnd view = nullptr;
-                std::string url;
-                {
-                    std::lock_guard<std::mutex> lock(eng->stub_mu);
-                    EngineView* item = find_view_by_page(eng, page_ref);
-                    if (item && !item->destroying) {
-                        view = item->hwnd;
-                        url = item->url;
-                    }
-                }
-                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            if (!eng) {
+                if (request)
+                    WKUserMediaPermissionRequestDeny(request, kWKPermissionDenied);
+                return;
+            }
+            GorkHwnd view = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(eng->stub_mu);
+                EngineView* item = find_view_by_page(eng, page_ref);
+                if (item && !item->destroying)
+                    view = item->hwnd;
+            }
+            const uint64_t id = hold_permission_request(eng, view, 2, request);
+            if (id == 0) {
+                if (request)
+                    WKUserMediaPermissionRequestDeny(request, kWKPermissionDenied);
+            } else {
+                emit_permission_event(eng, page_ref, user_media_kind_label(request), id);
             }
         };
     ui.createNewPage = [](WKPageRef page_ref, WKPageConfigurationRef, WKNavigationActionRef action, WKWindowFeaturesRef, const void* info) -> WKPageRef {
@@ -796,6 +933,11 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                 WKRelease(request);
             }
         }
+        std::string current;
+        if (page_ref)
+            current = copy_page_url(page_ref);
+        if (gork::blocks_web_to_internal(current, url))
+            return nullptr;
         const bool allow = eng && gork::popup_allowed(eng->block_popups != 0, gesture);
         if (allow && eng && eng->security_cb && !url.empty()) {
             GorkHwnd view = nullptr;
@@ -1084,6 +1226,44 @@ void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
 }
 
 }  // namespace
+
+void drop_view_permission_requests(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine)
+        return;
+    std::vector<uint64_t> ids;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        for (auto& [id, pending] : engine->pending_permissions) {
+            if (pending.view == view)
+                ids.push_back(id);
+        }
+    }
+    for (uint64_t id : ids) {
+        GorkEngine::PendingPermissionRequest pending;
+        {
+            std::lock_guard<std::mutex> lock(engine->stub_mu);
+            auto it = engine->pending_permissions.find(id);
+            if (it == engine->pending_permissions.end())
+                continue;
+            pending = it->second;
+            engine->pending_permissions.erase(it);
+        }
+        if (!pending.request)
+            continue;
+        if (pending.kind == 0)
+            WKGeolocationPermissionRequestDeny(
+                static_cast<WKGeolocationPermissionRequestRef>(pending.request));
+        else if (pending.kind == 1)
+            WKNotificationPermissionRequestDeny(
+                static_cast<WKNotificationPermissionRequestRef>(pending.request));
+        else
+            WKUserMediaPermissionRequestDeny(
+                static_cast<WKUserMediaPermissionRequestRef>(pending.request),
+                kWKPermissionDenied);
+        WKRelease(static_cast<WKTypeRef>(pending.request));
+    }
+}
 #endif
 
 #if defined(_WIN32)
@@ -1338,6 +1518,14 @@ void on_script_message(WKScriptMessageRef message, WKCompletionListenerRef, cons
 #endif
 #endif
 
+std::string engine_upgrade_http_url(GorkEngine* engine, const std::string& url)
+{
+    const std::string host = gork::http_url_host(url);
+    if (engine && !host.empty() && engine->http_bypass_hosts.count(host))
+        return gork::trim_ascii(url);
+    return gork::upgrade_http_url(url, !engine || engine->https_first != 0, false);
+}
+
 GorkHwnd engine_create_native_view(
     GorkEngine* engine,
     GorkHwnd parent,
@@ -1361,8 +1549,7 @@ GorkHwnd engine_create_native_view_ex(
     view.container_id = container_id && container_id[0] ? container_id : "personal";
     view.private_mode = private_mode != 0 || (engine && engine->private_mode);
     std::string requested_owned = url ? url : "about:blank";
-    requested_owned = gork::upgrade_http_url(
-        requested_owned, !engine || engine->https_first != 0, false);
+    requested_owned = engine_upgrade_http_url(engine, requested_owned);
     const char* requested = requested_owned.c_str();
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
@@ -1500,6 +1687,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 #endif
         engine->views.erase(it);
     }
+    drop_view_permission_requests(engine, view);
 #if defined(_WIN32)
 #if defined(GORK_HAS_WK_USER_CONTENT)
     if (wk_ucc)
@@ -1579,7 +1767,7 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 {
     std::string requested_owned = url ? url : "about:blank";
-    requested_owned = gork::upgrade_http_url(requested_owned, engine->https_first != 0, false);
+    requested_owned = engine_upgrade_http_url(engine, requested_owned);
     const char* requested = requested_owned.c_str();
     if (engine->adblock.url_is_blocked(requested))
         return 0;
@@ -2975,7 +3163,105 @@ void engine_set_security_flags(
 #endif
 }
 
-int engine_security_respond(GorkEngine*, uint64_t, int, const char*)
+int engine_security_respond(GorkEngine* engine, uint64_t request_id, int decision, const char*)
 {
+    if (!engine || request_id == 0)
+        return 0;
+    GorkEngine::PendingPermissionRequest pending;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->pending_permissions.find(request_id);
+        if (it == engine->pending_permissions.end())
+            return 0;
+        pending = it->second;
+        engine->pending_permissions.erase(it);
+    }
+    if (!pending.request)
+        return 0;
+    const bool allow = decision != 0;
+    if (pending.kind == 0) {
+        auto request = static_cast<WKGeolocationPermissionRequestRef>(pending.request);
+        if (allow)
+            WKGeolocationPermissionRequestAllow(request);
+        else
+            WKGeolocationPermissionRequestDeny(request);
+    } else if (pending.kind == 1) {
+        auto request = static_cast<WKNotificationPermissionRequestRef>(pending.request);
+        if (allow)
+            WKNotificationPermissionRequestAllow(request);
+        else
+            WKNotificationPermissionRequestDeny(request);
+    } else {
+        auto request = static_cast<WKUserMediaPermissionRequestRef>(pending.request);
+        if (allow) {
+            WKStringRef empty = WKStringCreateWithUTF8CString("");
+            WKUserMediaPermissionRequestAllow(request, empty, empty);
+            if (empty)
+                WKRelease(empty);
+        } else {
+            WKUserMediaPermissionRequestDeny(request, kWKPermissionDenied);
+        }
+    }
+    WKRelease(static_cast<WKTypeRef>(pending.request));
     return 1;
+}
+
+int engine_load_native_html(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    if (!engine || !view || !html_utf8)
+        return 0;
+    GorkViewCallbacks callbacks {};
+    std::string loaded = base_url_utf8 && base_url_utf8[0] ? base_url_utf8 : "gork-ui://interstitial/";
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        it->second.url = loaded;
+        it->second.loading = true;
+        callbacks = it->second.callbacks;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+#if defined(_WIN32)
+    if (page) {
+        WKStringRef html = WKStringCreateWithUTF8CString(html_utf8);
+        WKURLRef base = WKURLCreateWithUTF8CString(loaded.c_str());
+        WKPageLoadHTMLString(page, html, base);
+        if (html)
+            WKRelease(html);
+        if (base)
+            WKRelease(base);
+    }
+#endif
+    if (callbacks.on_url_changed)
+        callbacks.on_url_changed(callbacks.user, loaded.c_str());
+    return 1;
+}
+
+void engine_allow_http_host(GorkEngine* engine, const char* host_utf8)
+{
+    if (!engine || !host_utf8 || !host_utf8[0])
+        return;
+    std::string host = gork::http_url_host(std::string("http://") + host_utf8);
+    if (host.empty())
+        host = host_utf8;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->http_bypass_hosts.insert(host);
+}
+
+void engine_clear_http_hosts(GorkEngine* engine)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->http_bypass_hosts.clear();
 }

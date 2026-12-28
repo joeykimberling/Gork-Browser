@@ -44,6 +44,9 @@ int main()
     expect(
         gork::upgrade_http_url("http://127.0.0.1/fixture", true, false) == "http://127.0.0.1/fixture",
         "local fixtures stay HTTP");
+    expect(
+        gork::upgrade_http_url("  http://example.com/x", true, false) == "https://example.com/x",
+        "HTTPS-First trims leading whitespace");
 
     expect(
         gork::blocks_web_to_internal("https://evil.example/", "gork-ui://settings"),
@@ -52,8 +55,26 @@ int main()
         gork::blocks_web_to_internal("https://evil.example/", "file:///tmp/x"),
         "web cannot navigate to file");
     expect(
-        !gork::blocks_web_to_internal("file:///ui/settings.html", "gork-ui://settings/close"),
-        "internal pages may emit gork-ui actions");
+        gork::blocks_web_to_internal("data:text/html,hi", "gork-ui://settings"),
+        "data documents cannot open gork-ui");
+    expect(
+        gork::blocks_web_to_internal("about:blank", "gork-ui://interstitial/back"),
+        "about:blank cannot open gork-ui");
+    expect(
+        gork::blocks_web_to_internal("file:///tmp/x", "gork-ui://certs/select"),
+        "arbitrary file documents cannot open gork-ui");
+    expect(
+        gork::blocks_web_to_internal("", "  gork-ui://permission/allow"),
+        "empty origins cannot open gork-ui");
+    expect(
+        gork::blocks_web_to_internal("https://evil.example/", "  file:///tmp/x"),
+        "leading whitespace does not bypass the file lock");
+    expect(
+        !gork::blocks_web_to_internal("file:///C:/ui/settings.html", "gork-ui://settings/close"),
+        "bundled UI pages may emit gork-ui actions");
+    expect(
+        !gork::blocks_web_to_internal("gork-ui://interstitial/", "gork-ui://interstitial/back"),
+        "in-memory interstitial pages may emit gork-ui actions");
     expect(!gork::popup_allowed(true, false), "unsolicited popups are blocked");
     expect(gork::popup_allowed(true, true), "user-gesture popups are allowed");
 

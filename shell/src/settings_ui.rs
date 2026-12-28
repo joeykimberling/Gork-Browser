@@ -120,8 +120,7 @@ fn totp_live_label(user_data_dir: &Path) -> String {
     }
 }
 
-fn permissions_json(user_data_dir: &Path) -> String {
-    let store = PermissionStore::load(user_data_dir, false);
+fn permissions_json(store: &PermissionStore) -> String {
     let mut rows = Vec::new();
     for (origin, kinds) in &store.origins {
         for (kind, decision) in kinds {
@@ -136,7 +135,12 @@ fn permissions_json(user_data_dir: &Path) -> String {
     format!("[{}]", rows.join(","))
 }
 
-pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool) -> String {
+pub fn boot_script(
+    user_data_dir: &Path,
+    settings: &BrowserSettings,
+    dark: bool,
+    permissions: &PermissionStore,
+) -> String {
     let apple = detect_apple_passwords();
     let count = PasswordVault::open(user_data_dir)
         .map(|vault| vault.count())
@@ -156,7 +160,7 @@ pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool)
         blockCookies = if settings.block_third_party_cookies { "true" } else { "false" },
         blockPopups = if settings.block_popups { "true" } else { "false" },
         cookieExceptions = js_string(&settings.third_party_cookie_exceptions.join("\n")),
-        permissions = permissions_json(user_data_dir),
+        permissions = permissions_json(permissions),
         clarity = settings.glass_clarity,
         theme = js_string(theme),
         webhook = js_string(&settings.feedback_webhook_url),

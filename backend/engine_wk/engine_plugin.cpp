@@ -338,6 +338,25 @@ extern "C" int GorkEngineSecurityRespond(
     return engine_security_respond(engine, request_id, decision, extra_utf8);
 }
 
+extern "C" int GorkEngineLoadHtml(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    return engine_load_native_html(engine, view, html_utf8, base_url_utf8);
+}
+
+extern "C" void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8)
+{
+    engine_allow_http_host(engine, host_utf8);
+}
+
+extern "C" void GorkEngineClearHttpHosts(GorkEngine* engine)
+{
+    engine_clear_http_hosts(engine);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

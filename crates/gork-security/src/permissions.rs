@@ -31,14 +31,31 @@ impl PermissionKind {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
+        match value.trim() {
             "camera" => Some(Self::Camera),
             "microphone" => Some(Self::Microphone),
             "geolocation" => Some(Self::Geolocation),
-            "notifications" => Some(Self::Notifications),
+            "notification" | "notifications" => Some(Self::Notifications),
+            "user-media" | "usermedia" => Some(Self::Camera),
             _ => None,
         }
     }
+}
+
+/// Encode a permission prompt as `kind\norigin\nrequest_id`.
+pub fn encode_permission_event(kind: &str, origin: &str, request_id: u64) -> String {
+    format!("{kind}\n{origin}\n{request_id}")
+}
+
+pub fn parse_permission_event(payload: &str) -> Option<(PermissionKind, String, u64)> {
+    let mut lines = payload.splitn(3, '\n');
+    let kind = PermissionKind::parse(lines.next()?)?;
+    let origin = lines.next()?.to_string();
+    let request_id = lines.next()?.trim().parse().ok()?;
+    if origin.is_empty() {
+        return None;
+    }
+    Some((kind, origin, request_id))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

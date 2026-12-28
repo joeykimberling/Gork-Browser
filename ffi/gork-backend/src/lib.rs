@@ -98,6 +98,9 @@ struct Api {
     set_security_callback: Option<FnSetSecurityCallback>,
     set_security_flags: Option<FnSetSecurityFlags>,
     security_respond: Option<FnSecurityRespond>,
+    load_html: Option<FnLoadHtml>,
+    allow_http_host: Option<FnAllowHttpHost>,
+    clear_http_hosts: Option<FnClearHttpHosts>,
 }
 
 pub struct Backend {
@@ -304,6 +307,15 @@ impl Api {
                 .get(b"gork_backend_security_respond\0")
                 .ok()
                 .map(|sym| *sym),
+            load_html: lib.get(b"gork_backend_load_html\0").ok().map(|sym| *sym),
+            allow_http_host: lib
+                .get(b"gork_backend_allow_http_host\0")
+                .ok()
+                .map(|sym| *sym),
+            clear_http_hosts: lib
+                .get(b"gork_backend_clear_http_hosts\0")
+                .ok()
+                .map(|sym| *sym),
         })
     }
 }
@@ -468,6 +480,35 @@ impl Backend {
             return false;
         };
         unsafe { respond(self.raw, request_id, decision, extra.as_ptr()) != 0 }
+    }
+
+    pub fn load_html(&self, view: ViewHandle, html: &str, base_url: &str) -> bool {
+        let Some(load) = self.api().load_html else {
+            return false;
+        };
+        let Ok(html) = CString::new(html) else {
+            return false;
+        };
+        let Ok(base) = CString::new(base_url) else {
+            return false;
+        };
+        unsafe { load(self.raw, view.0, html.as_ptr(), base.as_ptr()) != 0 }
+    }
+
+    pub fn allow_http_host(&self, host: &str) {
+        let Some(allow) = self.api().allow_http_host else {
+            return;
+        };
+        let Ok(host) = CString::new(host) else {
+            return;
+        };
+        unsafe { allow(self.raw, host.as_ptr()) }
+    }
+
+    pub fn clear_http_hosts(&self) {
+        if let Some(clear) = self.api().clear_http_hosts {
+            unsafe { clear(self.raw) }
+        }
     }
 
     pub fn destroy_view(&self, view: ViewHandle) {

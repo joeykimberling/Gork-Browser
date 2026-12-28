@@ -21,9 +21,21 @@ std::string ascii_lower(std::string value)
     return value;
 }
 
+std::string trim_ascii_copy(const std::string& value)
+{
+    size_t start = 0;
+    while (start < value.size()
+           && std::isspace(static_cast<unsigned char>(value[start])))
+        ++start;
+    size_t end = value.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(value[end - 1])))
+        --end;
+    return value.substr(start, end - start);
+}
+
 bool starts_with_ci(const std::string& value, const char* prefix)
 {
-    const std::string lower = ascii_lower(value);
+    const std::string lower = ascii_lower(trim_ascii_copy(value));
     const std::string pre = ascii_lower(prefix);
     return lower.rfind(pre, 0) == 0;
 }
@@ -154,14 +166,25 @@ bool https_first_exempt_host(const std::string& host)
     return false;
 }
 
+std::string trim_ascii(const std::string& value)
+{
+    return trim_ascii_copy(value);
+}
+
+std::string http_url_host(const std::string& url)
+{
+    return host_of(trim_ascii_copy(url));
+}
+
 std::string upgrade_http_url(const std::string& url, bool https_first, bool hsts_requires_https)
 {
-    if (!starts_with_ci(url, "http://"))
-        return url;
-    const std::string host = host_of(url);
+    const std::string trimmed = trim_ascii_copy(url);
+    if (!starts_with_ci(trimmed, "http://"))
+        return trimmed.empty() ? url : trimmed;
+    const std::string host = host_of(trimmed);
     if (!hsts_requires_https && (!https_first || https_first_exempt_host(host)))
-        return url;
-    return std::string("https://") + url.substr(7);
+        return trimmed;
+    return std::string("https://") + trimmed.substr(7);
 }
 
 bool is_web_url(const std::string& url)
@@ -169,17 +192,46 @@ bool is_web_url(const std::string& url)
     return starts_with_ci(url, "http://") || starts_with_ci(url, "https://");
 }
 
+bool is_bundled_ui_file(const std::string& url)
+{
+    std::string lower = ascii_lower(trim_ascii_copy(url));
+    for (char& ch : lower) {
+        if (ch == '\\')
+            ch = '/';
+    }
+    if (lower.rfind("file:", 0) != 0)
+        return false;
+    return lower.find("/ui/settings.html") != std::string::npos
+        || lower.find("/ui/settings-live.html") != std::string::npos
+        || lower.find("/ui/library.html") != std::string::npos
+        || lower.find("/ui/ask-gork.html") != std::string::npos;
+}
+
+bool is_trusted_internal_caller(const std::string& url)
+{
+    return starts_with_ci(url, "gork-ui:") || is_bundled_ui_file(url);
+}
+
 bool is_internal_url(const std::string& url)
 {
-    return url.empty() || starts_with_ci(url, "about:") || starts_with_ci(url, "file:")
-        || starts_with_ci(url, "gork-ui:") || starts_with_ci(url, "data:");
+    return is_trusted_internal_caller(url);
 }
 
 bool blocks_web_to_internal(const std::string& current_url, const std::string& target_url)
 {
-    if (!is_web_url(current_url))
-        return false;
-    return starts_with_ci(target_url, "gork-ui:") || starts_with_ci(target_url, "file:");
+    const std::string current = trim_ascii_copy(current_url);
+    const std::string target = trim_ascii_copy(target_url);
+    if (starts_with_ci(target, "gork-ui:"))
+        return !is_trusted_internal_caller(current);
+    if (starts_with_ci(target, "file:")) {
+        const std::string lower = ascii_lower(current);
+        if (current.empty() || lower == "about:blank")
+            return false;
+        if (is_trusted_internal_caller(current))
+            return false;
+        return true;
+    }
+    return false;
 }
 
 bool popup_allowed(bool block_popups, bool has_user_gesture)

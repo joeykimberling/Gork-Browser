@@ -32,6 +32,10 @@ impl HttpsFirstSession {
     pub fn clear(&mut self) {
         self.bypass_origins.clear();
     }
+
+    pub fn bypass_hosts(&self) -> impl Iterator<Item = &str> {
+        self.bypass_origins.iter().map(String::as_str)
+    }
 }
 
 /// Localhost, loopback, RFC1918, and IPv4 link-local hosts stay on HTTP.
@@ -63,23 +67,41 @@ pub fn upgrade_http_url(
     if origin.scheme != "http" {
         return HttpsFirstDecision::Navigate(url.to_string());
     }
+    // HSTS always wins over a session HTTP bypass, HTTPS-First off, or LAN exemptions.
+    if hsts_requires_https {
+        let upgraded = rewrite_http_to_https(url);
+        return HttpsFirstDecision::Upgrade {
+            from: url.trim().to_string(),
+            to: upgraded,
+        };
+    }
     if session.is_bypassed(url) {
-        return HttpsFirstDecision::Navigate(url.to_string());
+        return HttpsFirstDecision::Navigate(url.trim().to_string());
     }
-    if https_first_exempt_host(&origin.host) && !hsts_requires_https {
-        return HttpsFirstDecision::Navigate(url.to_string());
+    if https_first_exempt_host(&origin.host) {
+        return HttpsFirstDecision::Navigate(url.trim().to_string());
     }
-    if !https_first_enabled && !hsts_requires_https {
-        return HttpsFirstDecision::Navigate(url.to_string());
+    if !https_first_enabled {
+        return HttpsFirstDecision::Navigate(url.trim().to_string());
     }
     let upgraded = rewrite_http_to_https(url);
     HttpsFirstDecision::Upgrade {
-        from: url.to_string(),
+        from: url.trim().to_string(),
         to: upgraded,
     }
 }
 
-fn rewrite_http_to_https(url: &str) -> String {
+/// "Continue to HTTP" is only valid after an HTTPS-First upgrade of `http://`.
+pub fn https_http_fallback_allowed(
+    hsts_requires_https: bool,
+    upgraded_from_http: bool,
+    tls_certificate_error: bool,
+) -> bool {
+    upgraded_from_http && !hsts_requires_https && !tls_certificate_error
+}
+
+pub fn rewrite_http_to_https(url: &str) -> String {
+    let url = url.trim();
     if let Some(rest) = url.get(7..) {
         if url
             .get(..7)

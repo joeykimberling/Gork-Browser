@@ -292,7 +292,7 @@ fn phase8_shell_wires_persistence_autocomplete_and_polish() {
     assert!(app.contains("apply_drop"));
     assert!(app.contains("if app.shutdown_done"));
     assert!(app.contains("autocomplete_ui.take()"));
-    assert!(app.contains("previous_session_crashed(&self.user_data_dir) && !self.args.qa_mode"));
+    assert!(app.contains("let skip_crash_banner = self.args.qa_mode && self.args.url.is_some()"));
     assert!(app.contains("if self.args.qa_mode"));
     let overlay = std::fs::read_to_string(root.join("shell/src/compact_overlay.rs")).unwrap();
     let chrome = std::fs::read_to_string(root.join("shell/src/chrome.rs")).unwrap();

@@ -460,7 +460,11 @@ impl App {
         self.create_ui_font();
         self.create_chrome_children()?;
         let _ = write_bundled_ui(&self.user_data_dir);
-        if previous_session_crashed(&self.user_data_dir) && !self.args.qa_mode {
+        // Feedback-flow F9 relaunches a crashed profile in --qa-mode with no URL
+        // and requires GorkCrashRecoveryBanner. Tier A cycles pass a fixture URL,
+        // so skip the banner there and keep the harness on the main window.
+        let skip_crash_banner = self.args.qa_mode && self.args.url.is_some();
+        if previous_session_crashed(&self.user_data_dir) && !skip_crash_banner {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
         self.load_backend();

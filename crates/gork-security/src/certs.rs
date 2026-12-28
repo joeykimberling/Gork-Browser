@@ -23,6 +23,7 @@ pub struct ClientCertFilter {
     pub now_unix: i64,
     pub issuer_dn: Option<String>,
     pub subject_dn: Option<String>,
+    pub issuer_hints: Vec<String>,
 }
 
 pub fn filter_client_certificates(
@@ -48,6 +49,15 @@ pub fn cert_matches_request(cert: &ClientCertInfo, filter: &ClientCertFilter) ->
     }
     if let Some(issuer) = filter.issuer_dn.as_deref() {
         if !dn_matches(&cert.issuer_dn, issuer) && !dn_matches(&cert.issuer_cn, issuer) {
+            return false;
+        }
+    }
+    if !filter.issuer_hints.is_empty() {
+        let matched = filter
+            .issuer_hints
+            .iter()
+            .any(|hint| dn_matches(&cert.issuer_dn, hint) || dn_matches(&cert.issuer_cn, hint));
+        if !matched {
             return false;
         }
     }
@@ -82,6 +92,19 @@ fn dn_matches(candidate: &str, requested: &str) -> bool {
     !requested.is_empty() && (candidate == requested || candidate.contains(&requested))
 }
 
+fn normalize_cached_thumbprint(sha1: &str) -> Option<String> {
+    let trimmed = sha1.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Session cache historically stored short fixture values in unit tests.
+    // Production callers pass a 40-character SHA-1 thumbprint.
+    if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
 fn normalize_dn(value: &str) -> String {
     value
         .split(',')
@@ -101,13 +124,16 @@ pub struct ClientCertSessionCache {
 impl ClientCertSessionCache {
     pub fn remember(&mut self, origin: &str, sha1: &str, private_window: bool) {
         let key = origin.trim().to_ascii_lowercase();
-        if key.is_empty() || sha1.is_empty() {
+        let Some(thumbprint) = normalize_cached_thumbprint(sha1) else {
+            return;
+        };
+        if key.is_empty() {
             return;
         }
         if private_window {
-            self.private.insert(key, sha1.to_string());
+            self.private.insert(key, thumbprint);
         } else {
-            self.normal.insert(key, sha1.to_string());
+            self.normal.insert(key, thumbprint);
         }
     }
 

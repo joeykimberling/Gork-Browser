@@ -18,6 +18,8 @@ pub enum PendingSecurityUi {
     Certs {
         origin: String,
         certs: Vec<ClientCertInfo>,
+        request_id: u64,
+        mtls_available: bool,
     },
     Permission {
         origin: String,

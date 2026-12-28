@@ -357,6 +357,11 @@ extern "C" void GorkEngineClearHttpHosts(GorkEngine* engine)
     engine_clear_http_hosts(engine);
 }
 
+extern "C" int GorkEngineClientCertificateMtlsAvailable(GorkEngine* engine)
+{
+    return engine_client_certificate_mtls_available(engine);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

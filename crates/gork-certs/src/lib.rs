@@ -6,6 +6,21 @@
 
 use gork_security::ClientCertInfo;
 
+/// Normalize a SHA-1 certificate thumbprint to 40 lowercase hex characters.
+///
+/// Accepts optional whitespace and mixed case. Empty, short, long, or non-hex
+/// values are rejected so callers fail closed instead of guessing.
+pub fn normalize_sha1_thumbprint(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.len() != 40 {
+        return None;
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
 /// List client certificates currently in the user Personal store.
 ///
 /// Non-Windows hosts return an empty list so unit tests stay portable.

@@ -219,6 +219,7 @@ fn client_cert_filter_checks_dates_eku_key_and_dn() {
         now_unix: 1_500,
         issuer_dn: Some("CN=DOD ID CA-59".into()),
         subject_dn: Some("Jane Doe".into()),
+        issuer_hints: Vec::new(),
     };
     assert!(cert_matches_request(&cert, &ok));
 
@@ -299,6 +300,27 @@ fn client_cert_selection_matches_sha1_thumbprint() {
     let picked = cert_by_thumbprint(&filtered, "DDEEFF").expect("thumbprint match");
     assert_eq!(picked.subject_cn, "Other");
     assert!(cert_by_thumbprint(&filtered, "missing").is_none());
+}
+
+#[test]
+fn client_cert_filter_matches_any_server_ca_issuer_hint() {
+    let cert = sample_cert();
+    assert!(cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["CN=Unrelated CA".into(), "CN=DOD ID CA-59".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
+    assert!(!cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["CN=Unrelated CA".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
 }
 
 #[test]

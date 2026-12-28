@@ -5,6 +5,7 @@
 //   WKInspectorSetWinClient, WKURLSchemeHandlerRef, WKNavigationActionGetModifiers,
 //   WKURLResponseGetExpectedContentLength64.
 
+#include "client_cert.h"
 #include "engine_internal.h"
 #include "js_escape.h"
 #include "memory_config.h"
@@ -758,28 +759,52 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                 return;
             }
             if (scheme == kWKProtectionSpaceAuthenticationSchemeClientCertificateRequested) {
-                if (eng && eng->security_cb) {
-                    std::string host;
-                    if (space) {
-                        WKStringRef host_ref = WKProtectionSpaceCopyHost(space);
-                        host = from_wk(host_ref);
-                        if (host_ref)
-                            WKRelease(host_ref);
-                    }
-                    GorkHwnd view = nullptr;
-                    {
-                        std::lock_guard<std::mutex> lock(eng->stub_mu);
-                        EngineView* item = find_view_by_page(eng, page_ref);
-                        if (item && !item->destroying)
-                            view = item->hwnd;
-                    }
-                    eng->security_cb(eng->security_user, view, 1, host.c_str());
+                std::string host;
+                std::string issuers;
+                if (space) {
+                    WKStringRef host_ref = WKProtectionSpaceCopyHost(space);
+                    host = from_wk(host_ref);
+                    if (host_ref)
+                        WKRelease(host_ref);
+                    WKStringRef realm_ref = WKProtectionSpaceCopyRealm(space);
+                    issuers = from_wk(realm_ref);
+                    if (realm_ref)
+                        WKRelease(realm_ref);
                 }
-                // The pinned curl backend does not yet consume a client
-                // certificate credential. Cancel so the load fails closed
-                // until an SDK patch lands; the picker still runs.
-                if (listener)
-                    WKAuthenticationDecisionListenerCancel(listener);
+                GorkHwnd view = nullptr;
+                uint64_t request_id = 0;
+                const bool mtls = eng && engine_client_certificate_mtls_available(eng);
+                if (eng) {
+                    std::lock_guard<std::mutex> lock(eng->stub_mu);
+                    EngineView* item = find_view_by_page(eng, page_ref);
+                    if (item && !item->destroying)
+                        view = item->hwnd;
+                    request_id = eng->next_security_id++;
+                    GorkEngine::PendingClientCertRequest pending;
+                    pending.view = view;
+                    pending.host = host;
+                    pending.ca_issuers = issuers;
+                    if (mtls && listener) {
+                        WKRetain(listener);
+                        pending.listener = const_cast<void*>(static_cast<const void*>(listener));
+                    }
+                    eng->pending_client_certs[request_id] = std::move(pending);
+                }
+                if (eng && eng->security_cb) {
+                    const std::string payload = host + "\n" + std::to_string(request_id) + "\n" + issuers
+                        + "\n" + (mtls ? "1" : "0");
+                    eng->security_cb(eng->security_user, view, 1, payload.c_str());
+                }
+                // Unpatched SDKs cannot consume a MY-store thumbprint. Fail closed
+                // after the picker is offered so TLS validation is never bypassed.
+                if (!mtls) {
+                    if (eng) {
+                        std::lock_guard<std::mutex> lock(eng->stub_mu);
+                        eng->pending_client_certs.erase(request_id);
+                    }
+                    if (listener)
+                        WKAuthenticationDecisionListenerCancel(listener);
+                }
                 return;
             }
             // Leave Basic / Digest / NTLM / Negotiate to WebKit's default handling.
@@ -3163,10 +3188,78 @@ void engine_set_security_flags(
 #endif
 }
 
-int engine_security_respond(GorkEngine* engine, uint64_t request_id, int decision, const char*)
+int engine_client_certificate_mtls_available(GorkEngine* engine)
+{
+    if (!engine)
+        return 0;
+#if defined(_WIN32)
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return 0;
+    using AvailableFn = int (*)();
+    auto* available = reinterpret_cast<AvailableFn>(GetProcAddress(webkit, "WKWindowsClientCertificateIsAvailable"));
+    auto* create = GetProcAddress(webkit, "WKCredentialCreateWithWindowsStoreThumbprint");
+    auto* use = GetProcAddress(webkit, "WKAuthenticationDecisionListenerUseWindowsClientCertificate");
+    engine->client_cert_mtls_available = (available && available() && create && use) ? 1 : 0;
+    return engine->client_cert_mtls_available;
+#else
+    (void)engine;
+    return 0;
+#endif
+}
+
+int engine_security_respond(GorkEngine* engine, uint64_t request_id, int decision, const char* extra_utf8)
 {
     if (!engine || request_id == 0)
         return 0;
+    GorkEngine::PendingClientCertRequest client;
+    bool have_client = false;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->pending_client_certs.find(request_id);
+        if (it != engine->pending_client_certs.end()) {
+            client = it->second;
+            engine->pending_client_certs.erase(it);
+            have_client = true;
+        }
+    }
+    if (have_client) {
+#if defined(_WIN32) && defined(GORK_HAS_WK_AUTH)
+        auto listener = static_cast<WKAuthenticationDecisionListenerRef>(client.listener);
+        const std::string thumb = gork::normalize_sha1_thumbprint(extra_utf8);
+        const bool accept = decision != 0 && !thumb.empty() && engine_client_certificate_mtls_available(engine);
+        if (listener) {
+            if (accept) {
+                HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+                if (!webkit)
+                    webkit = GetModuleHandleW(L"WebKit2.dll");
+                using UseFn = void (*)(WKAuthenticationDecisionListenerRef, WKStringRef);
+                auto* use = webkit
+                    ? reinterpret_cast<UseFn>(GetProcAddress(
+                          webkit, "WKAuthenticationDecisionListenerUseWindowsClientCertificate"))
+                    : nullptr;
+                if (use) {
+                    WKStringRef thumb_ref = WKStringCreateWithUTF8CString(thumb.c_str());
+                    use(listener, thumb_ref);
+                    if (thumb_ref)
+                        WKRelease(thumb_ref);
+                } else {
+                    WKAuthenticationDecisionListenerCancel(listener);
+                }
+            } else {
+                WKAuthenticationDecisionListenerCancel(listener);
+            }
+            WKRelease(listener);
+        }
+        return accept ? 1 : 0;
+#else
+        (void)decision;
+        (void)extra_utf8;
+        return 0;
+#endif
+    }
     GorkEngine::PendingPermissionRequest pending;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);

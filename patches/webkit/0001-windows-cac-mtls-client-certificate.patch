@@ -1,0 +1,983 @@
+diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
+index bdcb5da..3f01baa 100644
+--- a/Source/WebCore/PlatformWin.cmake
++++ b/Source/WebCore/PlatformWin.cmake
+@@ -151,6 +151,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+ 
+ list(APPEND WebCore_LIBRARIES
+     crypt32
++    ncrypt
+     iphlpapi
+     ole32
+     usp10
+diff --git a/Source/WebCore/platform/Curl.cmake b/Source/WebCore/platform/Curl.cmake
+index 6f41d98..c438fbe 100644
+--- a/Source/WebCore/platform/Curl.cmake
++++ b/Source/WebCore/platform/Curl.cmake
+@@ -15,6 +15,7 @@ list(APPEND WebCore_SOURCES
+     platform/network/curl/CurlRequestScheduler.cpp
+     platform/network/curl/CurlSSLHandle.cpp
+     platform/network/curl/CurlSSLVerifier.cpp
++    platform/network/curl/CurlWindowsClientCertificate.cpp
+     platform/network/curl/CurlStream.cpp
+     platform/network/curl/CurlStreamScheduler.cpp
+     platform/network/curl/DNSResolveQueueCurl.cpp
+@@ -43,6 +44,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/network/curl/CurlResponse.h
+     platform/network/curl/CurlSSLHandle.h
+     platform/network/curl/CurlSSLVerifier.h
++    platform/network/curl/CurlWindowsClientCertificate.h
+     platform/network/curl/CurlStream.h
+     platform/network/curl/CurlStreamScheduler.h
+     platform/network/curl/DNSResolveQueueCurl.h
+diff --git a/Source/WebCore/platform/network/curl/AuthenticationChallenge.h b/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
+index 79ae90c..a9717a1 100644
+--- a/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
++++ b/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
+@@ -46,6 +46,7 @@ public:
+ 
+     WEBCORE_EXPORT AuthenticationChallenge(const CurlResponse&, unsigned, const ResourceResponse&);
+     WEBCORE_EXPORT AuthenticationChallenge(const URL&, const CertificateInfo&, const ResourceError&);
++    WEBCORE_EXPORT AuthenticationChallenge(const URL&, const String& acceptableCAIssuers);
+ 
+     AuthenticationClient* authenticationClient() const { return nullptr; }
+ 
+diff --git a/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp b/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
+index 1373e6e..ab3e483 100644
+--- a/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
++++ b/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
+@@ -44,6 +44,11 @@ AuthenticationChallenge::AuthenticationChallenge(const URL& url, const Certifica
+ {
+ }
+ 
++AuthenticationChallenge::AuthenticationChallenge(const URL& url, const String& acceptableCAIssuers)
++    : AuthenticationChallengeBase(ProtectionSpace(url.host().toString(), static_cast<int>(url.port().value_or(443)), ProtectionSpace::ServerType::HTTPS, acceptableCAIssuers, ProtectionSpace::AuthenticationScheme::ClientCertificateRequested), Credential(), 0, ResourceResponse(), ResourceError())
++{
++}
++
+ ProtectionSpace::ServerType AuthenticationChallenge::protectionSpaceServerTypeFromURI(const URL& url, bool isForProxy)
+ {
+     if (url.protocolIs("https"_s))
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.cpp b/Source/WebCore/platform/network/curl/CurlContext.cpp
+index 620638c..2c94e47 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.cpp
++++ b/Source/WebCore/platform/network/curl/CurlContext.cpp
+@@ -32,6 +32,9 @@
+ #include "CurlRequestScheduler.h"
+ #include "CurlSSLHandle.h"
+ #include "CurlSSLVerifier.h"
++#if OS(WINDOWS)
++#include "CurlWindowsClientCertificate.h"
++#endif
+ #include "CurlStreamScheduler.h"
+ #include "HTTPHeaderMap.h"
+ #include <NetworkLoadMetrics.h>
+@@ -367,6 +370,10 @@ CURLcode CurlHandle::willSetupSslCtx(void* sslCtx)
+     if (!m_sslVerifier)
+         lazyInitialize(m_sslVerifier, makeUnique<CurlSSLVerifier>(sslCtx));
+ 
++#if OS(WINDOWS)
++    installWindowsClientCertificateCallback(static_cast<SSL_CTX*>(sslCtx), *this);
++#endif
++
+     return CURLE_OK;
+ }
+ 
+diff --git a/Source/WebCore/platform/network/curl/CurlContext.h b/Source/WebCore/platform/network/curl/CurlContext.h
+index 757359c..451a058 100644
+--- a/Source/WebCore/platform/network/curl/CurlContext.h
++++ b/Source/WebCore/platform/network/curl/CurlContext.h
+@@ -255,6 +255,15 @@ public:
+ 
+     void setURL(const URL&, LocalhostAlias);
+     void enableSSL();
++    void setClientCertificateThumbprint(const String& thumbprint) { m_clientCertificateThumbprint = thumbprint; }
++    const String& clientCertificateThumbprint() const LIFETIME_BOUND { return m_clientCertificateThumbprint; }
++    void noteClientCertificateRequest(String&& acceptableCAIssuers)
++    {
++        m_clientCertificateRequested = true;
++        m_clientCertificateCAIssuers = WTF::move(acceptableCAIssuers);
++    }
++    bool clientCertificateRequested() const { return m_clientCertificateRequested; }
++    const String& clientCertificateCAIssuers() const LIFETIME_BOUND { return m_clientCertificateCAIssuers; }
+ 
+     void appendRequestHeaders(const HTTPHeaderMap&);
+     void appendRequestHeader(const String& name, const String& value);
+@@ -346,6 +355,9 @@ private:
+     const std::unique_ptr<CurlSSLVerifier> m_sslVerifier;
+     const std::unique_ptr<TLSConnectionInfo> m_tlsConnectionInfo;
+     mutable std::unique_ptr<CertificateInfo> m_certificateInfo;
++    String m_clientCertificateThumbprint;
++    String m_clientCertificateCAIssuers;
++    bool m_clientCertificateRequested { false };
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+index d6a59ce..ef8e545 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
++++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
+@@ -95,6 +95,12 @@ void CurlRequest::setUserPass(const String& user, const String& password)
+     m_password = password;
+ }
+ 
++void CurlRequest::setClientCertificateThumbprint(const String& thumbprint)
++{
++    ASSERT(isMainThread());
++    m_clientCertificateThumbprint = thumbprint;
++}
++
+ void CurlRequest::resume()
+ {
+     // The pausing of transfer does not work with protocols, like file://.
+@@ -214,6 +220,9 @@ CURL* CurlRequest::setupTransfer()
+     if (!m_user.isEmpty() || !m_password.isEmpty())
+         m_curlHandle->setHttpAuthUserPass(m_user, m_password, m_authType);
+ 
++    if (!m_clientCertificateThumbprint.isEmpty())
++        m_curlHandle->setClientCertificateThumbprint(m_clientCertificateThumbprint);
++
+     if (m_shouldDisableServerTrustEvaluation)
+         m_curlHandle->disableServerTrustEvaluation();
+ 
+@@ -490,8 +499,12 @@ void CurlRequest::didCompleteTransfer(CURLcode result)
+         auto resourceError = ResourceError(result, m_request.url(), type);
+ 
+         CertificateInfo certificateInfo;
+-        if (auto info = m_curlHandle->certificateInfo())
+-            certificateInfo = WTF::move(*info);
++        if (m_curlHandle) {
++            if (auto info = m_curlHandle->certificateInfo())
++                certificateInfo = WTF::move(*info);
++            m_clientCertificateRequested = m_curlHandle->clientCertificateRequested();
++            m_clientCertificateCAIssuers = m_curlHandle->clientCertificateCAIssuers();
++        }
+ 
+         finalizeTransfer();
+         callClient([error = WTF::move(resourceError), certificateInfo = WTF::move(certificateInfo)](CurlRequest& request, CurlRequestClient& client) mutable {
+diff --git a/Source/WebCore/platform/network/curl/CurlRequest.h b/Source/WebCore/platform/network/curl/CurlRequest.h
+index 3b06060..83665ad 100644
+--- a/Source/WebCore/platform/network/curl/CurlRequest.h
++++ b/Source/WebCore/platform/network/curl/CurlRequest.h
+@@ -63,6 +63,10 @@ public:
+     WEBCORE_EXPORT void invalidateClient();
+     WEBCORE_EXPORT void setAuthenticationScheme(ProtectionSpace::AuthenticationScheme);
+     WEBCORE_EXPORT void setUserPass(const String&, const String&);
++    WEBCORE_EXPORT void setClientCertificateThumbprint(const String&);
++    bool clientCertificateRequested() const { return m_clientCertificateRequested; }
++    const String& clientCertificateThumbprint() const LIFETIME_BOUND { return m_clientCertificateThumbprint; }
++    const String& clientCertificateCAIssuers() const LIFETIME_BOUND { return m_clientCertificateCAIssuers; }
+     bool isServerTrustEvaluationDisabled() { return m_shouldDisableServerTrustEvaluation; }
+     void disableServerTrustEvaluation() { m_shouldDisableServerTrustEvaluation = true; }
+     void enableLocalhostAlias() { m_localhostAlias = CurlHandle::LocalhostAlias::Enable; }
+@@ -145,6 +149,9 @@ private:
+     ResourceRequest m_request;
+     String m_user;
+     String m_password;
++    String m_clientCertificateThumbprint;
++    String m_clientCertificateCAIssuers;
++    bool m_clientCertificateRequested { false };
+     unsigned long m_authType { CURLAUTH_ANY };
+     bool m_shouldDisableServerTrustEvaluation { false };
+     CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
+diff --git a/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
+new file mode 100644
+index 0000000..a3b81e7
+--- /dev/null
++++ b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
+@@ -0,0 +1,490 @@
++/*
++ * Copyright (C) 2026 Gork Browser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
++ */
++
++#include "config.h"
++#include "CurlWindowsClientCertificate.h"
++
++#if USE(CURL) && OS(WINDOWS)
++
++#include "CurlContext.h"
++#include <openssl/bn.h>
++#include <openssl/ec.h>
++#include <openssl/ecdsa.h>
++#include <openssl/evp.h>
++#include <openssl/rsa.h>
++#include <openssl/ssl.h>
++#include <openssl/x509.h>
++#include <wtf/Vector.h>
++#include <wtf/text/StringBuilder.h>
++
++#ifdef NOCRYPT
++#undef NOCRYPT
++#endif
++#include <windows.h>
++#include <wincrypt.h>
++#include <ncrypt.h>
++
++namespace WebCore {
++
++static int curlHandleSSLContextIndex()
++{
++    static int index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
++    return index;
++}
++
++bool windowsClientCertificateThumbprintIsValid(const String& thumbprint)
++{
++    if (thumbprint.length() != 40)
++        return false;
++    for (unsigned i = 0; i < 40; ++i) {
++        auto c = thumbprint[i];
++        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
++        if (!hex)
++            return false;
++    }
++    return true;
++}
++
++String normalizeWindowsClientCertificateThumbprint(const String& thumbprint)
++{
++    if (!windowsClientCertificateThumbprintIsValid(thumbprint))
++        return { };
++    StringBuilder builder;
++    builder.reserveCapacity(40);
++    for (unsigned i = 0; i < 40; ++i) {
++        auto c = thumbprint[i];
++        if (c >= 'A' && c <= 'F')
++            c = static_cast<char16_t>(c - 'A' + 'a');
++        builder.append(c);
++    }
++    return builder.toString();
++}
++
++static bool parseThumbprintBytes(const String& thumbprint, BYTE out[20])
++{
++    auto normalized = normalizeWindowsClientCertificateThumbprint(thumbprint);
++    if (normalized.isEmpty())
++        return false;
++    auto utf8 = normalized.utf8();
++    auto hex = [](char c) -> int {
++        if (c >= '0' && c <= '9')
++            return c - '0';
++        if (c >= 'a' && c <= 'f')
++            return c - 'a' + 10;
++        return -1;
++    };
++    for (int i = 0; i < 20; ++i) {
++        int hi = hex(utf8.data()[i * 2]);
++        int lo = hex(utf8.data()[i * 2 + 1]);
++        if (hi < 0 || lo < 0)
++            return false;
++        out[i] = static_cast<BYTE>((hi << 4) | lo);
++    }
++    return true;
++}
++
++static String distinguishedName(X509_NAME* name)
++{
++    if (!name)
++        return { };
++    char buffer[512];
++    if (!X509_NAME_oneline(name, buffer, sizeof(buffer)))
++        return { };
++    return String::fromUTF8(buffer);
++}
++
++static String collectAcceptableCAIssuers(SSL* ssl)
++{
++    if (!ssl)
++        return { };
++    STACK_OF(X509_NAME)* names = SSL_get_client_CA_list(ssl);
++    if (!names)
++        return { };
++    StringBuilder builder;
++    int count = sk_X509_NAME_num(names);
++    for (int i = 0; i < count; ++i) {
++        auto dn = distinguishedName(sk_X509_NAME_value(names, i));
++        if (dn.isEmpty())
++            continue;
++        if (!builder.isEmpty())
++            builder.append(';');
++        builder.append(dn);
++    }
++    return builder.toString();
++}
++
++struct WindowsClientKey {
++    PCCERT_CONTEXT cert { nullptr };
++    HCERTSTORE store { nullptr };
++    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key { 0 };
++    DWORD keySpec { 0 };
++    BOOL callerFree { FALSE };
++    bool ncrypt { false };
++};
++
++static void releaseWindowsClientKey(WindowsClientKey& material)
++{
++    if (material.callerFree && material.key) {
++        if (material.ncrypt)
++            NCryptFreeObject(material.key);
++        else
++            CryptReleaseContext(material.key, 0);
++    }
++    material.key = 0;
++    material.callerFree = FALSE;
++    if (material.cert) {
++        CertFreeCertificateContext(material.cert);
++        material.cert = nullptr;
++    }
++    if (material.store) {
++        CertCloseStore(material.store, 0);
++        material.store = nullptr;
++    }
++}
++
++static const wchar_t* bcryptAlgFromNid(int nid)
++{
++    switch (nid) {
++    case NID_sha1:
++        return BCRYPT_SHA1_ALGORITHM;
++    case NID_sha256:
++        return BCRYPT_SHA256_ALGORITHM;
++    case NID_sha384:
++        return BCRYPT_SHA384_ALGORITHM;
++    case NID_sha512:
++        return BCRYPT_SHA512_ALGORITHM;
++    case NID_md5_sha1:
++        return nullptr; // TLS 1.1 MD5+SHA1 is signed as a raw 36-byte digest via PKCS#1.
++    default:
++        return BCRYPT_SHA256_ALGORITHM;
++    }
++}
++
++static ALG_ID capiAlgFromNid(int nid)
++{
++    switch (nid) {
++    case NID_sha1:
++        return CALG_SHA1;
++    case NID_sha384:
++        return CALG_SHA_384;
++    case NID_sha512:
++        return CALG_SHA_512;
++    case NID_sha256:
++    default:
++        return CALG_SHA_256;
++    }
++}
++
++static bool signDigestWithWindowsKey(WindowsClientKey& material, int nid, const unsigned char* digest, unsigned digestLen, Vector<unsigned char, 512>& signature)
++{
++    if (!material.key || !digest || !digestLen)
++        return false;
++
++    if (material.ncrypt) {
++        DWORD flags = 0;
++        void* padding = nullptr;
++        BCRYPT_PKCS1_PADDING_INFO pkcs1 { };
++        auto alg = bcryptAlgFromNid(nid);
++        if (alg) {
++            pkcs1.pszAlgId = alg;
++            padding = &pkcs1;
++            flags = BCRYPT_PAD_PKCS1;
++        }
++        DWORD needed = 0;
++        SECURITY_STATUS status = NCryptSignHash(material.key, padding, const_cast<PUCHAR>(digest), digestLen, nullptr, 0, &needed, flags);
++        if (status != ERROR_SUCCESS || !needed)
++            return false;
++        signature.resize(needed);
++        status = NCryptSignHash(material.key, padding, const_cast<PUCHAR>(digest), digestLen, signature.data(), needed, &needed, flags);
++        if (status != ERROR_SUCCESS)
++            return false;
++        signature.resize(needed);
++        return true;
++    }
++
++    HCRYPTHASH hash = 0;
++    if (!CryptCreateHash(material.key, capiAlgFromNid(nid), 0, 0, &hash))
++        return false;
++    bool ok = CryptSetHashParam(hash, HP_HASHVAL, const_cast<BYTE*>(digest), 0);
++    DWORD sigLen = 0;
++    if (ok)
++        ok = CryptSignHash(hash, material.keySpec ? material.keySpec : AT_KEYEXCHANGE, nullptr, 0, nullptr, &sigLen);
++    if (ok && sigLen) {
++        signature.resize(sigLen);
++        ok = CryptSignHash(hash, material.keySpec ? material.keySpec : AT_KEYEXCHANGE, nullptr, 0, signature.data(), &sigLen);
++        if (ok)
++            signature.resize(sigLen);
++    } else {
++        ok = false;
++    }
++    CryptDestroyHash(hash);
++    if (!ok)
++        return false;
++    // CryptoAPI emits little-endian RSA signatures; OpenSSL expects big-endian.
++    for (unsigned i = 0, j = signature.size() ? signature.size() - 1 : 0; i < j; ++i, --j)
++        std::swap(signature[i], signature[j]);
++    return true;
++}
++
++static WindowsClientKey* keyFromRSA(const RSA* rsa)
++{
++    return rsa ? static_cast<WindowsClientKey*>(RSA_get_app_data(const_cast<RSA*>(rsa))) : nullptr;
++}
++
++static int rsaSignCallback(int type, const unsigned char* m, unsigned int mLen, unsigned char* sigret, unsigned int* siglen, const RSA* rsa)
++{
++    auto* material = keyFromRSA(rsa);
++    if (!material)
++        return 0;
++    Vector<unsigned char, 512> signature;
++    if (!signDigestWithWindowsKey(*material, type, m, mLen, signature) || signature.isEmpty())
++        return 0;
++    memcpy(sigret, signature.data(), signature.size());
++    *siglen = signature.size();
++    return 1;
++}
++
++static int rsaPrivEncCallback(int flen, const unsigned char* from, unsigned char* to, RSA* rsa, int padding)
++{
++    // OpenSSL TLS 1.2 CertificateVerify uses RSA_sign. priv_enc is a fallback
++    // for already-padded blocks; smart cards typically refuse raw RSA, so
++    // fail closed rather than attempting to export the key.
++    UNUSED_PARAM(flen);
++    UNUSED_PARAM(from);
++    UNUSED_PARAM(to);
++    UNUSED_PARAM(rsa);
++    UNUSED_PARAM(padding);
++    return -1;
++}
++
++static ECDSA_SIG* ecdsaSignCallback(const unsigned char* dgst, int dgstLen, const BIGNUM*, const BIGNUM*, EC_KEY* ecKey)
++{
++    auto* material = static_cast<WindowsClientKey*>(EC_KEY_get_ex_data(ecKey, ecExIndex()));
++    if (!material || !dgst || dgstLen <= 0)
++        return nullptr;
++    int nid = NID_sha256;
++    if (dgstLen == 20)
++        nid = NID_sha1;
++    else if (dgstLen == 48)
++        nid = NID_sha384;
++    else if (dgstLen == 64)
++        nid = NID_sha512;
++    Vector<unsigned char, 512> raw;
++    if (!signDigestWithWindowsKey(*material, nid, dgst, static_cast<unsigned>(dgstLen), raw) || raw.size() < 2 || (raw.size() % 2))
++        return nullptr;
++    const unsigned half = raw.size() / 2;
++    ECDSA_SIG* sig = ECDSA_SIG_new();
++    if (!sig)
++        return nullptr;
++    BIGNUM* r = BN_bin2bn(raw.data(), half, nullptr);
++    BIGNUM* s = BN_bin2bn(raw.data() + half, half, nullptr);
++    if (!r || !s || !ECDSA_SIG_set0(sig, r, s)) {
++        BN_free(r);
++        BN_free(s);
++        ECDSA_SIG_free(sig);
++        return nullptr;
++    }
++    return sig;
++}
++
++static int ecExIndex()
++{
++    static int index = EC_KEY_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
++    return index;
++}
++
++static EVP_PKEY* privateKeyForCertificate(X509* certificate, WindowsClientKey& material)
++{
++    EVP_PKEY* pub = X509_get_pubkey(certificate);
++    if (!pub)
++        return nullptr;
++
++    EVP_PKEY* pkey = EVP_PKEY_new();
++    if (!pkey) {
++        EVP_PKEY_free(pub);
++        return nullptr;
++    }
++
++    const int type = EVP_PKEY_base_id(pub);
++    bool ok = false;
++    if (type == EVP_PKEY_RSA) {
++        RSA* rsa = EVP_PKEY_get1_RSA(pub);
++        if (rsa) {
++            RSA_METHOD* method = RSA_meth_dup(RSA_get_default_method());
++            if (method) {
++                RSA_meth_set_sign(method, rsaSignCallback);
++                RSA_meth_set_priv_enc(method, rsaPrivEncCallback);
++                RSA_set_method(rsa, method);
++                RSA_set_app_data(rsa, &material);
++                ok = EVP_PKEY_assign_RSA(pkey, rsa) == 1;
++                if (!ok)
++                    RSA_free(rsa);
++            } else {
++                RSA_free(rsa);
++            }
++        }
++    } else if (type == EVP_PKEY_EC) {
++        EC_KEY* ec = EVP_PKEY_get1_EC_KEY(pub);
++        if (ec) {
++            EC_KEY_METHOD* method = EC_KEY_METHOD_new(EC_KEY_OpenSSL());
++            if (method) {
++                EC_KEY_METHOD_set_sign(method, nullptr, nullptr, ecdsaSignCallback);
++                EC_KEY_set_method(ec, method);
++                EC_KEY_set_ex_data(ec, ecExIndex(), &material);
++                ok = EVP_PKEY_assign_EC_KEY(pkey, ec) == 1;
++                if (!ok)
++                    EC_KEY_free(ec);
++            } else {
++                EC_KEY_free(ec);
++            }
++        }
++    }
++
++    EVP_PKEY_free(pub);
++    if (!ok) {
++        EVP_PKEY_free(pkey);
++        return nullptr;
++    }
++    return pkey;
++}
++
++static bool loadWindowsClientCertificate(const String& thumbprint, WindowsClientKey& material, X509*& certificateOut, Vector<X509*>& chainOut)
++{
++    BYTE hash[20];
++    if (!parseThumbprintBytes(thumbprint, hash))
++        return false;
++
++    material.store = CertOpenSystemStoreW(0, L"MY");
++    if (!material.store)
++        return false;
++
++    CRYPT_HASH_BLOB blob { 20, hash };
++    material.cert = CertFindCertificateInStore(material.store, X509_ASN_ENCODING | PKCS_7_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &blob, nullptr);
++    if (!material.cert)
++        return false;
++
++    const unsigned char* der = material.cert->pbCertEncoded;
++    certificateOut = d2i_X509(nullptr, &der, material.cert->cbCertEncoded);
++    if (!certificateOut)
++        return false;
++
++    CERT_CHAIN_PARA chainPara { };
++    chainPara.cbSize = sizeof(chainPara);
++    PCCERT_CHAIN_CONTEXT chainContext = nullptr;
++    if (CertGetCertificateChain(nullptr, material.cert, nullptr, material.store, &chainPara, 0, nullptr, &chainContext) && chainContext) {
++        if (chainContext->cChain > 0 && chainContext->rgpChain[0]) {
++            auto* simple = chainContext->rgpChain[0];
++            for (DWORD i = 1; i < simple->cElement; ++i) {
++                auto* element = simple->rgpElement[i];
++                if (!element || !element->pCertContext)
++                    continue;
++                const unsigned char* chainDer = element->pCertContext->pbCertEncoded;
++                if (X509* extra = d2i_X509(nullptr, &chainDer, element->pCertContext->cbCertEncoded))
++                    chainOut.append(extra);
++            }
++        }
++        CertFreeCertificateChain(chainContext);
++    }
++
++    // PIN prompt is intentional: do not pass CRYPT_ACQUIRE_SILENT_FLAG.
++    DWORD flags = CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG;
++    if (!CryptAcquireCertificatePrivateKey(material.cert, flags, nullptr, &material.key, &material.keySpec, &material.callerFree)) {
++        flags = 0;
++        if (!CryptAcquireCertificatePrivateKey(material.cert, flags, nullptr, &material.key, &material.keySpec, &material.callerFree))
++            return false;
++    }
++    material.ncrypt = material.keySpec == CERT_NCRYPT_KEY_SPEC;
++    return true;
++}
++
++static int clientCertificateCallback(SSL* ssl, X509** outCert, EVP_PKEY** outKey)
++{
++    if (!ssl || !outCert || !outKey)
++        return 0;
++    auto* ctx = SSL_get_SSL_CTX(ssl);
++    auto* handle = static_cast<CurlHandle*>(SSL_CTX_get_ex_data(ctx, curlHandleSSLContextIndex()));
++    if (!handle)
++        return 0;
++
++    handle->noteClientCertificateRequest(collectAcceptableCAIssuers(ssl));
++
++    auto thumbprint = handle->clientCertificateThumbprint();
++    if (thumbprint.isEmpty())
++        return 0;
++
++    auto* material = new WindowsClientKey();
++    X509* certificate = nullptr;
++    Vector<X509*> chain;
++    if (!loadWindowsClientCertificate(thumbprint, *material, certificate, chain)) {
++        if (certificate)
++            X509_free(certificate);
++        for (auto* extra : chain)
++            X509_free(extra);
++        releaseWindowsClientKey(*material);
++        delete material;
++        return 0;
++    }
++
++    EVP_PKEY* pkey = privateKeyForCertificate(certificate, *material);
++    if (!pkey) {
++        X509_free(certificate);
++        for (auto* extra : chain)
++            X509_free(extra);
++        releaseWindowsClientKey(*material);
++        delete material;
++        return 0;
++    }
++
++    *outCert = certificate;
++    *outKey = pkey;
++    for (auto* extra : chain)
++        SSL_add1_chain_cert(ssl, extra);
++    for (auto* extra : chain)
++        X509_free(extra);
++
++    // The CERT_CONTEXT / CNG handles must stay alive while OpenSSL signs.
++    // They are released when the SSL object is destroyed via ex_data.
++    SSL_set_ex_data(ssl, sslExIndex(), material);
++    return 1;
++}
++
++static void sslFreeMaterial(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*)
++{
++    auto* material = static_cast<WindowsClientKey*>(ptr);
++    if (!material)
++        return;
++    releaseWindowsClientKey(*material);
++    delete material;
++}
++
++static int sslExIndex()
++{
++    static int index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, sslFreeMaterial);
++    return index;
++}
++
++void installWindowsClientCertificateCallback(SSL_CTX* ctx, CurlHandle& handle)
++{
++    if (!ctx)
++        return;
++    SSL_CTX_set_ex_data(ctx, curlHandleSSLContextIndex(), &handle);
++    SSL_CTX_set_client_cert_cb(ctx, clientCertificateCallback);
++    UNUSED_PARAM(sslExIndex());
++}
++
++} // namespace WebCore
++
++#endif // USE(CURL) && OS(WINDOWS)
+diff --git a/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h
+new file mode 100644
+index 0000000..4bdf9f3
+--- /dev/null
++++ b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h
+@@ -0,0 +1,39 @@
++/*
++ * Copyright (C) 2026 Gork Browser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
++ */
++
++#pragma once
++
++#if USE(CURL) && OS(WINDOWS)
++
++#include <openssl/ssl.h>
++#include <wtf/text/WTFString.h>
++
++namespace WebCore {
++
++class CurlHandle;
++
++// Installs an OpenSSL client-certificate callback on the libcurl SSL_CTX.
++// The callback never exports private keys: signing stays inside Windows
++// CNG / CryptoAPI (NCryptSignHash / CryptSignHash), which is what lets
++// ActivClient and the built-in inbox CAC minidriver raise the native PIN UI.
++void installWindowsClientCertificateCallback(SSL_CTX*, CurlHandle&);
++
++bool windowsClientCertificateThumbprintIsValid(const String&);
++String normalizeWindowsClientCertificateThumbprint(const String&);
++
++} // namespace WebCore
++
++#endif // USE(CURL) && OS(WINDOWS)
+diff --git a/Source/WebKit/Headers.cmake b/Source/WebKit/Headers.cmake
+index cdedd2d..0a0f166 100644
+--- a/Source/WebKit/Headers.cmake
++++ b/Source/WebKit/Headers.cmake
+@@ -43,6 +43,7 @@ set(_webkit_c_api_headers
+     UIProcess/API/C/WKCookieManager.h
+     UIProcess/API/C/WKCredential.h
+     UIProcess/API/C/WKCredentialTypes.h
++    UIProcess/API/C/WKWindowsClientCertificate.h
+     UIProcess/API/C/WKDownloadClient.h
+     UIProcess/API/C/WKDownloadRef.h
+     UIProcess/API/C/WKFeature.h
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+index 0d06bff..341e4ec 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
++++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
+@@ -139,6 +139,8 @@ Ref<CurlRequest> NetworkDataTaskCurl::createCurlRequest(ResourceRequest&& reques
+     // Then, NetworkDataTaskCurl::resume() will be called and communication resumes.
+     const auto captureMetrics = shouldCaptureExtraNetworkLoadMetrics() ? CurlRequest::CaptureNetworkLoadMetrics::Extended : CurlRequest::CaptureNetworkLoadMetrics::Basic;
+     auto curlRequest = CurlRequest::create(request, *this, captureMetrics);
++    if (!m_clientCertificateThumbprint.isEmpty())
++        curlRequest->setClientCertificateThumbprint(m_clientCertificateThumbprint);
+ 
+     if (protect(NetworkProcess::singleton())->localhostAliasesForTesting().contains<StringViewHashTranslator>(curlRequest->resourceRequest().url().host()))
+         curlRequest->enableLocalhostAlias();
+@@ -241,6 +243,12 @@ void NetworkDataTaskCurl::curlDidFailWithError(CurlRequest& request, ResourceErr
+         return;
+     }
+ 
++    if (request.clientCertificateRequested() && request.clientCertificateThumbprint().isEmpty() && m_clientCertificateFailureCount < 1) {
++        ++m_clientCertificateFailureCount;
++        tryClientCertificate(AuthenticationChallenge(request.resourceRequest().url(), request.clientCertificateCAIssuers()));
++        return;
++    }
++
+     if (isDownload()) {
+         deleteDownloadFile();
+         if (m_client)
+@@ -518,6 +526,23 @@ void NetworkDataTaskCurl::tryServerTrustEvaluation(AuthenticationChallenge&& cha
+     });
+ }
+ 
++void NetworkDataTaskCurl::tryClientCertificate(AuthenticationChallenge&& challenge)
++{
++    m_client->didReceiveChallenge(AuthenticationChallenge(challenge), NegotiatedLegacyTLS::No, [this, protectedThis = Ref { *this }, challenge](AuthenticationChallengeDisposition disposition, const Credential& credential) {
++        if (m_state == State::Canceling || m_state == State::Completed)
++            return;
++
++        if (disposition == AuthenticationChallengeDisposition::UseCredential && !credential.isEmpty()) {
++            m_clientCertificateThumbprint = credential.user();
++            restartWithCredential(challenge.protectionSpace(), credential);
++            return;
++        }
++
++        cancel();
++        m_client->didCompleteWithError(cancelledError(m_curlRequest->resourceRequest()));
++    });
++}
++
+ void NetworkDataTaskCurl::restartWithCredential(const ProtectionSpace& protectionSpace, const Credential& credential)
+ {
+     ASSERT(m_curlRequest);
+@@ -527,8 +552,13 @@ void NetworkDataTaskCurl::restartWithCredential(const ProtectionSpace& protectio
+     m_curlRequest->cancel();
+ 
+     m_curlRequest = createCurlRequest(WTF::move(previousRequest), RequestStatus::ReusedRequest);
+-    m_curlRequest->setAuthenticationScheme(protectionSpace.authenticationScheme());
+-    m_curlRequest->setUserPass(credential.user(), credential.password());
++    if (protectionSpace.authenticationScheme() == ProtectionSpace::AuthenticationScheme::ClientCertificateRequested) {
++        m_clientCertificateThumbprint = credential.user();
++        m_curlRequest->setClientCertificateThumbprint(credential.user());
++    } else {
++        m_curlRequest->setAuthenticationScheme(protectionSpace.authenticationScheme());
++        m_curlRequest->setUserPass(credential.user(), credential.password());
++    }
+     if (shouldDisableServerTrustEvaluation)
+         m_curlRequest->disableServerTrustEvaluation();
+ 
+diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
+index 34a4d1c..6647a85 100644
+--- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
++++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
+@@ -84,6 +84,7 @@ private:
+     void tryHttpAuthentication(WebCore::AuthenticationChallenge&&);
+     void tryProxyAuthentication(WebCore::AuthenticationChallenge&&);
+     void tryServerTrustEvaluation(WebCore::AuthenticationChallenge&&);
++    void tryClientCertificate(WebCore::AuthenticationChallenge&&);
+     void restartWithCredential(const WebCore::ProtectionSpace&, const WebCore::Credential&);
+ 
+     void appendCookieHeader(WebCore::ResourceRequest&);
+@@ -110,6 +111,8 @@ private:
+     WebCore::ResourceResponse m_response;
+     unsigned m_redirectCount { 0 };
+     unsigned m_authFailureCount { 0 };
++    unsigned m_clientCertificateFailureCount { 0 };
++    String m_clientCertificateThumbprint;
+ 
+     bool m_allowOverwriteDownload { false };
+     FileSystem::FileHandle m_downloadDestinationFile;
+diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
+index d4aa911..70c52b9 100644
+--- a/Source/WebKit/PlatformWin.cmake
++++ b/Source/WebKit/PlatformWin.cmake
+@@ -118,6 +118,8 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
+ 
+ list(APPEND WebKit_PRIVATE_LIBRARIES
+     comctl32
++    crypt32
++    ncrypt
+ )
+ 
+ list(APPEND WebProcess_SOURCES
+diff --git a/Source/WebKit/Sources.txt b/Source/WebKit/Sources.txt
+index b823c46..0e3e5ae 100644
+--- a/Source/WebKit/Sources.txt
++++ b/Source/WebKit/Sources.txt
+@@ -285,6 +285,7 @@ UIProcess/API/C/WKContext.cpp
+ UIProcess/API/C/WKContextConfigurationRef.cpp
+ UIProcess/API/C/WKCookieManager.cpp
+ UIProcess/API/C/WKCredential.cpp
++UIProcess/API/C/WKWindowsClientCertificate.cpp
+ UIProcess/API/C/WKDownloadRef.cpp
+ UIProcess/API/C/WKFeature.cpp
+ UIProcess/API/C/WKFormSubmissionListener.cpp
+diff --git a/Source/WebKit/UIProcess/API/C/WKCredential.h b/Source/WebKit/UIProcess/API/C/WKCredential.h
+index 7c99383..35f5c36 100644
+--- a/Source/WebKit/UIProcess/API/C/WKCredential.h
++++ b/Source/WebKit/UIProcess/API/C/WKCredential.h
+@@ -38,6 +38,7 @@ WK_EXPORT WKTypeID WKCredentialGetTypeID();
+ 
+ WK_EXPORT WKCredentialRef WKCredentialCreate(WKStringRef username, WKStringRef password, WKCredentialPersistence);
+ WK_EXPORT WKCredentialRef WKCredentialCreateWithCertificateInfo(WKCertificateInfoRef certificateInfo) WK_C_API_DEPRECATED;
++WK_EXPORT WKCredentialRef WKCredentialCreateWithWindowsStoreThumbprint(WKStringRef sha1Thumbprint);
+ 
+ WK_EXPORT WKStringRef WKCredentialCopyUser(WKCredentialRef);
+ 
+diff --git a/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp
+new file mode 100644
+index 0000000..62a3f1c
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp
+@@ -0,0 +1,71 @@
++/*
++ * Copyright (C) 2026 Gork Browser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
++ */
++
++#include "config.h"
++#include "WKWindowsClientCertificate.h"
++
++#include "APIString.h"
++#include "WKAPICast.h"
++#include "WKAuthenticationDecisionListener.h"
++#include "WebCredential.h"
++#include <WebCore/Credential.h>
++
++using namespace WebKit;
++
++static bool thumbprintIsValid(const String& thumbprint)
++{
++    if (thumbprint.length() != 40)
++        return false;
++    for (unsigned i = 0; i < 40; ++i) {
++        auto c = thumbprint[i];
++        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
++        if (!hex)
++            return false;
++    }
++    return true;
++}
++
++int WKWindowsClientCertificateIsAvailable(void)
++{
++#if OS(WINDOWS)
++    return 1;
++#else
++    return 0;
++#endif
++}
++
++WKCredentialRef WKCredentialCreateWithWindowsStoreThumbprint(WKStringRef sha1Thumbprint)
++{
++    if (!sha1Thumbprint)
++        return nullptr;
++    auto thumbprint = protect(toImpl(sha1Thumbprint))->string();
++    if (!thumbprintIsValid(thumbprint))
++        return nullptr;
++    return toAPILeakingRef(WebCredential::create(WebCore::Credential(thumbprint, emptyString(), WebCore::CredentialPersistence::None)));
++}
++
++void WKAuthenticationDecisionListenerUseWindowsClientCertificate(WKAuthenticationDecisionListenerRef listener, WKStringRef sha1Thumbprint)
++{
++    if (!listener)
++        return;
++    WKCredentialRef credential = WKCredentialCreateWithWindowsStoreThumbprint(sha1Thumbprint);
++    if (!credential) {
++        WKAuthenticationDecisionListenerCancel(listener);
++        return;
++    }
++    WKAuthenticationDecisionListenerUseCredential(listener, credential);
++    WKRelease(credential);
++}
+diff --git a/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h
+new file mode 100644
+index 0000000..6c629e7
+--- /dev/null
++++ b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 Gork Browser contributors.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
++ */
++
++#ifndef WKWindowsClientCertificate_h
++#define WKWindowsClientCertificate_h
++
++#include <WebKit/WKBase.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Returns 1 when this WebKit2 build can complete Windows MY-store mTLS.
++WK_EXPORT int WKWindowsClientCertificateIsAvailable(void);
++
++// Builds a credential whose user name is the 40-character SHA-1 thumbprint of
++// a certificate in the current user's Personal (MY) store. The private key is
++// never exported; the network process signs through CNG / CryptoAPI.
++WK_EXPORT WKCredentialRef WKCredentialCreateWithWindowsStoreThumbprint(WKStringRef sha1Thumbprint);
++
++// Convenience wrapper around WKAuthenticationDecisionListenerUseCredential.
++WK_EXPORT void WKAuthenticationDecisionListenerUseWindowsClientCertificate(WKAuthenticationDecisionListenerRef listener, WKStringRef sha1Thumbprint);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* WKWindowsClientCertificate_h */

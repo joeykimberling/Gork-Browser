@@ -1,3 +1,4 @@
+#include "client_cert.h"
 #include "engine_internal.h"
 #include "js_escape.h"
 #include "page_context.h"
@@ -100,6 +101,8 @@ void stub_worker_loop(GorkEngine* engine)
                 if (it == engine->views.end() || it->second.destroying)
                     continue;
                 if (it->second.load_generation != item.generation || !it->second.loading)
+                    continue;
+                if (gork::client_cert_url(it->second.url))
                     continue;
                 it->second.loading = false;
                 it->second.title = stub_title_for(it->second.url);
@@ -478,6 +481,25 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
     invoke_loading_changed(engine, view, 1, 0.1);
     invoke_url_and_title(engine, view, loaded_url.c_str(), loaded_url.c_str());
     apply_stub_redirect(engine, view);
+    if (gork::client_cert_url(loaded_url)) {
+        uint64_t request_id = 0;
+        {
+            std::lock_guard<std::mutex> lock(engine->stub_mu);
+            request_id = engine->next_security_id++;
+            GorkEngine::PendingClientCertRequest pending;
+            pending.view = view;
+            pending.host = "cac.gork.test";
+            pending.ca_issuers = "CN=DOD ID CA-59,OU=PKI,O=U.S. Government,C=US";
+            engine->pending_client_certs[request_id] = std::move(pending);
+            engine->client_cert_mtls_available = 1;
+        }
+        if (engine->security_cb) {
+            const std::string payload = std::string("cac.gork.test\n") + std::to_string(request_id)
+                + "\nCN=DOD ID CA-59,OU=PKI,O=U.S. Government,C=US\n1";
+            engine->security_cb(engine->security_user, view, 1, payload.c_str());
+        }
+        return 1;
+    }
     schedule_stub_load(engine, view, generation);
 #if defined(_WIN32)
     InvalidateRect(hwnd, nullptr, TRUE);
@@ -1057,9 +1079,44 @@ void engine_set_security_flags(
     engine->block_popups = block_popups;
 }
 
-int engine_security_respond(GorkEngine*, uint64_t, int, const char*)
+int engine_client_certificate_mtls_available(GorkEngine* engine)
 {
+    if (!engine)
+        return 0;
+    engine->client_cert_mtls_available = 1;
     return 1;
+}
+
+int engine_security_respond(GorkEngine* engine, uint64_t request_id, int decision, const char* extra_utf8)
+{
+    if (!engine || request_id == 0)
+        return 0;
+    GorkEngine::PendingClientCertRequest pending;
+    bool have_client = false;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->pending_client_certs.find(request_id);
+        if (it != engine->pending_client_certs.end()) {
+            pending = it->second;
+            engine->pending_client_certs.erase(it);
+            have_client = true;
+        }
+    }
+    if (!have_client)
+        return 1;
+    const std::string thumb = gork::normalize_sha1_thumbprint(extra_utf8);
+    const bool accept = decision != 0 && !thumb.empty();
+    GorkHwnd view = pending.view;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it != engine->views.end() && !it->second.destroying)
+            it->second.loading = false;
+    }
+    invoke_loading_changed(engine, view, 0, 1.0);
+    if (!accept && engine->security_cb)
+        engine->security_cb(engine->security_user, view, 4, "https://cac.gork.test/");
+    return accept ? 1 : 0;
 }
 
 int engine_load_native_html(

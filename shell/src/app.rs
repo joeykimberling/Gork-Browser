@@ -2216,23 +2216,48 @@ impl App {
     }
 
     fn handle_cert_action(&mut self, action: &str, pairs: &[(String, String)]) {
+        let crate::security_runtime::PendingSecurityUi::Certs {
+            origin,
+            certs,
+            request_id,
+            mtls_available,
+        } = self.security.pending.clone()
+        else {
+            return;
+        };
         if action == "cancel" {
+            if request_id != 0 {
+                if let Some(backend) = &self.backend {
+                    let _ = backend.security_respond(request_id, 0, "");
+                }
+            }
             self.security.pending = crate::security_runtime::PendingSecurityUi::None;
             return;
         }
         if action == "select" {
             let thumb = crate::ui_assets::query_get(pairs, "thumb");
-            let crate::security_runtime::PendingSecurityUi::Certs { origin, certs } =
-                self.security.pending.clone()
-            else {
-                return;
-            };
-            if let Some(cert) = gork_security::cert_by_thumbprint(&certs, thumb) {
+            let normalized = gork_certs::normalize_sha1_thumbprint(thumb);
+            if let (Some(thumbprint), Some(_cert)) = (
+                normalized.as_deref(),
+                normalized
+                    .as_deref()
+                    .and_then(|value| gork_security::cert_by_thumbprint(&certs, value)),
+            ) {
                 self.security.cert_cache.remember(
                     &origin,
-                    &cert.sha1,
+                    thumbprint,
                     self.persistence.private_window,
                 );
+                if request_id != 0 {
+                    if let Some(backend) = &self.backend {
+                        let decision = i32::from(mtls_available);
+                        let _ = backend.security_respond(request_id, decision, thumbprint);
+                    }
+                }
+            } else if request_id != 0 {
+                if let Some(backend) = &self.backend {
+                    let _ = backend.security_respond(request_id, 0, "");
+                }
             }
             self.security.pending = crate::security_runtime::PendingSecurityUi::None;
         }
@@ -2760,12 +2785,41 @@ impl App {
     fn handle_security_event(&mut self, kind: i32, payload: &str) {
         match kind {
             1 => {
+                let mut lines = payload.split('\n');
+                let origin = lines.next().unwrap_or(payload).to_string();
+                let request_id = lines
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let issuer_hints: Vec<String> = lines
+                    .next()
+                    .unwrap_or("")
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let mtls_available = lines.next() != Some("0");
+                if request_id != 0 {
+                    if let Some(thumb) = self
+                        .security
+                        .cert_cache
+                        .lookup(&origin, self.persistence.private_window)
+                    {
+                        if let Some(backend) = &self.backend {
+                            let decision = i32::from(mtls_available);
+                            let _ = backend.security_respond(request_id, decision, thumb);
+                        }
+                        return;
+                    }
+                }
                 let certs = gork_security::filter_client_certificates(
                     &gork_certs::enumerate_personal_client_certificates(),
                     &gork_security::ClientCertFilter {
                         now_unix: gork_security::hsts::now_unix() as i64,
                         issuer_dn: None,
                         subject_dn: None,
+                        issuer_hints,
                     },
                 );
                 let rows: Vec<_> = certs
@@ -2781,11 +2835,13 @@ impl App {
                     })
                     .collect();
                 self.security.pending = crate::security_runtime::PendingSecurityUi::Certs {
-                    origin: payload.to_string(),
+                    origin: origin.clone(),
                     certs,
+                    request_id,
+                    mtls_available,
                 };
                 self.show_security_interstitial(
-                    gork_security::cert_picker_html(payload, &rows),
+                    gork_security::cert_picker_html(&origin, &rows),
                     "gork-ui://certs/",
                 );
             }
@@ -5245,7 +5301,11 @@ impl App {
         if !self.persistence.private_window {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
-        self.security.cert_cache.clear_all();
+        if self.persistence.private_window {
+            self.security.cert_cache.clear_private();
+        } else {
+            self.security.cert_cache.clear_all();
+        }
         self.security.https_session.clear();
         if let Some(backend) = &self.backend {
             backend.clear_http_hosts();

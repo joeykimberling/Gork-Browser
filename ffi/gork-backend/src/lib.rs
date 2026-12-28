@@ -79,6 +79,15 @@ struct Api {
     find_match_count: FnFindMatchCount,
     hide_find_ui: FnHideFindUi,
     set_find_count_callback: Option<FnSetFindCountCallback>,
+    set_glance_callback: Option<FnSetGlanceCallback>,
+    set_download_callback: Option<FnSetDownloadCallback>,
+    set_media_callback: Option<FnSetMediaCallback>,
+    cancel_download: Option<FnCancelDownload>,
+    set_view_muted: Option<FnSetViewMuted>,
+    view_is_muted: Option<FnViewMediaFlag>,
+    view_is_audible: Option<FnViewMediaFlag>,
+    media_play_pause: Option<FnViewMediaFlag>,
+    refresh_media_state: Option<FnViewMediaFlag>,
 }
 
 pub struct Backend {
@@ -211,6 +220,42 @@ impl Api {
             hide_find_ui: *load(lib, b"gork_backend_hide_find_ui\0")?,
             set_find_count_callback: lib
                 .get(b"gork_backend_set_find_count_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_glance_callback: lib
+                .get(b"gork_backend_set_glance_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_download_callback: lib
+                .get(b"gork_backend_set_download_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_media_callback: lib
+                .get(b"gork_backend_set_media_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            cancel_download: lib
+                .get(b"gork_backend_cancel_download\0")
+                .ok()
+                .map(|sym| *sym),
+            set_view_muted: lib
+                .get(b"gork_backend_set_view_muted\0")
+                .ok()
+                .map(|sym| *sym),
+            view_is_muted: lib
+                .get(b"gork_backend_view_is_muted\0")
+                .ok()
+                .map(|sym| *sym),
+            view_is_audible: lib
+                .get(b"gork_backend_view_is_audible\0")
+                .ok()
+                .map(|sym| *sym),
+            media_play_pause: lib
+                .get(b"gork_backend_media_play_pause\0")
+                .ok()
+                .map(|sym| *sym),
+            refresh_media_state: lib
+                .get(b"gork_backend_refresh_media_state\0")
                 .ok()
                 .map(|sym| *sym),
         })
@@ -388,6 +433,84 @@ impl Backend {
         if let Some(set) = self.api().set_find_count_callback {
             unsafe { set(self.raw, callback, user) }
         }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_glance_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkGlanceRequestFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_glance_callback {
+            unsafe { set(self.raw, callback, user) }
+        }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_download_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkDownloadEventFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_download_callback {
+            unsafe { set(self.raw, callback, user) }
+        }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_media_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkMediaEventFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_media_callback {
+            unsafe { set(self.raw, callback, user) }
+        }
+    }
+
+    pub fn cancel_download(&self, download_id: u64) -> bool {
+        self.api()
+            .cancel_download
+            .map(|f| unsafe { f(self.raw, download_id) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn set_view_muted(&self, view: ViewHandle, muted: bool) -> bool {
+        self.api()
+            .set_view_muted
+            .map(|f| unsafe { f(self.raw, view.0, i32::from(muted)) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn view_is_muted(&self, view: ViewHandle) -> bool {
+        self.api()
+            .view_is_muted
+            .map(|f| unsafe { f(self.raw, view.0) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn view_is_audible(&self, view: ViewHandle) -> bool {
+        self.api()
+            .view_is_audible
+            .map(|f| unsafe { f(self.raw, view.0) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn media_play_pause(&self, view: ViewHandle) -> bool {
+        self.api()
+            .media_play_pause
+            .map(|f| unsafe { f(self.raw, view.0) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn refresh_media_state(&self, view: ViewHandle) -> bool {
+        self.api()
+            .refresh_media_state
+            .map(|f| unsafe { f(self.raw, view.0) != 0 })
+            .unwrap_or(false)
     }
 
     pub fn url_is_blocked(&self, url: &str) -> bool {

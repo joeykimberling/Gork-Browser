@@ -1,0 +1,283 @@
+use gork_core_types::{palette_items, BrowserSession, CommandPaletteState, PaletteAction};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW,
+    GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_SHOW, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_KEYDOWN, WNDCLASSW, WNDPROC, WS_BORDER,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+};
+
+use crate::icon::apply_window_icons;
+use crate::titlebar::{apply_round_corners, scale};
+use crate::winutil::{read_hwnd_text, set_hwnd_text};
+
+const CLASS: windows::core::PCWSTR = w!("GorkCommandPalette");
+const ID_INPUT: i32 = 1501;
+const ID_MATCHES: i32 = 1502;
+
+pub const WM_PALETTE_CLOSED: u32 = 0x801A;
+pub const WM_PALETTE_EXECUTE: u32 = 0x801B;
+
+pub struct CommandPaletteModal {
+    pub hwnd: HWND,
+}
+
+struct ModalState {
+    parent: HWND,
+    edit_proc: isize,
+    palette: CommandPaletteState,
+    session: BrowserSession,
+}
+
+impl CommandPaletteModal {
+    pub fn open(parent: HWND, session: &BrowserSession) -> Option<Self> {
+        unsafe {
+            register();
+            let dpi = GetDpiForWindow(parent);
+            let width = scale(560, dpi);
+            let height = scale(360, dpi);
+            let mut parent_rect = RECT::default();
+            let _ = GetWindowRect(parent, &mut parent_rect);
+            let x = parent_rect.left + ((parent_rect.right - parent_rect.left) - width) / 2;
+            let y = parent_rect.top + ((parent_rect.bottom - parent_rect.top) - height) / 4;
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                CLASS,
+                w!("Command Palette"),
+                WS_POPUP | WS_VISIBLE | WS_BORDER,
+                x,
+                y,
+                width,
+                height,
+                parent,
+                HMENU::default(),
+                None,
+                None,
+            )
+            .ok()?;
+            apply_window_icons(hwnd);
+            apply_round_corners(hwnd);
+            let mut palette = CommandPaletteState::default();
+            palette.refresh("", session);
+            let _ = SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                Box::into_raw(Box::new(ModalState {
+                    parent,
+                    edit_proc: 0,
+                    palette,
+                    session: session.clone(),
+                })) as isize,
+            );
+            let input = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("EDIT"),
+                w!(""),
+                crate::winutil::child_style((WS_BORDER | WS_TABSTOP).0 | ES_AUTOHSCROLL as u32),
+                scale(16, dpi),
+                scale(16, dpi),
+                width - scale(32, dpi),
+                scale(32, dpi),
+                hwnd,
+                crate::winutil::ctrl_id(ID_INPUT),
+                None,
+                None,
+            )
+            .ok()?;
+            let prev = SetWindowLongPtrW(input, GWLP_WNDPROC, edit_proc as *const () as isize);
+            if let Some(state) = modal_state(hwnd) {
+                state.edit_proc = prev;
+            }
+            let _ = CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!(""),
+                crate::winutil::child_style(0),
+                scale(16, dpi),
+                scale(60, dpi),
+                width - scale(32, dpi),
+                height - scale(76, dpi),
+                hwnd,
+                crate::winutil::ctrl_id(ID_MATCHES),
+                None,
+                None,
+            );
+            refresh_matches(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(input);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            Some(Self { hwnd })
+        }
+    }
+
+    pub fn close(&self) {
+        unsafe {
+            if !self.hwnd.0.is_null() {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+unsafe fn register() {
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wndproc),
+        lpszClassName: CLASS,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&class);
+}
+
+unsafe fn modal_state(hwnd: HWND) -> Option<&'static mut ModalState> {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalState;
+    if ptr.is_null() {
+        None
+    } else {
+        Some(&mut *ptr)
+    }
+}
+
+unsafe fn refresh_from_edit(hwnd: HWND) {
+    let input =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_INPUT).unwrap_or_default();
+    let query = read_hwnd_text(input);
+    if let Some(state) = modal_state(hwnd) {
+        state.palette.refresh(&query, &state.session);
+        if query.trim().is_empty() {
+            state.palette.items = palette_items(&state.session);
+        }
+    }
+    refresh_matches(hwnd);
+}
+
+unsafe fn refresh_matches(hwnd: HWND) {
+    let text = if let Some(state) = modal_state(hwnd) {
+        state
+            .palette
+            .items
+            .iter()
+            .take(12)
+            .enumerate()
+            .map(|(i, item)| {
+                let mark = if i == state.palette.selected {
+                    ">"
+                } else {
+                    " "
+                };
+                format!("{mark} {}  {}", item.title, item.subtitle)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        String::new()
+    };
+    if let Ok(label) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_MATCHES) {
+        set_hwnd_text(label, &text);
+    }
+}
+
+unsafe fn execute(hwnd: HWND) {
+    let Some(state) = modal_state(hwnd) else {
+        return;
+    };
+    let Some(item) = state.palette.selected_item().cloned() else {
+        return;
+    };
+    let parent = state.parent;
+    let boxed = Box::into_raw(Box::new(item.action));
+    let _ = windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+        parent,
+        WM_PALETTE_EXECUTE,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+    let _ = DestroyWindow(hwnd);
+}
+
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let parent = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap_or_default();
+    if msg == WM_KEYDOWN {
+        if wparam.0 as u16 == VK_ESCAPE.0 {
+            let _ = DestroyWindow(parent);
+            return LRESULT(0);
+        }
+        if wparam.0 as u16 == VK_RETURN.0 {
+            execute(parent);
+            return LRESULT(0);
+        }
+        if wparam.0 as u16 == VK_DOWN.0 || wparam.0 as u16 == VK_UP.0 {
+            if let Some(state) = modal_state(parent) {
+                let delta = if wparam.0 as u16 == VK_DOWN.0 { 1 } else { -1 };
+                state.palette.move_selection(delta);
+                refresh_matches(parent);
+            }
+            return LRESULT(0);
+        }
+    }
+    let prev = modal_state(parent).map(|s| s.edit_proc).unwrap_or(0);
+    if prev != 0 {
+        let proc: WNDPROC = std::mem::transmute(prev);
+        CallWindowProcW(proc, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if id == ID_INPUT && notify == 0x0300 {
+                refresh_from_edit(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 as u16 == VK_ESCAPE.0 {
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 & 0xFFFF) == 0 {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut ModalState;
+            if !ptr.is_null() {
+                let parent = (*ptr).parent;
+                drop(Box::from_raw(ptr));
+                let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    parent,
+                    WM_PALETTE_CLOSED,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub fn decode_action(lparam: LPARAM) -> Option<PaletteAction> {
+    if lparam.0 == 0 {
+        return None;
+    }
+    Some(*unsafe { Box::from_raw(lparam.0 as *mut PaletteAction) })
+}

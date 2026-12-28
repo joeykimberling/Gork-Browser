@@ -63,6 +63,38 @@ GORK_ENGINE_API void GorkEngineSetFindCountCallback(
     GorkFindCountFn callback,
     void* user);
 
+typedef void (*GorkEngineGlanceFn)(void* user, GorkHwnd view, const char* url);
+typedef void (*GorkEngineDownloadFn)(
+    void* user,
+    uint64_t download_id,
+    int state,
+    const char* url,
+    const char* filename,
+    const char* path,
+    uint64_t received,
+    uint64_t total);
+typedef void (*GorkEngineMediaFn)(void* user, GorkHwnd view, int audible, int muted);
+
+GORK_ENGINE_API void GorkEngineSetGlanceCallback(
+    GorkEngine* engine,
+    GorkEngineGlanceFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetDownloadCallback(
+    GorkEngine* engine,
+    GorkEngineDownloadFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetMediaCallback(
+    GorkEngine* engine,
+    GorkEngineMediaFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetQaMode(GorkEngine* engine, int qa_mode);
+GORK_ENGINE_API int GorkEngineCancelDownload(GorkEngine* engine, uint64_t download_id);
+GORK_ENGINE_API int GorkEngineSetViewMuted(GorkEngine* engine, GorkHwnd view, int muted);
+GORK_ENGINE_API int GorkEngineViewIsMuted(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineViewIsAudible(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineMediaPlayPause(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineRefreshMediaState(GorkEngine* engine, GorkHwnd view);
+
 #ifdef __cplusplus
 }
 #endif

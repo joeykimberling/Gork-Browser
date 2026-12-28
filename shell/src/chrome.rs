@@ -153,6 +153,7 @@ impl ChromePainter {
                 hover,
                 tab_scroll,
             )?;
+            self.paint_media_player(&target, session, chrome, theme, metrics, dpi)?;
             self.paint_caption(&target, chrome, theme, metrics, dpi, hover)?;
             target.EndDraw(None, None)?;
             Ok(())
@@ -322,6 +323,7 @@ impl ChromePainter {
         self.paint_tabs(
             target, session, chrome, theme, metrics, dpi, hover, tab_scroll,
         )?;
+        self.paint_media_player(target, session, chrome, theme, metrics, dpi)?;
         self.paint_footer(target, session, chrome, theme, metrics, dpi, hover)?;
         Ok(())
     }
@@ -610,7 +612,11 @@ impl ChromePainter {
             false,
         )?;
 
-        let footer_top = chrome.footer_rect(metrics).y;
+        let footer_top = if session.media_tab.is_some() {
+            chrome.media_player_rect(metrics, true).y
+        } else {
+            chrome.footer_rect(metrics).y
+        };
         for (index, row_model) in sidebar_rows(session).into_iter().enumerate() {
             let mut row = chrome.sidebar_row_rect(index, has_essentials, row_model.indent_dip());
             row.y -= tab_scroll;
@@ -820,6 +826,75 @@ impl ChromePainter {
         Ok(())
     }
 
+    unsafe fn paint_media_player(
+        &self,
+        target: &ID2D1RenderTarget,
+        session: &BrowserSession,
+        chrome: ChromeLayout,
+        theme: &Theme,
+        metrics: WindowMetrics,
+        dpi: u32,
+    ) -> windows::core::Result<()> {
+        let Some(tab_id) = session.media_tab else {
+            return Ok(());
+        };
+        let player = chrome.media_player_rect(metrics, true);
+        fill_round(target, dip_rounded(player, dpi, 10), theme.glass_fill());
+        let tab = session.tab(tab_id);
+        let title = tab
+            .map(|item| {
+                if item.title.is_empty() {
+                    item.url.as_str()
+                } else {
+                    item.title.as_str()
+                }
+            })
+            .unwrap_or("Media");
+        draw_text(
+            &self.dwrite,
+            target,
+            title,
+            rect(
+                scale(player.x + 8, dpi) as f32,
+                scale(player.y + 4, dpi) as f32,
+                scale(player.right() - 8, dpi) as f32,
+                scale(player.y + 24, dpi) as f32,
+            ),
+            colorref(theme.text, theme.text_alpha()),
+            12.0,
+            TypeWeight::Medium,
+            false,
+        )?;
+        let labels = [
+            if session.media_playing { "⏸" } else { "▶" },
+            if session.media_muted { "🔇" } else { "🔊" },
+            "↗",
+            "PiP",
+        ];
+        for (index, button) in chrome
+            .media_player_buttons(metrics, true)
+            .into_iter()
+            .enumerate()
+        {
+            draw_text(
+                &self.dwrite,
+                target,
+                labels[index],
+                rect(
+                    scale(button.x, dpi) as f32,
+                    scale(button.y, dpi) as f32,
+                    scale(button.right(), dpi) as f32,
+                    scale(button.bottom(), dpi) as f32,
+                ),
+                colorref(theme.text, theme.text_alpha()),
+                11.0,
+                TypeWeight::Medium,
+                false,
+            )?;
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn paint_footer(
         &self,
@@ -1018,6 +1093,7 @@ impl ChromePainter {
             let focused = match split.focus {
                 SplitPane::Left => panes.left,
                 SplitPane::Right => panes.right,
+                SplitPane::Third | SplitPane::Fourth => panes.left,
             };
             if let Ok(brush) = target.CreateSolidColorBrush(&colorref(theme.accent, 0.95), None) {
                 target.FillRectangle(

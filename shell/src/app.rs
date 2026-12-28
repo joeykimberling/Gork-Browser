@@ -48,9 +48,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VIRTUAL_KEY, VK_A, VK_B, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_G, VK_L,
-    VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_T, VK_TAB, VK_UP,
-    VK_V, VK_W,
+    VIRTUAL_KEY, VK_A, VK_B, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_G, VK_H,
+    VK_J, VK_K, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT,
+    VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
@@ -59,10 +59,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
     TranslateAcceleratorW, TranslateMessage, ACCEL, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, FALT, FCONTROL, FSHIFT, FVIRTKEY, GWLP_USERDATA, HACCEL, HMENU, HTCLIENT,
-    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_ARROW, IDC_SIZEWE, MINMAXINFO, MSG, PM_REMOVE,
-    SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, MINMAXINFO, MSG,
+    PM_REMOVE, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
     WM_NCPAINT, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
@@ -84,7 +84,7 @@ use crate::crash_ui::{
 };
 use crate::credentials::load_token;
 use crate::feedback_ui::{FeedbackModal, FeedbackOpen};
-use crate::glance::{GlanceChrome, WM_GLANCE_CLOSE, WM_GLANCE_EXPAND};
+use crate::glance::{GlanceChrome, WM_GLANCE_CLOSE, WM_GLANCE_EXPAND, WM_GLANCE_SPLIT};
 use crate::icon::apply_window_icons;
 use crate::layout::{
     compute_view_placement, content_rect_to_view, dip_rect_contains_px, px_to_dip,
@@ -171,6 +171,18 @@ struct App {
     glance_ctx: *mut ViewCallbackCtx,
     glance_chrome: Option<GlanceChrome>,
     split_dragging: bool,
+    split_drag_vertical: bool,
+    command_palette: Option<crate::command_palette_modal::CommandPaletteModal>,
+    downloads: gork_core_types::DownloadStore,
+    downloads_ui: Option<crate::downloads_popup::DownloadsPopup>,
+    download_runtime_ids: HashMap<u64, u64>,
+    pip: Option<crate::pip_window::PipWindow>,
+    pip_view: Option<ViewHandleWrap>,
+    pip_ctx: *mut ViewCallbackCtx,
+    pip_source: Option<TabId>,
+    pip_muted_source: bool,
+    media_tab: Option<TabId>,
+    phase9_ctx: *mut Phase9Ctx,
     hover: HoverTarget,
     tab_scroll: i32,
     ui_font: HFONT,
@@ -209,6 +221,34 @@ struct FindCountCtx {
 struct ViewCallbackCtx {
     hwnd: HWND,
     tab_id: AtomicU64,
+}
+
+struct Phase9Ctx {
+    hwnd: HWND,
+}
+
+const WM_GLANCE_REQUEST: u32 = 0x8018;
+const WM_DOWNLOAD_EVENT: u32 = 0x8019;
+const WM_MEDIA_EVENT: u32 = 0x8020;
+
+struct GlanceRequestPayload {
+    url: String,
+}
+
+struct MediaEventPayload {
+    view: usize,
+    audible: i32,
+    muted: i32,
+}
+
+struct DownloadEventPayload {
+    id: u64,
+    state: i32,
+    url: String,
+    filename: String,
+    path: String,
+    received: u64,
+    total: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -407,7 +447,7 @@ impl App {
             backend_lib: None,
             backend: None,
             views: HashMap::new(),
-            user_data_dir,
+            user_data_dir: user_data_dir.clone(),
             feedback: None,
             omnibar_modal: None,
             workspace_rename: None,
@@ -425,6 +465,18 @@ impl App {
             glance_ctx: ptr::null_mut(),
             glance_chrome: None,
             split_dragging: false,
+            split_drag_vertical: true,
+            command_palette: None,
+            downloads: crate::downloads_store::load(&user_data_dir),
+            downloads_ui: None,
+            download_runtime_ids: HashMap::new(),
+            pip: None,
+            pip_view: None,
+            pip_ctx: ptr::null_mut(),
+            pip_source: None,
+            pip_muted_source: false,
+            media_tab: None,
+            phase9_ctx: ptr::null_mut(),
             hover: HoverTarget::None,
             tab_scroll: 0,
             ui_font: HFONT::default(),
@@ -654,6 +706,7 @@ impl App {
                             .unwrap_or_else(|| "about:blank".into());
                         self.backend = Some(backend);
                         self.install_find_callback();
+                        self.install_phase9_callbacks();
                         self.sync_adblock();
                         if let Some(id) = self.session.active {
                             if let Err(err) = self.ensure_tab_view(id, &url) {
@@ -825,7 +878,14 @@ impl App {
         let Some(split) = self.session.split.as_ref() else {
             return;
         };
-        for (label, id) in [("left", split.left_tab_id), ("right", split.right_tab_id)] {
+        let pane_ids = split.pane_ids();
+        for (index, id) in pane_ids.iter().copied().enumerate() {
+            let label = match index {
+                0 => "left",
+                1 => "right",
+                2 => "third",
+                _ => "fourth",
+            };
             let tab = self.session.tab(id);
             let url = tab.map(|t| t.url.as_str()).unwrap_or("");
             let title = tab.map(|t| t.title.as_str()).unwrap_or("");
@@ -903,7 +963,7 @@ impl App {
         if self.backend.is_some() {
             if let Some(split) = placement.split {
                 if let Some(pair) = self.session.split.clone() {
-                    for id in [pair.left_tab_id, pair.right_tab_id] {
+                    for id in pair.pane_ids() {
                         let url = self
                             .session
                             .tab(id)
@@ -913,7 +973,21 @@ impl App {
                     }
                     self.place_view(pair.left_tab_id, split.left, dpi);
                     self.place_view(pair.right_tab_id, split.right, dpi);
+                    if let Some(multi) = placement.multi {
+                        if pair.layout != gork_core_types::SplitLayoutKind::Vertical
+                            || pair.pane_count() != 2
+                        {
+                            for (index, id) in pair.pane_ids().into_iter().enumerate() {
+                                self.place_view(id, multi.panes[index], dpi);
+                            }
+                        }
+                    }
                     self.reveal_split_panes(pair.left_tab_id, pair.right_tab_id);
+                    for id in pair.pane_ids() {
+                        if id != pair.left_tab_id && id != pair.right_tab_id {
+                            self.reveal_split_panes(id, id);
+                        }
+                    }
                 }
             } else if let Some(id) = self.session.active {
                 self.place_view(id, placement.content, dpi);
@@ -1098,9 +1172,13 @@ impl App {
         if url.is_empty() {
             return;
         }
+        let previous = self.session.tab(id).map(|tab| tab.url.clone());
         let Some(update) = self.session.apply_tab_url(id, url) else {
             return;
         };
+        if self.media_tab == Some(id) && previous.as_deref() != Some(url) {
+            self.clear_media_tab();
+        }
         if update.is_active {
             if self.passwords.open {
                 self.dismiss_passwords();
@@ -1288,6 +1366,12 @@ impl App {
     }
 
     fn close_tab_ui(&mut self, id: TabId, force: bool) {
+        if self.pip_source == Some(id) {
+            self.close_pip();
+        }
+        if self.media_tab == Some(id) {
+            self.clear_media_tab();
+        }
         self.destroy_tab_view(id);
         if force {
             self.session.close_tab_force(id);
@@ -1299,6 +1383,12 @@ impl App {
     }
 
     fn unload_tab_ui(&mut self, id: TabId) {
+        if self.pip_source == Some(id) {
+            self.close_pip();
+        }
+        if self.media_tab == Some(id) {
+            self.clear_media_tab();
+        }
         self.destroy_tab_view(id);
         self.session.unload_tab(id);
         self.mark_session_dirty();
@@ -1307,6 +1397,7 @@ impl App {
     }
 
     fn destroy_all_views(&mut self) {
+        self.close_pip();
         self.destroy_glance_view();
         self.destroy_grok_view();
         if let Some(backend) = &self.backend {
@@ -1392,6 +1483,9 @@ impl App {
         }
         self.loading = true;
         if let Some(id) = self.session.active {
+            if self.session.media_tab == Some(id) {
+                self.clear_media_tab();
+            }
             let _ = self.ensure_tab_view(id, url);
             if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
                 let live = if backend.view_is_sleeping(view.0) {
@@ -1883,6 +1977,497 @@ impl App {
             self.sync_compact_overlay();
         }
         let _ = crate::compact_overlay::animations_enabled();
+    }
+
+    fn install_phase9_callbacks(&mut self) {
+        let ctx = Box::into_raw(Box::new(Phase9Ctx { hwnd: self.hwnd }));
+        self.phase9_ctx = ctx;
+        if let Some(backend) = &self.backend {
+            unsafe {
+                backend.set_glance_callback(Some(on_glance_request), ctx as *mut _);
+                backend.set_download_callback(Some(on_download_event), ctx as *mut _);
+                backend.set_media_callback(Some(on_media_event), ctx as *mut _);
+            }
+        }
+    }
+
+    fn open_command_palette(&mut self) {
+        if let Some(modal) = self.command_palette.take() {
+            modal.close();
+        }
+        self.command_palette =
+            crate::command_palette_modal::CommandPaletteModal::open(self.hwnd, &self.session);
+    }
+
+    fn open_downloads_popup(&mut self) {
+        if let Some(ui) = self.downloads_ui.take() {
+            ui.close();
+        }
+        self.downloads_ui =
+            crate::downloads_popup::DownloadsPopup::open(self.hwnd, &self.downloads);
+    }
+
+    fn apply_palette_action(&mut self, action: gork_core_types::PaletteAction) {
+        use gork_core_types::PaletteAction::*;
+        match action {
+            NewTab => {
+                self.session.open_tab("about:blank");
+                self.activate_current_tab();
+            }
+            CloseTab => {
+                if let Some(id) = self.session.active {
+                    self.close_tab_ui(id, false);
+                }
+            }
+            ReopenClosedTab => {
+                self.session.reopen_closed();
+                self.activate_current_tab();
+            }
+            UnloadTab => {
+                if let Some(id) = self.session.active {
+                    self.unload_tab_ui(id);
+                }
+            }
+            UnloadOtherTabs => {
+                let keep = self.session.active;
+                let ids: Vec<TabId> = self
+                    .session
+                    .tabs
+                    .iter()
+                    .map(|t| t.id)
+                    .filter(|id| Some(*id) != keep)
+                    .collect();
+                for id in ids {
+                    self.unload_tab_ui(id);
+                }
+            }
+            ToggleCompactMode => self.toggle_compact_mode(),
+            SplitVertical => {
+                self.session.split_vertical();
+                self.toggle_split_view_refresh();
+            }
+            SplitHorizontal => {
+                self.session.split_horizontal();
+                self.toggle_split_view_refresh();
+            }
+            SplitGrid => {
+                self.session.split_grid();
+                self.toggle_split_view_refresh();
+            }
+            SwapPanes => {
+                self.session.swap_split_panes();
+                self.activate_current_tab();
+            }
+            Unsplit => {
+                self.session.unsplit();
+                self.activate_current_tab();
+            }
+            CopyCurrentUrl => self.copy_current_url(),
+            ToggleBookmark => self.toggle_bookmark_active(),
+            OpenDownloads => self.open_downloads_popup(),
+            OpenSettings => self.open_settings(),
+            AskGork => self.open_ask_gork(),
+            SendFeedback => self.open_feedback(),
+            ToggleMuteActiveTab => self.toggle_active_mute(),
+            PictureInPicture => self.open_pip(),
+            SwitchWorkspace(index) => {
+                self.session.switch_workspace(index);
+                self.activate_current_tab();
+            }
+            CreateWorkspace => {
+                self.session.add_workspace("Workspace");
+                self.activate_current_tab();
+            }
+            RenameWorkspace => {
+                let current = self.session.workspace_name().to_string();
+                self.workspace_rename = WorkspaceRename::open(self.hwnd, &current);
+            }
+            JumpTab {
+                tab_id,
+                workspace_index,
+            } => {
+                self.session.switch_workspace(workspace_index);
+                self.session.activate(TabId(tab_id));
+                self.activate_current_tab();
+            }
+        }
+    }
+
+    fn toggle_split_view_refresh(&mut self) {
+        if let Some(split) = self.session.split.clone() {
+            for id in split.pane_ids() {
+                let url = self
+                    .session
+                    .tab(id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_else(|| "about:blank".into());
+                let _ = self.ensure_tab_view(id, &url);
+            }
+            self.activate_current_tab();
+            self.layout_children();
+            for id in split.pane_ids() {
+                if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                    let live = backend.live_view(view.0);
+                    self.views.insert(id, ViewHandleWrap(live));
+                    backend.present_view(live);
+                }
+            }
+            self.log_split_diagnostics();
+        } else {
+            self.activate_current_tab();
+        }
+    }
+
+    fn toggle_active_mute(&mut self) {
+        let Some(id) = self.session.active else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let muted = backend.view_is_muted(view.0);
+            backend.set_view_muted(view.0, !muted);
+        }
+    }
+
+    fn open_pip(&mut self) {
+        if self.pip.is_some() {
+            self.close_pip();
+            return;
+        }
+        let source = self.media_tab.or(self.session.active);
+        self.pip_source = source;
+        self.pip = crate::pip_window::PipWindow::open(self.hwnd);
+        let url = source
+            .and_then(|id| self.session.tab(id).map(|t| t.url.clone()))
+            .or_else(|| self.session.active_tab().map(|t| t.url.clone()))
+            .unwrap_or_else(|| "about:blank".into());
+        if let (Some(backend), Some(view)) = (
+            &self.backend,
+            source.and_then(|id| self.views.get(&id).copied()),
+        ) {
+            if !backend.view_is_muted(view.0) {
+                backend.set_view_muted(view.0, true);
+                self.pip_muted_source = true;
+            }
+        }
+        if let (Some(pip), Some(backend)) = (&self.pip, &self.backend) {
+            let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
+                hwnd: self.hwnd,
+                tab_id: AtomicU64::new(GLANCE_CALLBACK_TAB_ID),
+            }));
+            self.pip_ctx = ctx;
+            let callbacks = GorkViewCallbacks {
+                on_title_changed: Some(on_title_changed),
+                on_url_changed: Some(on_url_changed),
+                on_loading_changed: Some(on_loading_changed),
+                user: ctx as *mut _,
+            };
+            if let Ok(view) =
+                unsafe { backend.create_view(pip.hwnd.0 as *mut _, &url, Some(&callbacks)) }
+            {
+                backend.resize_view(
+                    view,
+                    content_rect_to_view(
+                        gork_core_types::layout::ContentRect {
+                            x: 0,
+                            y: 0,
+                            width: 420,
+                            height: 260,
+                        },
+                        96,
+                    ),
+                );
+                self.pip_view = Some(ViewHandleWrap(view));
+            }
+        }
+    }
+
+    fn resize_pip_view(&mut self) {
+        let Some(pip) = &self.pip else {
+            return;
+        };
+        let mut client = RECT::default();
+        let dpi = unsafe {
+            let _ = GetClientRect(pip.hwnd, &mut client);
+            GetDpiForWindow(pip.hwnd)
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.pip_view) {
+            backend.resize_view(
+                view.0,
+                content_rect_to_view(
+                    gork_core_types::layout::ContentRect {
+                        x: 0,
+                        y: 0,
+                        width: px_to_dip(client.right.max(1), dpi),
+                        height: px_to_dip(client.bottom.max(1), dpi),
+                    },
+                    dpi,
+                ),
+            );
+        }
+    }
+
+    fn close_pip(&mut self) {
+        if let (Some(backend), Some(view)) = (&self.backend, self.pip_view.take()) {
+            backend.destroy_view(view.0);
+        }
+        if !self.pip_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.pip_ctx));
+            }
+            self.pip_ctx = ptr::null_mut();
+        }
+        if self.pip_muted_source {
+            if let (Some(id), Some(backend)) = (self.pip_source, &self.backend) {
+                if let Some(view) = self.views.get(&id).copied() {
+                    backend.set_view_muted(view.0, false);
+                }
+            }
+            self.pip_muted_source = false;
+        }
+        self.pip_source = None;
+        if let Some(pip) = self.pip.take() {
+            pip.close();
+        }
+    }
+
+    fn poll_media(&mut self) {
+        let mut query: Vec<(TabId, ViewHandleWrap)> = self
+            .session
+            .visible_tab_ids()
+            .into_iter()
+            .filter_map(|id| self.views.get(&id).copied().map(|view| (id, view)))
+            .collect();
+        if let Some(id) = self.media_tab {
+            if let Some(view) = self.views.get(&id).copied() {
+                if !query.iter().any(|(tab, _)| *tab == id) {
+                    query.push((id, view));
+                }
+            }
+        }
+        let mut live = None;
+        let mut muted = false;
+        let mut playing = false;
+        if let Some(backend) = &self.backend {
+            for (id, view) in &query {
+                let _ = backend.refresh_media_state(view.0);
+                if backend.view_is_audible(view.0) || backend.view_is_muted(view.0) {
+                    live = Some(*id);
+                    muted = backend.view_is_muted(view.0);
+                    playing = backend.view_is_audible(view.0);
+                }
+            }
+        }
+        if let Some(id) = live {
+            self.media_tab = Some(id);
+            self.session.media_tab = Some(id);
+            self.session.media_muted = muted;
+            self.session.media_playing = playing;
+        } else if let Some(id) = self.media_tab {
+            if self.session.tab(id).is_some() {
+                self.session.media_tab = Some(id);
+                self.session.media_playing = false;
+                if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                    self.session.media_muted = backend.view_is_muted(view.0);
+                }
+            } else {
+                self.clear_media_tab();
+            }
+        }
+    }
+
+    fn handle_media_event(&mut self, payload: MediaEventPayload) {
+        let tab = self
+            .views
+            .iter()
+            .find_map(|(id, view)| (view.0.as_raw() as usize == payload.view).then_some(*id));
+        if payload.audible != 0 || payload.muted != 0 {
+            if let Some(id) = tab {
+                self.media_tab = Some(id);
+                self.session.media_tab = Some(id);
+                self.session.media_muted = payload.muted != 0;
+                self.session.media_playing = payload.audible != 0;
+            }
+        } else if tab == self.media_tab {
+            self.session.media_playing = false;
+            self.session.media_muted = payload.muted != 0;
+        }
+        self.invalidate_sidebar();
+    }
+
+    fn clear_media_tab(&mut self) {
+        self.media_tab = None;
+        self.session.media_tab = None;
+        self.session.media_muted = false;
+        self.session.media_playing = false;
+        self.invalidate_sidebar();
+    }
+
+    fn invalidate_sidebar(&mut self) {
+        self.painter.discard();
+        let (dpi, metrics, _) = self.metrics();
+        let card = self.session.chrome.sidebar_card_rect(metrics);
+        let rect = RECT {
+            left: scale(card.x, dpi),
+            top: scale(card.y, dpi),
+            right: scale(card.right(), dpi),
+            bottom: scale(card.bottom(), dpi),
+        };
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, Some(&rect), false);
+        }
+    }
+
+    fn media_play_pause(&mut self) {
+        let Some(id) = self.media_tab.or(self.session.active) else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            backend.media_play_pause(view.0);
+            let _ = backend.refresh_media_state(view.0);
+        }
+    }
+
+    fn media_toggle_mute(&mut self) {
+        let Some(id) = self.media_tab.or(self.session.active) else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let muted = backend.view_is_muted(view.0);
+            backend.set_view_muted(view.0, !muted);
+            self.session.media_muted = !muted;
+        }
+    }
+
+    fn media_jump_to_tab(&mut self) {
+        if let Some(id) = self.media_tab {
+            self.session.activate(id);
+            self.activate_current_tab();
+        }
+    }
+
+    fn handle_download_event(&mut self, payload: DownloadEventPayload) {
+        use gork_core_types::{bind_runtime_download_id, DownloadRecord, DownloadState};
+        let store_id =
+            bind_runtime_download_id(&self.downloads, &mut self.download_runtime_ids, payload.id);
+        let existed = self
+            .downloads
+            .entries
+            .iter()
+            .any(|item| item.id == store_id);
+        let mut record = self
+            .downloads
+            .entries
+            .iter()
+            .find(|item| item.id == store_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                DownloadRecord::start(
+                    store_id,
+                    payload.url.clone(),
+                    payload.filename.clone(),
+                    &payload.path,
+                )
+            });
+        record.filename = if payload.filename.is_empty() {
+            record.filename
+        } else {
+            payload.filename
+        };
+        if !payload.path.is_empty() {
+            record.path = payload.path;
+        }
+        record.receive(
+            payload.received,
+            (payload.total > 0).then_some(payload.total),
+        );
+        match payload.state {
+            1 => record.finish(),
+            2 => record.fail("download failed"),
+            3 => record.cancel(),
+            _ => record.state = DownloadState::InProgress,
+        }
+        let persist = !existed || payload.state != 0;
+        self.downloads.upsert(record);
+        if persist {
+            crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+        }
+        if let Some(ui) = &self.downloads_ui {
+            ui.refresh_store(&self.downloads);
+        }
+    }
+
+    fn handle_download_action(&mut self, action: crate::downloads_popup::DownloadUiAction) {
+        match action {
+            crate::downloads_popup::DownloadUiAction::Cancel(id) => {
+                if let Some(rt_id) =
+                    gork_core_types::runtime_id_for_store(&self.download_runtime_ids, id)
+                {
+                    if let Some(backend) = &self.backend {
+                        backend.cancel_download(rt_id);
+                    }
+                }
+                if let Some(item) = self.downloads.get_mut(id) {
+                    item.cancel();
+                }
+                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+            }
+            crate::downloads_popup::DownloadUiAction::Open(path) => {
+                open_download_path(&path, false);
+            }
+            crate::downloads_popup::DownloadUiAction::Reveal(path) => {
+                open_download_path(&path, true);
+            }
+            crate::downloads_popup::DownloadUiAction::Remove(id) => {
+                self.downloads.remove(id);
+                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+            }
+            crate::downloads_popup::DownloadUiAction::ClearCompleted => {
+                self.downloads.clear_completed();
+                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+            }
+        }
+        if let Some(ui) = &self.downloads_ui {
+            ui.refresh_store(&self.downloads);
+        }
+    }
+
+    fn open_glance_url(&mut self, url: &str) {
+        if !gork_core_types::tabs::GlancePreview::url_allowed(url) {
+            return;
+        }
+        self.session.open_glance(Some(url));
+        if self.glance_chrome.is_none() {
+            self.glance_chrome = GlanceChrome::create(self.hwnd).ok();
+        }
+        if self.glance_view.is_none() {
+            let _ = self.ensure_glance_view(url);
+        } else if let (Some(backend), Some(view)) = (&self.backend, self.glance_view) {
+            let _ = backend.load_url(view.0, url);
+        }
+        self.layout_children();
+        self.painter.discard();
+    }
+
+    fn split_glance_with_current(&mut self) {
+        let url = self
+            .session
+            .glance
+            .as_ref()
+            .map(|g| g.url.clone())
+            .unwrap_or_default();
+        self.dismiss_glance();
+        if url.is_empty() {
+            return;
+        }
+        let orig_active = self.session.active;
+        let id = self.session.open_tab(url);
+        if let Some(active) = orig_active {
+            if active != id {
+                self.session.split_with_tab(active);
+                self.session.split_with_tab(id);
+            }
+        }
+        self.toggle_split_view_refresh();
     }
 
     fn toggle_split_view(&mut self) {
@@ -2807,6 +3392,8 @@ impl App {
                     },
                 );
                 append(5104, w!("Move to Split View"));
+                append(5118, w!("Split with Tab"));
+                append(5119, w!("Swap Panes"));
                 append(5105, w!("Copy URL"));
                 append(5106, w!("Close Tab"));
                 if pinned {
@@ -2875,6 +3462,16 @@ impl App {
                     }
                     self.toggle_split_view();
                 }
+                5118 => {
+                    if let Some(id) = tab {
+                        self.session.split_with_tab(id);
+                        self.toggle_split_view_refresh();
+                    }
+                }
+                5119 => {
+                    self.session.swap_split_panes();
+                    self.activate_current_tab();
+                }
                 5105 => {
                     if let Some(id) = tab {
                         if let Some(url) = self.session.tab(id).map(|t| t.url.clone()) {
@@ -2913,7 +3510,7 @@ impl App {
                             .map(|tab| tab.id)
                             .collect();
                         for other in others {
-                            self.destroy_tab_view(other);
+                            self.unload_tab_ui(other);
                         }
                         self.mark_session_dirty();
                     }
@@ -2999,6 +3596,22 @@ impl App {
                 self.dismiss_ask_gork();
                 return true;
             }
+            if self.command_palette.is_some() {
+                if let Some(modal) = self.command_palette.take() {
+                    modal.close();
+                }
+                return true;
+            }
+            if self.downloads_ui.is_some() {
+                if let Some(ui) = self.downloads_ui.take() {
+                    ui.close();
+                }
+                return true;
+            }
+            if self.pip.is_some() {
+                self.close_pip();
+                return true;
+            }
             if self.session.glance.is_some() {
                 self.dismiss_glance();
                 return true;
@@ -3025,6 +3638,26 @@ impl App {
                 }
                 VK_S => {
                     self.toggle_split_view();
+                    return true;
+                }
+                VK_V => {
+                    self.session.split_vertical();
+                    self.toggle_split_view_refresh();
+                    return true;
+                }
+                VK_H => {
+                    self.session.split_horizontal();
+                    self.toggle_split_view_refresh();
+                    return true;
+                }
+                VK_G => {
+                    self.session.split_grid();
+                    self.toggle_split_view_refresh();
+                    return true;
+                }
+                VK_U => {
+                    self.session.unsplit();
+                    self.activate_current_tab();
                     return true;
                 }
                 VK_LEFT => {
@@ -3061,6 +3694,14 @@ impl App {
         match vk {
             VK_L => {
                 self.open_floating_omnibar();
+                true
+            }
+            VK_K => {
+                self.open_command_palette();
+                true
+            }
+            VK_J => {
+                self.open_downloads_popup();
                 true
             }
             VK_T if !shift => {
@@ -3316,6 +3957,15 @@ impl App {
         } else {
             self.session.clone()
         };
+        if let Some(action) = crate::sidebar::hit_test_media_player(&session, x, y, dpi, metrics) {
+            match action {
+                crate::sidebar::MediaPlayerClick::PlayPause => self.media_play_pause(),
+                crate::sidebar::MediaPlayerClick::Mute => self.media_toggle_mute(),
+                crate::sidebar::MediaPlayerClick::Jump => self.media_jump_to_tab(),
+                crate::sidebar::MediaPlayerClick::Pip => self.open_pip(),
+            }
+            return;
+        }
         match hit_test_sidebar_px(&session, x, y, dpi, metrics, self.tab_scroll) {
             Some(SidebarClick::Essential(i)) => {
                 self.blur_active_view();
@@ -3429,6 +4079,14 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
+        if let Some(modal) = self.command_palette.take() {
+            modal.close();
+        }
+        if let Some(ui) = self.downloads_ui.take() {
+            ui.close();
+        }
+        crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+        self.close_pip();
         if let Some(rename) = self.workspace_rename.take() {
             rename.close();
         }
@@ -3438,6 +4096,9 @@ impl App {
         if let Some(backend) = &self.backend {
             unsafe {
                 backend.set_find_count_callback(None, ptr::null_mut());
+                backend.set_glance_callback(None, ptr::null_mut());
+                backend.set_download_callback(None, ptr::null_mut());
+                backend.set_media_callback(None, ptr::null_mut());
             }
         }
         self.dismiss_ask_gork();
@@ -3451,6 +4112,12 @@ impl App {
                 drop(Box::from_raw(self.find_cb_ctx));
             }
             self.find_cb_ctx = ptr::null_mut();
+        }
+        if !self.phase9_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.phase9_ctx));
+            }
+            self.phase9_ctx = ptr::null_mut();
         }
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
@@ -3524,6 +4191,12 @@ const ACCEL_ZOOM_OUT: u16 = 2027;
 const ACCEL_ZOOM_RESET: u16 = 2028;
 const ACCEL_COPY_URL: u16 = 2029;
 const ACCEL_BOOKMARK: u16 = 2030;
+const ACCEL_COMMAND_PALETTE: u16 = 2033;
+const ACCEL_DOWNLOADS: u16 = 2034;
+const ACCEL_SPLIT_VERTICAL: u16 = 2035;
+const ACCEL_SPLIT_HORIZONTAL: u16 = 2036;
+const ACCEL_SPLIT_GRID: u16 = 2037;
+const ACCEL_UNSPLIT: u16 = 2038;
 const ACCEL_FIND_NEXT: u16 = 2031;
 const ACCEL_FIND_PREV: u16 = 2032;
 const ACCEL_WS_1: u16 = 2041;
@@ -3750,6 +4423,36 @@ unsafe fn create_accelerators() -> HACCEL {
             key: 0x39,
             cmd: ACCEL_WS_1 + 8,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_K.0,
+            cmd: ACCEL_COMMAND_PALETTE,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_J.0,
+            cmd: ACCEL_DOWNLOADS,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_V.0,
+            cmd: ACCEL_SPLIT_VERTICAL,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_H.0,
+            cmd: ACCEL_SPLIT_HORIZONTAL,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_G.0,
+            cmd: ACCEL_SPLIT_GRID,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FALT,
+            key: VK_U.0,
+            cmd: ACCEL_UNSPLIT,
+        },
     ];
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -3818,6 +4521,24 @@ impl App {
             ACCEL_ZOOM_RESET => self.apply_zoom(1.0),
             ACCEL_COPY_URL => self.copy_current_url(),
             ACCEL_BOOKMARK => self.toggle_bookmark_active(),
+            ACCEL_COMMAND_PALETTE => self.open_command_palette(),
+            ACCEL_DOWNLOADS => self.open_downloads_popup(),
+            ACCEL_SPLIT_VERTICAL => {
+                self.session.split_vertical();
+                self.toggle_split_view_refresh();
+            }
+            ACCEL_SPLIT_HORIZONTAL => {
+                self.session.split_horizontal();
+                self.toggle_split_view_refresh();
+            }
+            ACCEL_SPLIT_GRID => {
+                self.session.split_grid();
+                self.toggle_split_view_refresh();
+            }
+            ACCEL_UNSPLIT => {
+                self.session.unsplit();
+                self.activate_current_tab();
+            }
             ACCEL_FIND_NEXT => {
                 if self.find_bar.is_some() {
                     self.run_find(true);
@@ -4072,6 +4793,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TIMER => {
             if wparam.0 == IDLE_TIMER {
                 app.tick_idle();
+                app.poll_media();
             }
             if wparam.0 == COMPACT_TIMER {
                 app.tick_compact();
@@ -4106,21 +4828,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETCURSOR => {
             if let Some(split) = app.session.split.as_ref() {
                 let (dpi, metrics, _) = app.metrics();
-                let panes = gork_core_types::split_layout(
+                let multi = gork_core_types::multi_split_layout(
                     app.session.chrome.web_content_rect(metrics),
+                    split.layout,
+                    split.pane_count(),
                     split.ratio,
+                    split.ratio_y,
                 );
                 let mut pt = windows::Win32::Foundation::POINT::default();
                 unsafe {
                     let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
                     let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                 }
-                if dip_rect_contains_px(panes.divider, pt.x, pt.y, dpi) {
-                    unsafe {
-                        let cursor = LoadCursorW(None, IDC_SIZEWE).unwrap_or_default();
-                        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursor(cursor);
+                for divider in multi.divider_slice() {
+                    if dip_rect_contains_px(divider.rect, pt.x, pt.y, dpi) {
+                        unsafe {
+                            let cursor = LoadCursorW(
+                                None,
+                                if divider.vertical {
+                                    IDC_SIZEWE
+                                } else {
+                                    IDC_SIZENS
+                                },
+                            )
+                            .unwrap_or_default();
+                            let _ = windows::Win32::UI::WindowsAndMessaging::SetCursor(cursor);
+                        }
+                        return LRESULT(1);
                     }
-                    return LRESULT(1);
                 }
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -4178,25 +4913,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 match crate::glance::glance_header_hit(&app.session, metrics, x, y, dpi) {
                     Some(crate::glance::GlanceHeaderHit::Close) => app.dismiss_glance(),
                     Some(crate::glance::GlanceHeaderHit::Expand) => app.expand_glance_to_tab(),
-                    _ => {}
-                }
-            } else if let Some(split) = app.session.split.as_ref() {
-                let (_, metrics, _) = app.metrics();
-                let panes = gork_core_types::split_layout(
-                    app.session.chrome.web_content_rect(metrics),
-                    split.ratio,
-                );
-                if dip_rect_contains_px(panes.divider, x, y, dpi) {
-                    app.split_dragging = true;
-                    unsafe {
-                        SetCapture(hwnd);
+                    Some(crate::glance::GlanceHeaderHit::Split) => app.split_glance_with_current(),
+                    _ => {
+                        let card = gork_core_types::glance_layout(
+                            app.session.chrome.web_content_rect(metrics),
+                        )
+                        .card;
+                        if !dip_rect_contains_px(card, x, y, dpi) {
+                            app.dismiss_glance();
+                        }
                     }
-                } else if dip_rect_contains_px(panes.left, x, y, dpi) {
-                    app.focus_split(SplitPane::Left);
-                } else if dip_rect_contains_px(panes.right, x, y, dpi) {
-                    app.focus_split(SplitPane::Right);
-                } else {
-                    app.handle_sidebar_click(x, y, dpi);
+                }
+            } else if let Some(split) = app.session.split.clone() {
+                let (_, metrics, _) = app.metrics();
+                let multi = gork_core_types::multi_split_layout(
+                    app.session.chrome.web_content_rect(metrics),
+                    split.layout,
+                    split.pane_count(),
+                    split.ratio,
+                    split.ratio_y,
+                );
+                let mut hit_divider = false;
+                for divider in multi.divider_slice() {
+                    if dip_rect_contains_px(divider.rect, x, y, dpi) {
+                        app.split_dragging = true;
+                        app.split_drag_vertical = divider.vertical;
+                        hit_divider = true;
+                        unsafe {
+                            SetCapture(hwnd);
+                        }
+                        break;
+                    }
+                }
+                if !hit_divider {
+                    let mut focused = false;
+                    for (index, id) in split.pane_ids().into_iter().enumerate() {
+                        if dip_rect_contains_px(multi.panes[index], x, y, dpi) {
+                            app.session.activate(id);
+                            app.focus_split(gork_core_types::SplitPane::from_index(index));
+                            focused = true;
+                            break;
+                        }
+                    }
+                    if !focused {
+                        app.handle_sidebar_click(x, y, dpi);
+                    }
                 }
             } else {
                 app.handle_sidebar_click(x, y, dpi);
@@ -4238,8 +4999,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             if app.split_dragging {
                 let content = app.session.chrome.web_content_rect(metrics);
-                let ratio = split_ratio_from_pointer(content, px_to_dip(x, dpi));
-                app.session.set_split_ratio(ratio);
+                if app.split_drag_vertical {
+                    let ratio = split_ratio_from_pointer(content, px_to_dip(x, dpi));
+                    app.session.set_split_ratio(ratio);
+                } else if content.height > 0 {
+                    let relative = (px_to_dip(y, dpi) - content.y) as f32 / content.height as f32;
+                    app.session.set_split_ratio_y(relative);
+                }
                 app.layout_children();
             } else if let Some(id) = app.drag_tab {
                 let dx = (x - app.drag_start.0).abs();
@@ -4302,6 +5068,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         app.session.apply_drop(id, target);
                         app.mark_session_dirty();
                         app.layout_children();
+                    } else {
+                        let content = app.session.chrome.web_content_rect(metrics);
+                        let xd = px_to_dip(x, dpi);
+                        let yd = px_to_dip(y, dpi);
+                        let edge = 28;
+                        if xd >= content.x
+                            && xd <= content.right()
+                            && yd >= content.y
+                            && yd <= content.bottom()
+                            && (xd - content.x < edge
+                                || content.right() - xd < edge
+                                || yd - content.y < edge
+                                || content.bottom() - yd < edge)
+                        {
+                            app.session.split_with_tab(id);
+                            app.toggle_split_view_refresh();
+                        }
                     }
                     app.session
                         .compact
@@ -4518,8 +5301,62 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             app.expand_glance_to_tab();
             LRESULT(0)
         }
+        WM_GLANCE_SPLIT => {
+            app.split_glance_with_current();
+            LRESULT(0)
+        }
         WM_GLANCE_CLOSE => {
             app.dismiss_glance();
+            LRESULT(0)
+        }
+        WM_GLANCE_REQUEST => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut GlanceRequestPayload);
+                app.open_glance_url(&payload.url);
+            }
+            LRESULT(0)
+        }
+        WM_DOWNLOAD_EVENT => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut DownloadEventPayload);
+                app.handle_download_event(*payload);
+            }
+            LRESULT(0)
+        }
+        WM_MEDIA_EVENT => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut MediaEventPayload);
+                app.handle_media_event(*payload);
+            }
+            LRESULT(0)
+        }
+        crate::command_palette_modal::WM_PALETTE_EXECUTE => {
+            if let Some(action) = crate::command_palette_modal::decode_action(lparam) {
+                app.apply_palette_action(action);
+            }
+            LRESULT(0)
+        }
+        crate::command_palette_modal::WM_PALETTE_CLOSED => {
+            app.command_palette = None;
+            LRESULT(0)
+        }
+        crate::downloads_popup::WM_DOWNLOADS_ACTION => {
+            if let Some(action) = crate::downloads_popup::decode_action(lparam) {
+                app.handle_download_action(action);
+            }
+            LRESULT(0)
+        }
+        crate::downloads_popup::WM_DOWNLOADS_CLOSED => {
+            app.downloads_ui = None;
+            LRESULT(0)
+        }
+        crate::pip_window::WM_PIP_CLOSED => {
+            app.pip = None;
+            app.close_pip();
+            LRESULT(0)
+        }
+        crate::pip_window::WM_PIP_RESIZE => {
+            app.resize_pip_view();
             LRESULT(0)
         }
         WM_ASK_GORK_CLOSED => {
@@ -4664,6 +5501,115 @@ unsafe extern "C" fn on_url_changed(user: *mut std::ffi::c_void, url: *const std
 
 unsafe extern "C" fn on_title_changed(user: *mut std::ffi::c_void, title: *const std::ffi::c_char) {
     post_nav_text(user, title, WM_TITLE_CHANGED);
+}
+
+unsafe extern "C" fn on_glance_request(
+    user: *mut std::ffi::c_void,
+    _view: *mut std::ffi::c_void,
+    url: *const std::ffi::c_char,
+) {
+    if user.is_null() || url.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase9Ctx);
+    let text = std::ffi::CStr::from_ptr(url).to_string_lossy().into_owned();
+    let boxed = Box::into_raw(Box::new(GlanceRequestPayload { url: text }));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_GLANCE_REQUEST,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+}
+
+unsafe extern "C" fn on_download_event(
+    user: *mut std::ffi::c_void,
+    download_id: u64,
+    state: i32,
+    url: *const std::ffi::c_char,
+    filename: *const std::ffi::c_char,
+    path: *const std::ffi::c_char,
+    received: u64,
+    total: u64,
+) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase9Ctx);
+    let read = |ptr: *const std::ffi::c_char| {
+        if ptr.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
+        }
+    };
+    let boxed = Box::into_raw(Box::new(DownloadEventPayload {
+        id: download_id,
+        state,
+        url: read(url),
+        filename: read(filename),
+        path: read(path),
+        received,
+        total,
+    }));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_DOWNLOAD_EVENT,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+}
+
+unsafe extern "C" fn on_media_event(
+    user: *mut std::ffi::c_void,
+    view: *mut std::ffi::c_void,
+    audible: i32,
+    muted: i32,
+) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase9Ctx);
+    let boxed = Box::into_raw(Box::new(MediaEventPayload {
+        view: view as usize,
+        audible,
+        muted,
+    }));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_MEDIA_EVENT,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+}
+
+fn open_download_path(path: &str, reveal: bool) {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        if reveal {
+            let mut cmd: Vec<u16> = format!("/select,\"{path}\"")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                HWND::default(),
+                windows::core::w!("open"),
+                windows::core::w!("explorer.exe"),
+                windows::core::PCWSTR(cmd.as_mut_ptr()),
+                windows::core::PCWSTR::null(),
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            );
+        } else {
+            let _ = windows::Win32::UI::Shell::ShellExecuteW(
+                HWND::default(),
+                windows::core::w!("open"),
+                windows::core::PCWSTR(wide.as_ptr()),
+                windows::core::PCWSTR::null(),
+                windows::core::PCWSTR::null(),
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            );
+        }
+    }
 }
 
 fn default_user_data_dir() -> PathBuf {

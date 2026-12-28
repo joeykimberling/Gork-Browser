@@ -124,6 +124,38 @@ GORK_API int gork_autofill_credentials(
     const char* password_utf8,
     const char* expected_origin_utf8);
 
+/* Optional Phase 9 exports. Loaded with GetProcAddress so ABI 2 stays stable. */
+typedef void (*GorkGlanceRequestFn)(void* user, GorkHwnd view, const char* url);
+typedef void (*GorkDownloadEventFn)(
+    void* user,
+    uint64_t download_id,
+    int state,
+    const char* url,
+    const char* filename,
+    const char* path,
+    uint64_t received,
+    uint64_t total);
+typedef void (*GorkMediaEventFn)(void* user, GorkHwnd view, int audible, int muted);
+
+GORK_API void gork_backend_set_glance_callback(
+    GorkBackend* backend,
+    GorkGlanceRequestFn callback,
+    void* user);
+GORK_API void gork_backend_set_download_callback(
+    GorkBackend* backend,
+    GorkDownloadEventFn callback,
+    void* user);
+GORK_API void gork_backend_set_media_callback(
+    GorkBackend* backend,
+    GorkMediaEventFn callback,
+    void* user);
+GORK_API int gork_backend_cancel_download(GorkBackend* backend, uint64_t download_id);
+GORK_API int gork_backend_set_view_muted(GorkBackend* backend, GorkHwnd view, int muted);
+GORK_API int gork_backend_view_is_muted(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_view_is_audible(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_media_play_pause(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_refresh_media_state(GorkBackend* backend, GorkHwnd view);
+
 #ifdef __cplusplus
 }
 #endif

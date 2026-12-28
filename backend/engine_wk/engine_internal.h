@@ -15,7 +15,10 @@
 
 struct EngineView {
     GorkHwnd hwnd = nullptr;
+    GorkHwnd web_hwnd = nullptr;
     GorkHwnd parent = nullptr;
+    bool muted = false;
+    bool audible = false;
     std::string url;
     std::string title;
     std::vector<uint8_t> favicon_png;
@@ -61,6 +64,14 @@ struct StubPendingLoad {
 
 struct GorkEngine {
     std::string user_data_dir;
+    int qa_mode = 0;
+    GorkEngineGlanceFn glance_cb = nullptr;
+    void* glance_user = nullptr;
+    GorkEngineDownloadFn download_cb = nullptr;
+    void* download_user = nullptr;
+    GorkEngineMediaFn media_cb = nullptr;
+    void* media_user = nullptr;
+    uint64_t next_download_id = 1;
     GorkFindCountFn find_count_cb = nullptr;
     void* find_count_user = nullptr;
     unsigned find_generation = 0;
@@ -102,3 +113,13 @@ void engine_prepare_destroy(GorkEngine* engine);
 void engine_release_shared(GorkEngine* engine);
 void engine_trim_memory(GorkEngine* engine);
 const char* engine_webkit_version_string(void);
+void engine_set_glance_callback(GorkEngine* engine, GorkEngineGlanceFn callback, void* user);
+void engine_set_download_callback(GorkEngine* engine, GorkEngineDownloadFn callback, void* user);
+void engine_set_media_callback(GorkEngine* engine, GorkEngineMediaFn callback, void* user);
+void engine_set_qa_mode(GorkEngine* engine, int qa_mode);
+int engine_cancel_download(GorkEngine* engine, uint64_t download_id);
+int engine_set_view_muted(GorkEngine* engine, GorkHwnd view, int muted);
+int engine_view_is_muted(GorkEngine* engine, GorkHwnd view);
+int engine_view_is_audible(GorkEngine* engine, GorkHwnd view);
+int engine_media_play_pause(GorkEngine* engine, GorkHwnd view);
+int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view);

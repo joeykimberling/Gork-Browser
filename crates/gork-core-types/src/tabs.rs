@@ -101,6 +101,8 @@ pub enum SplitPane {
     #[default]
     Left,
     Right,
+    Third,
+    Fourth,
 }
 
 impl SplitPane {
@@ -108,17 +110,73 @@ impl SplitPane {
         match self {
             Self::Left => Self::Right,
             Self::Right => Self::Left,
+            Self::Third => Self::Fourth,
+            Self::Fourth => Self::Left,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+            Self::Third => 2,
+            Self::Fourth => 3,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Left,
+            1 => Self::Right,
+            2 => Self::Third,
+            _ => Self::Fourth,
         }
     }
 }
 
-/// Two tabs shown side-by-side in the active workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SplitLayoutKind {
+    #[default]
+    Vertical,
+    Horizontal,
+    Grid,
+}
+
+impl SplitLayoutKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+            Self::Grid => "grid",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "horizontal" => Self::Horizontal,
+            "grid" => Self::Grid,
+            _ => Self::Vertical,
+        }
+    }
+}
+
+/// One to four tabs shown in Split View in the active workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SplitPair {
     pub left_tab_id: TabId,
     pub right_tab_id: TabId,
+    #[serde(default)]
+    pub extra_tab_ids: Vec<TabId>,
     pub ratio: f32,
+    #[serde(default = "default_split_ratio")]
+    pub ratio_y: f32,
     pub focus: SplitPane,
+    #[serde(default)]
+    pub layout: SplitLayoutKind,
+}
+
+fn default_split_ratio() -> f32 {
+    SPLIT_RATIO_DEFAULT
 }
 
 impl SplitPair {
@@ -129,30 +187,94 @@ impl SplitPair {
         Some(Self {
             left_tab_id,
             right_tab_id,
+            extra_tab_ids: Vec::new(),
             ratio: SPLIT_RATIO_DEFAULT,
+            ratio_y: SPLIT_RATIO_DEFAULT,
             focus: SplitPane::Left,
+            layout: SplitLayoutKind::Vertical,
         })
     }
 
+    pub fn pane_ids(&self) -> Vec<TabId> {
+        let mut ids = vec![self.left_tab_id, self.right_tab_id];
+        ids.extend(self.extra_tab_ids.iter().copied());
+        ids
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.pane_ids().len()
+    }
+
     pub fn contains(&self, id: TabId) -> bool {
-        self.left_tab_id == id || self.right_tab_id == id
+        self.pane_ids().contains(&id)
     }
 
     pub fn focused_tab(&self) -> TabId {
-        match self.focus {
-            SplitPane::Left => self.left_tab_id,
-            SplitPane::Right => self.right_tab_id,
-        }
+        self.pane_ids()
+            .get(self.focus.index())
+            .copied()
+            .unwrap_or(self.left_tab_id)
     }
 
     pub fn pane_for(&self, id: TabId) -> Option<SplitPane> {
-        if id == self.left_tab_id {
-            Some(SplitPane::Left)
-        } else if id == self.right_tab_id {
-            Some(SplitPane::Right)
-        } else {
-            None
+        self.pane_ids()
+            .iter()
+            .position(|pane| *pane == id)
+            .map(SplitPane::from_index)
+    }
+
+    pub fn set_pane_id(&mut self, pane: SplitPane, id: TabId) {
+        match pane {
+            SplitPane::Left => self.left_tab_id = id,
+            SplitPane::Right => self.right_tab_id = id,
+            SplitPane::Third | SplitPane::Fourth => {
+                let extra_index = pane.index() - 2;
+                if extra_index < self.extra_tab_ids.len() {
+                    self.extra_tab_ids[extra_index] = id;
+                }
+            }
         }
+    }
+
+    pub fn add_pane(&mut self, id: TabId) -> bool {
+        if self.contains(id) || self.pane_count() >= 4 {
+            return false;
+        }
+        self.extra_tab_ids.push(id);
+        if self.pane_count() >= 3 {
+            self.layout = SplitLayoutKind::Grid;
+        }
+        true
+    }
+
+    pub fn remove_pane(&mut self, id: TabId) -> bool {
+        let mut ids = self.pane_ids();
+        let Some(index) = ids.iter().position(|pane| *pane == id) else {
+            return false;
+        };
+        ids.remove(index);
+        if ids.len() < 2 {
+            return false;
+        }
+        self.left_tab_id = ids[0];
+        self.right_tab_id = ids[1];
+        self.extra_tab_ids = ids.into_iter().skip(2).collect();
+        if self.focus.index() >= self.pane_count() {
+            self.focus = SplitPane::from_index(self.pane_count() - 1);
+        }
+        if self.pane_count() < 3 && self.layout == SplitLayoutKind::Grid {
+            self.layout = SplitLayoutKind::Vertical;
+        }
+        true
+    }
+
+    pub fn swap_first_two(&mut self) {
+        std::mem::swap(&mut self.left_tab_id, &mut self.right_tab_id);
+        self.focus = match self.focus {
+            SplitPane::Left => SplitPane::Right,
+            SplitPane::Right => SplitPane::Left,
+            other => other,
+        };
     }
 
     pub fn clamp_ratio(ratio: f32) -> f32 {
@@ -187,20 +309,46 @@ impl GlancePreview {
         }
     }
 
+    pub fn url_allowed(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        if lower.starts_with("javascript:")
+            || lower.starts_with("file:")
+            || lower.starts_with("data:")
+            || lower.starts_with("about:")
+        {
+            return false;
+        }
+        lower.starts_with("https://") || lower.starts_with("http://")
+    }
+
     /// Resolve a Glance target from an optional explicit URL or the current tab.
     /// Blank / `about:blank` tabs open Kagi.
     pub fn resolve_url(explicit: Option<&str>, current_tab_url: Option<&str>) -> String {
         if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-            return resolve_omnibar(url)
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("javascript:")
+                || lower.starts_with("file:")
+                || lower.starts_with("data:")
+            {
+                return String::new();
+            }
+            let resolved = resolve_omnibar(url)
                 .target_url()
                 .unwrap_or("https://kagi.com")
                 .to_string();
+            return if Self::url_allowed(&resolved) {
+                resolved
+            } else {
+                String::new()
+            };
         }
         let current = current_tab_url.unwrap_or("").trim();
         if current.is_empty() || current == "about:blank" {
             "https://kagi.com".into()
-        } else {
+        } else if Self::url_allowed(current) {
             current.to_string()
+        } else {
+            String::new()
         }
     }
 }
@@ -308,6 +456,9 @@ pub struct BrowserSession {
     pub folders: Vec<TabFolder>,
     pub split: Option<SplitPair>,
     pub glance: Option<GlancePreview>,
+    pub media_tab: Option<TabId>,
+    pub media_muted: bool,
+    pub media_playing: bool,
     pub compact: CompactState,
     closed: Vec<Tab>,
     next_id: u64,
@@ -328,6 +479,9 @@ impl Default for BrowserSession {
             folders: Vec::new(),
             split: None,
             glance: None,
+            media_tab: None,
+            media_muted: false,
+            media_playing: false,
             compact: CompactState::default(),
             closed: Vec::new(),
             next_id: 1,
@@ -935,7 +1089,7 @@ impl BrowserSession {
 
     pub fn visible_tab_ids(&self) -> Vec<TabId> {
         if let Some(split) = &self.split {
-            vec![split.left_tab_id, split.right_tab_id]
+            split.pane_ids()
         } else {
             self.active.into_iter().collect()
         }
@@ -974,6 +1128,122 @@ impl BrowserSession {
         }
     }
 
+    fn ensure_split_partner(&mut self, active: TabId) -> TabId {
+        self.tabs
+            .iter()
+            .map(|t| t.id)
+            .find(|id| *id != active)
+            .unwrap_or_else(|| {
+                let id = TabId(self.next_id);
+                self.next_id += 1;
+                self.tabs.push(Tab::new(id, "about:blank"));
+                id
+            })
+    }
+
+    fn open_split_layout(&mut self, layout: SplitLayoutKind, panes: usize) {
+        let Some(active) = self.active else {
+            return;
+        };
+        if self.split.is_none() {
+            let partner = self.ensure_split_partner(active);
+            if let Some(mut pair) = SplitPair::new(active, partner) {
+                pair.focus = SplitPane::Left;
+                self.split = Some(pair);
+            }
+        }
+        while self.split.as_ref().is_some_and(|s| s.pane_count() < panes) {
+            let used = self
+                .split
+                .as_ref()
+                .map(|s| s.pane_ids())
+                .unwrap_or_default();
+            let next = self
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .find(|id| !used.contains(id))
+                .unwrap_or_else(|| {
+                    let id = TabId(self.next_id);
+                    self.next_id += 1;
+                    self.tabs.push(Tab::new(id, "about:blank"));
+                    id
+                });
+            if let Some(split) = &mut self.split {
+                if !split.add_pane(next) {
+                    break;
+                }
+            }
+        }
+        if let Some(split) = &mut self.split {
+            split.layout = layout;
+            if layout != SplitLayoutKind::Grid {
+                split.extra_tab_ids.clear();
+            }
+        }
+        self.active = Some(active);
+        self.sync_split_with_active();
+    }
+
+    pub fn split_vertical(&mut self) {
+        self.open_split_layout(SplitLayoutKind::Vertical, 2);
+    }
+
+    pub fn split_horizontal(&mut self) {
+        self.open_split_layout(SplitLayoutKind::Horizontal, 2);
+    }
+
+    pub fn split_grid(&mut self) {
+        self.open_split_layout(SplitLayoutKind::Grid, 4);
+    }
+
+    pub fn split_with_tab(&mut self, id: TabId) {
+        if self.tab(id).is_none() {
+            return;
+        }
+        let Some(active) = self.active else {
+            return;
+        };
+        if id == active {
+            if self.split.is_none() {
+                self.split_vertical();
+            }
+            return;
+        }
+        if let Some(split) = &mut self.split {
+            if split.contains(id) {
+                if let Some(pane) = split.pane_for(id) {
+                    split.focus = pane;
+                    self.active = Some(id);
+                }
+                return;
+            }
+            if split.add_pane(id) {
+                split.focus = split.pane_for(id).unwrap_or(SplitPane::Left);
+                self.active = Some(id);
+                return;
+            }
+        }
+        if let Some(mut pair) = SplitPair::new(active, id) {
+            pair.focus = SplitPane::Right;
+            self.split = Some(pair);
+            self.active = Some(id);
+        }
+    }
+
+    pub fn swap_split_panes(&mut self) {
+        if let Some(split) = &mut self.split {
+            split.swap_first_two();
+            self.active = Some(split.focused_tab());
+        }
+    }
+
+    pub fn set_split_ratio_y(&mut self, ratio: f32) {
+        if let Some(split) = &mut self.split {
+            split.ratio_y = SplitPair::clamp_ratio(ratio);
+        }
+    }
+
     pub fn set_split_ratio(&mut self, ratio: f32) {
         if let Some(split) = &mut self.split {
             split.set_ratio(ratio);
@@ -1004,9 +1274,17 @@ impl BrowserSession {
     }
 
     fn unsplit_if_contains(&mut self, id: TabId) {
-        if self.split.as_ref().is_some_and(|s| s.contains(id)) {
-            self.split = None;
+        let Some(split) = self.split.as_mut() else {
+            return;
+        };
+        if !split.contains(id) {
+            return;
         }
+        if split.pane_count() > 2 && split.remove_pane(id) {
+            self.active = Some(split.focused_tab());
+            return;
+        }
+        self.split = None;
     }
 
     fn sync_split_with_active(&mut self) {
@@ -1027,14 +1305,17 @@ impl BrowserSession {
         let Some(split) = &self.split else {
             return;
         };
-        let left_ok = self.tabs.iter().any(|t| t.id == split.left_tab_id);
-        let right_ok = self.tabs.iter().any(|t| t.id == split.right_tab_id);
-        if !left_ok || !right_ok || split.left_tab_id == split.right_tab_id {
+        let ids = split.pane_ids();
+        let unique: HashSet<TabId> = ids.iter().copied().collect();
+        let all_present = ids.iter().all(|id| self.tabs.iter().any(|t| t.id == *id));
+        if ids.len() < 2 || unique.len() != ids.len() || !all_present {
             self.split = None;
             return;
         }
         if let Some(split) = &mut self.split {
             split.set_ratio(split.ratio);
+            split.ratio_y = SplitPair::clamp_ratio(split.ratio_y);
+            split.extra_tab_ids.truncate(2);
         }
         self.sync_split_with_active();
     }
@@ -1042,6 +1323,9 @@ impl BrowserSession {
     pub fn open_glance(&mut self, explicit_url: Option<&str>) {
         let current = self.active_tab().map(|t| t.url.as_str());
         let url = GlancePreview::resolve_url(explicit_url, current);
+        if !GlancePreview::url_allowed(&url) {
+            return;
+        }
         self.glance = Some(GlancePreview::open(url));
     }
 

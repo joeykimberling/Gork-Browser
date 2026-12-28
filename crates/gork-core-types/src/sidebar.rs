@@ -254,7 +254,11 @@ pub fn tab_list_max_scroll(session: &BrowserSession, metrics: WindowMetrics) -> 
         .chrome
         .new_tab_row_rect(rows.len(), PAINTED_ESSENTIALS)
         .bottom();
-    let footer_top = session.chrome.footer_rect(metrics).y;
+    let footer_top = if session.media_tab.is_some() {
+        session.chrome.media_player_rect(metrics, true).y
+    } else {
+        session.chrome.footer_rect(metrics).y
+    };
     (content_bottom - footer_top).max(0)
 }
 
@@ -335,6 +339,11 @@ pub fn hit_test_liquid_sidebar(
     }
 
     let footer = chrome.footer_rect(metrics);
+    let media_top = if session.media_tab.is_some() {
+        chrome.media_player_rect(metrics, true).y
+    } else {
+        footer.y
+    };
     if y >= footer.y {
         if x <= footer.x + 46 {
             return Some(LiquidSidebarHit::Settings);
@@ -353,10 +362,10 @@ pub fn hit_test_liquid_sidebar(
     let rows = sidebar_rows(session);
     for (index, row) in rows.iter().enumerate() {
         let rect = scrolled_row_rect(chrome, index, row.indent_dip(), tab_scroll);
-        if !row_visible_above_footer(rect, strip_y, footer.y) {
+        if !row_visible_above_footer(rect, strip_y, media_top) {
             continue;
         }
-        if y >= footer.y || !rect_contains(rect, x, y) {
+        if y >= media_top || !rect_contains(rect, x, y) {
             continue;
         }
         match row {

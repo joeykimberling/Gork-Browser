@@ -70,11 +70,18 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page);
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
 #  include <WebKit/WebKit2_C.h>
+#  include <WebKit/WKUserContentControllerRef.h>
+#  define GORK_HAS_WK_USER_CONTENT 1
+#  include <WebKit/WKUserScriptRef.h>
+#  define GORK_HAS_WK_USER_SCRIPT 1
 #  if defined(__has_include)
-#    if __has_include(<WebKit/WKUserContentControllerRef.h>)
-#      include <WebKit/WKUserContentControllerRef.h>
-#      define GORK_HAS_WK_USER_CONTENT 1
+#    if __has_include(<WebKit/WKUserScriptInjectionTime.h>)
+#      include <WebKit/WKUserScriptInjectionTime.h>
 #    endif
+#  endif
+#  include <WebKit/WKUserContentExtensionStoreRef.h>
+#  define GORK_HAS_WK_CONTENT_EXTENSIONS 1
+#  if defined(__has_include)
 #    if __has_include(<WebKit/WKScriptMessageRef.h>)
 #      include <WebKit/WKScriptMessageRef.h>
 #      define GORK_HAS_WK_SCRIPT_MESSAGE 1
@@ -88,14 +95,6 @@ typedef const struct OpaqueWKFrameInfo* WKFrameInfoRef;
 #    if __has_include(<WebKit/WKArray.h>)
 #      include <WebKit/WKArray.h>
 #      define GORK_HAS_WK_ARRAY 1
-#    endif
-#    if __has_include(<WebKit/WKUserScriptRef.h>)
-#      include <WebKit/WKUserScriptRef.h>
-#      define GORK_HAS_WK_USER_SCRIPT 1
-#    endif
-#    if __has_include(<WebKit/WKUserContentExtensionStoreRef.h>)
-#      include <WebKit/WKUserContentExtensionStoreRef.h>
-#      define GORK_HAS_WK_CONTENT_EXTENSIONS 1
 #    endif
 #    if __has_include(<WebKit/WKUserContentFilterRef.h>)
 #      include <WebKit/WKUserContentFilterRef.h>
@@ -3351,9 +3350,12 @@ typedef void (*WKUserContentExtensionStoreFunction)(
 #if !defined(GORK_HAS_WK_USER_SCRIPT)
 typedef const struct OpaqueWKUserScript* WKUserScriptRef;
 typedef enum {
-    kWKUserScriptInjectionTimeAtDocumentStart = 0,
-    kWKUserScriptInjectionTimeAtDocumentEnd = 1
-} WKUserScriptInjectionTime;
+    kWKInjectAtDocumentStart = 0,
+    kWKInjectAtDocumentEnd = 1
+} _WKUserScriptInjectionTime;
+#endif
+#if !defined(GORK_HAS_WK_CONTENT_EXTENSIONS)
+enum { kWKUserContentExtensionStoreSuccess = 0 };
 #endif
 #if !defined(GORK_HAS_WK_ARRAY)
 typedef const struct OpaqueWKArray* WKArrayRef;
@@ -3429,7 +3431,7 @@ static void on_content_extension_compiled(
     const bool stale = current != compiled_json || engine->content_compile_generation != generation
         || engine->content_compile_pending;
     engine->content_compile_pending = 0;
-    if (result != 0 || !filter) {
+    if (result != kWKUserContentExtensionStoreSuccess || !filter) {
         if (stale)
             compile_content_blocker(engine);
         return;
@@ -3570,17 +3572,14 @@ static void apply_cosmetic_script(EngineView* view, const std::string& script)
     WKStringRef source = WKStringCreateWithUTF8CString(script.c_str());
     WKUserScriptRef user_script = nullptr;
 #if defined(GORK_HAS_WK_USER_SCRIPT)
-    user_script = WKUserScriptCreateWithSource(
-        source, nullptr, nullptr, kWKUserScriptInjectionTimeAtDocumentStart, false);
+    // Pinned WebKit2 C API: (source, injectionTime, forMainFrameOnly).
+    user_script = WKUserScriptCreateWithSource(source, kWKInjectAtDocumentStart, false);
 #else
-    using CreateFn = WKUserScriptRef (*)(
-        WKStringRef, WKArrayRef, WKArrayRef, WKUserScriptInjectionTime, bool);
+    using CreateFn = WKUserScriptRef (*)(WKStringRef, _WKUserScriptInjectionTime, bool);
     auto create_script =
         reinterpret_cast<CreateFn>(GetProcAddress(webkit, "WKUserScriptCreateWithSource"));
-    if (create_script) {
-        user_script = create_script(
-            source, nullptr, nullptr, kWKUserScriptInjectionTimeAtDocumentStart, false);
-    }
+    if (create_script)
+        user_script = create_script(source, kWKInjectAtDocumentStart, false);
 #endif
     if (user_script) {
         add_script(ucc, user_script);

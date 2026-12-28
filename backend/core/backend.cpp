@@ -503,4 +503,17 @@ void gork_backend_hide_find_ui(GorkBackend* backend, GorkHwnd view)
         fn(backend->engine, backend->resolve(view));
 }
 
+void gork_backend_set_find_count_callback(
+    GorkBackend* backend,
+    GorkFindCountFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkFindCountFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetFindCountCallback"));
+    if (fn)
+        fn(backend->engine, callback, user);
+}
+
 }  // extern "C"

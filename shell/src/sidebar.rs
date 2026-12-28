@@ -12,6 +12,7 @@ pub enum SidebarClick {
     TabClose(TabId),
     Essential(usize),
     WorkspaceCycle,
+    WorkspaceMenu,
     AskGork,
     Back,
     Forward,
@@ -77,7 +78,9 @@ pub fn hover_target(
         Some(LiquidSidebarHit::Settings) => HoverTarget::Settings,
         Some(LiquidSidebarHit::AskGork) => HoverTarget::AskGork,
         Some(LiquidSidebarHit::Feedback) => HoverTarget::Feedback,
-        Some(LiquidSidebarHit::Workspace) => HoverTarget::Workspace,
+        Some(LiquidSidebarHit::Workspace | LiquidSidebarHit::WorkspaceLabel) => {
+            HoverTarget::Workspace
+        }
         Some(LiquidSidebarHit::Folder(_)) | None => HoverTarget::None,
     }
 }
@@ -110,6 +113,7 @@ pub fn hit_test_sidebar_px(
         Some(LiquidSidebarHit::AskGork) => Some(SidebarClick::AskGork),
         Some(LiquidSidebarHit::Feedback) => Some(SidebarClick::Feedback),
         Some(LiquidSidebarHit::Workspace) => Some(SidebarClick::WorkspaceCycle),
+        Some(LiquidSidebarHit::WorkspaceLabel) => Some(SidebarClick::WorkspaceMenu),
         None => None,
     }
 }

@@ -1,6 +1,7 @@
 //! Owned Compact Mode edge sensor and Liquid Glass floating sidebar.
 
 use gork_core_types::layout::SIDEBAR_EXPANDED_DIP;
+use gork_core_types::settings::GlassBackdrop;
 use gork_core_types::{BrowserSession, CompactEvent};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -23,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::chrome::{ChromePainter, HoverTarget};
 use crate::theme::Theme;
-use crate::titlebar::scale;
+use crate::titlebar::{apply_backdrop, scale};
 
 const SENSOR_CLASS: windows::core::PCWSTR = w!("GorkCompactEdgeSensor");
 const SIDEBAR_CLASS: windows::core::PCWSTR = w!("GorkCompactSidebar");
@@ -73,6 +74,7 @@ impl CompactOverlay {
                 None,
             )?;
             apply_round(sidebar);
+            apply_backdrop(sidebar, false, GlassBackdrop::Acrylic);
             Ok(Self {
                 sensor,
                 sidebar,
@@ -158,6 +160,7 @@ impl CompactOverlay {
         if self.sidebar.0.is_null() {
             return;
         }
+        apply_backdrop(self.sidebar, theme.dark, theme.backdrop);
         let _ = self.painter.paint_floating_sidebar(
             self.sidebar,
             session,

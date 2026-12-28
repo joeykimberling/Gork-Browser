@@ -78,6 +78,7 @@ struct Api {
     find_in_page: FnFindInPage,
     find_match_count: FnFindMatchCount,
     hide_find_ui: FnHideFindUi,
+    set_find_count_callback: Option<FnSetFindCountCallback>,
 }
 
 pub struct Backend {
@@ -208,6 +209,10 @@ impl Api {
             find_in_page: *load(lib, b"gork_backend_find_in_page\0")?,
             find_match_count: *load(lib, b"gork_backend_find_match_count\0")?,
             hide_find_ui: *load(lib, b"gork_backend_hide_find_ui\0")?,
+            set_find_count_callback: lib
+                .get(b"gork_backend_set_find_count_callback\0")
+                .ok()
+                .map(|sym| *sym),
         })
     }
 }
@@ -371,6 +376,18 @@ impl Backend {
 
     pub fn hide_find_ui(&self, view: ViewHandle) {
         unsafe { (self.api().hide_find_ui)(self.raw, view.0) }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_find_count_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkFindCountFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_find_count_callback {
+            unsafe { set(self.raw, callback, user) }
+        }
     }
 
     pub fn url_is_blocked(&self, url: &str) -> bool {

@@ -25,8 +25,10 @@ use gork_core_types::sidebar::clamp_tab_scroll;
 use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
-    clear_session, load_session, parse_cli, resolve_omnibar, save_session, should_sync_omnibar,
-    BrowserSession, CliArgs, EnvironmentInfo, SplitPane, TabId,
+    clear_session, load_bookmarks, load_history, load_session, parse_cli, resolve_omnibar,
+    save_bookmarks, save_history, save_session, should_restore_session, should_sync_omnibar,
+    AutocompleteState, BookmarkStore, BrowserSession, CliArgs, EnvironmentInfo, HistoryStore,
+    SplitPane, TabId, WORKSPACE_ICONS,
 };
 use gork_passwords::{
     detect_apple_passwords, normalized_https_origin, origins_match, zeroize_string,
@@ -105,6 +107,7 @@ use crate::ui_assets::{
 };
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
+use crate::workspace_rename::{WorkspaceRename, WM_WORKSPACE_RENAME, WM_WORKSPACE_RENAME_CLOSED};
 
 const CLASS: PCWSTR = w!("GorkBrowserWindow");
 /// Win11 / Server 2025 DWM Acrylic ignores `WS_POPUP` and falls back to opaque gray.
@@ -125,6 +128,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const OVERLAY_CLASS: PCWSTR = w!("GorkSidebarOverlay");
 const IDLE_TIMER: usize = 1;
 const COMPACT_TIMER: usize = 2;
+const SESSION_TIMER: usize = 3;
+const WM_FIND_COUNT: u32 = 0x8052;
 const WM_LOADING_CHANGED: u32 = 0x8006;
 const WM_URL_CHANGED: u32 = 0x8016;
 const WM_TITLE_CHANGED: u32 = 0x8017;
@@ -151,6 +156,7 @@ struct App {
     user_data_dir: PathBuf,
     feedback: Option<FeedbackModal>,
     omnibar_modal: Option<OmnibarModal>,
+    workspace_rename: Option<WorkspaceRename>,
     settings_ui: Option<SettingsWindow>,
     overlay: HWND,
     compact_ui: Option<crate::compact_overlay::CompactOverlay>,
@@ -183,6 +189,21 @@ struct App {
     passwords_ui: Option<PasswordsDropdown>,
     passwords_vault: Option<PasswordVault>,
     password_match_indices: Vec<usize>,
+    history: HistoryStore,
+    bookmarks: BookmarkStore,
+    autocomplete: AutocompleteState,
+    autocomplete_ui: Option<crate::autocomplete_ui::AutocompleteOverlay>,
+    session_dirty: bool,
+    drag_tab: Option<TabId>,
+    drag_start: (i32, i32),
+    dragging: bool,
+    find_cb_ctx: *mut FindCountCtx,
+    find_generation: u32,
+    find_tab: Option<TabId>,
+}
+
+struct FindCountCtx {
+    hwnd: HWND,
 }
 
 struct ViewCallbackCtx {
@@ -353,7 +374,8 @@ impl App {
         if settings.compact_mode {
             session.enable_compact_mode();
         }
-        if previous_session_crashed(&user_data_dir) {
+        let crashed = previous_session_crashed(&user_data_dir);
+        if should_restore_session(args.qa_mode, args.url.as_deref(), &user_data_dir, crashed) {
             if let Some(snapshot) = load_session(&user_data_dir) {
                 snapshot.apply_to(&mut session);
             }
@@ -364,6 +386,8 @@ impl App {
                 tab.title = url.clone();
             }
         }
+        let history = load_history(&user_data_dir);
+        let bookmarks = load_bookmarks(&user_data_dir);
         let grok_auth = load_auth(&user_data_dir);
         Ok(Self {
             hwnd,
@@ -386,6 +410,7 @@ impl App {
             user_data_dir,
             feedback: None,
             omnibar_modal: None,
+            workspace_rename: None,
             settings_ui: None,
             overlay: HWND::default(),
             compact_ui: None,
@@ -422,6 +447,17 @@ impl App {
             passwords_ui: None,
             passwords_vault: None,
             password_match_indices: Vec::new(),
+            history,
+            bookmarks,
+            autocomplete: AutocompleteState::default(),
+            autocomplete_ui: None,
+            session_dirty: false,
+            drag_tab: None,
+            drag_start: (0, 0),
+            dragging: false,
+            find_cb_ctx: ptr::null_mut(),
+            find_generation: 0,
+            find_tab: None,
         })
     }
 
@@ -431,7 +467,11 @@ impl App {
         self.create_ui_font();
         self.create_chrome_children()?;
         let _ = write_bundled_ui(&self.user_data_dir);
-        if previous_session_crashed(&self.user_data_dir) {
+        // Feedback-flow F9 relaunches a crashed profile in --qa-mode with no URL
+        // and requires GorkCrashRecoveryBanner. Tier A cycles pass a fixture URL,
+        // so skip the banner there and keep the harness on the main window.
+        let skip_crash_banner = self.args.qa_mode && self.args.url.is_some();
+        if previous_session_crashed(&self.user_data_dir) && !skip_crash_banner {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
         self.load_backend();
@@ -440,7 +480,9 @@ impl App {
         unsafe {
             let _ = SetTimer(self.hwnd, IDLE_TIMER, 1000, None);
             let _ = SetTimer(self.hwnd, COMPACT_TIMER, 40, None);
+            let _ = SetTimer(self.hwnd, SESSION_TIMER, 400, None);
         }
+        self.autocomplete_ui = crate::autocomplete_ui::AutocompleteOverlay::create(self.hwnd);
         write_crash_marker(&self.user_data_dir);
         let _ = save_session(&self.user_data_dir, &self.session);
         if self.args.qa_crash_web {
@@ -611,6 +653,7 @@ impl App {
                             .map(|t| t.url.clone())
                             .unwrap_or_else(|| "about:blank".into());
                         self.backend = Some(backend);
+                        self.install_find_callback();
                         self.sync_adblock();
                         if let Some(id) = self.session.active {
                             if let Err(err) = self.ensure_tab_view(id, &url) {
@@ -1066,6 +1109,14 @@ impl App {
                 self.sync_omnibar();
             }
         }
+        let title = self
+            .session
+            .tab(id)
+            .map(|tab| tab.title.clone())
+            .unwrap_or_default();
+        self.history.record(url, &title);
+        let _ = save_history(&self.user_data_dir, &self.history);
+        self.mark_session_dirty();
         self.repaint_tab_strips();
     }
 
@@ -1082,8 +1133,22 @@ impl App {
         self.repaint_tab_strips();
     }
 
-    fn persist_session(&self) {
-        let _ = save_session(&self.user_data_dir, &self.session);
+    fn persist_session(&self) -> bool {
+        let session_ok = save_session(&self.user_data_dir, &self.session).is_ok();
+        let _ = save_history(&self.user_data_dir, &self.history);
+        let _ = save_bookmarks(&self.user_data_dir, &self.bookmarks);
+        session_ok
+    }
+
+    fn mark_session_dirty(&mut self) {
+        self.session_dirty = true;
+    }
+
+    fn flush_session_if_dirty(&mut self) {
+        if self.session_dirty {
+            let _ = self.persist_session();
+            self.session_dirty = false;
+        }
     }
 
     fn active_view(&self) -> Option<ViewHandleWrap> {
@@ -1222,6 +1287,25 @@ impl App {
         self.drop_callback_ctx(id);
     }
 
+    fn close_tab_ui(&mut self, id: TabId, force: bool) {
+        self.destroy_tab_view(id);
+        if force {
+            self.session.close_tab_force(id);
+        } else {
+            self.session.close_tab(id);
+        }
+        self.mark_session_dirty();
+        self.activate_current_tab();
+    }
+
+    fn unload_tab_ui(&mut self, id: TabId) {
+        self.destroy_tab_view(id);
+        self.session.unload_tab(id);
+        self.mark_session_dirty();
+        self.layout_children();
+        self.repaint_tab_strips();
+    }
+
     fn destroy_all_views(&mut self) {
         self.destroy_glance_view();
         self.destroy_grok_view();
@@ -1329,9 +1413,20 @@ impl App {
     }
 
     fn navigate_from_omnibar(&mut self) {
+        if !self.args.qa_mode
+            && self.autocomplete.open
+            && self.autocomplete.explicit
+            && self.activate_autocomplete()
+        {
+            return;
+        }
         let text = read_hwnd_text(self.omnibar);
         if let Some(url) = resolve_omnibar(&text).target_url() {
             self.navigate_to(url);
+        }
+        self.autocomplete.dismiss();
+        if let Some(ui) = &self.autocomplete_ui {
+            ui.hide();
         }
     }
 
@@ -1341,7 +1436,13 @@ impl App {
             .active_tab()
             .map(|t| t.url.clone())
             .unwrap_or_default();
-        self.omnibar_modal = OmnibarModal::open(self.hwnd, &current, &self.session);
+        self.omnibar_modal = OmnibarModal::open(
+            self.hwnd,
+            &current,
+            &self.session,
+            &self.history,
+            &self.bookmarks,
+        );
     }
 
     fn go_back(&mut self) {
@@ -1666,6 +1767,8 @@ impl App {
         self.settings = settings;
         self.painter.discard();
         self.sync_adblock();
+        self.layout_children();
+        self.sync_compact_overlay();
     }
 
     fn sync_adblock(&self) {
@@ -1681,6 +1784,17 @@ impl App {
             backend.tick_idle(1000);
         }
         self.refresh_live_view();
+        if let Some(backend) = &self.backend {
+            let ids: Vec<TabId> = self.views.keys().copied().collect();
+            for id in ids {
+                if let Some(view) = self.views.get(&id).copied() {
+                    let sleeping = backend.view_is_sleeping(view.0);
+                    if let Some(tab) = self.session.tab_mut(id) {
+                        tab.sleeping = sleeping;
+                    }
+                }
+            }
+        }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             if backend.view_is_loading(view.0) {
                 self.loading = true;
@@ -2345,6 +2459,203 @@ impl App {
         self.toast = crate::toast::ToastOverlay::show(self.hwnd, text);
     }
 
+    fn install_find_callback(&mut self) {
+        if self.find_cb_ctx.is_null() {
+            self.find_cb_ctx = Box::into_raw(Box::new(FindCountCtx { hwnd: self.hwnd }));
+        }
+        if let Some(backend) = &self.backend {
+            unsafe {
+                backend.set_find_count_callback(Some(on_find_count), self.find_cb_ctx as *mut _);
+            }
+        }
+    }
+
+    fn toggle_bookmark_active(&mut self) {
+        let Some(tab) = self.session.active_tab() else {
+            return;
+        };
+        let url = tab.url.clone();
+        let title = tab.title.clone();
+        let added = self.bookmarks.toggle(&url, &title);
+        let _ = save_bookmarks(&self.user_data_dir, &self.bookmarks);
+        self.show_toast(if added {
+            "Bookmarked"
+        } else {
+            "Bookmark removed"
+        });
+        self.repaint_tab_strips();
+    }
+
+    fn refresh_autocomplete(&mut self) {
+        if self.args.qa_mode {
+            self.autocomplete.dismiss();
+            if let Some(ui) = &self.autocomplete_ui {
+                ui.hide();
+            }
+            return;
+        }
+        let query = read_hwnd_text(self.omnibar);
+        self.autocomplete
+            .refresh(&query, &self.session, &self.history, &self.bookmarks);
+        self.sync_autocomplete_popup();
+    }
+
+    fn sync_autocomplete_popup(&self) {
+        let (_, metrics, _) = self.metrics();
+        let omni = self.session.chrome.omnibar_rect(metrics);
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
+        if let Some(ui) = &self.autocomplete_ui {
+            if self.autocomplete.open && self.omnibar_is_being_edited() {
+                ui.set_items(self.autocomplete.items.clone(), self.autocomplete.selected);
+                ui.show_below(
+                    self.hwnd,
+                    scale(omni.x, dpi),
+                    scale(omni.bottom() + 4, dpi),
+                    scale(omni.width, dpi),
+                    self.autocomplete.items.len(),
+                );
+            } else {
+                ui.hide();
+            }
+        }
+    }
+
+    fn activate_autocomplete(&mut self) -> bool {
+        let Some(item) = self.autocomplete.selected_item().cloned() else {
+            return false;
+        };
+        self.autocomplete.dismiss();
+        if let Some(ui) = &self.autocomplete_ui {
+            ui.hide();
+        }
+        match item.kind {
+            gork_core_types::AutocompleteKind::OpenTab => {
+                if let Some(index) = item.workspace_index {
+                    if index != self.session.active_workspace {
+                        self.blur_active_view();
+                        self.session.switch_workspace(index);
+                    }
+                }
+                if let Some(id) = item.tab_id {
+                    self.session.activate(id);
+                    self.activate_current_tab();
+                }
+            }
+            _ => self.navigate_to(&item.url),
+        }
+        true
+    }
+
+    fn show_workspace_menu(&mut self) {
+        unsafe {
+            let menu =
+                windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu().unwrap_or_default();
+            if menu.0.is_null() {
+                return;
+            }
+            let append = |id: u32, label: windows::core::PCWSTR| {
+                let _ = windows::Win32::UI::WindowsAndMessaging::AppendMenuW(
+                    menu,
+                    windows::Win32::UI::WindowsAndMessaging::MF_STRING,
+                    id as usize,
+                    label,
+                );
+            };
+            append(5201, w!("New Workspace"));
+            append(5202, w!("Rename Workspace"));
+            append(5203, w!("Change Icon"));
+            append(5204, w!("Move Left"));
+            append(5205, w!("Move Right"));
+            append(5206, w!("Delete Workspace"));
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+            let cmd = windows::Win32::UI::WindowsAndMessaging::TrackPopupMenuEx(
+                menu,
+                (windows::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD
+                    | windows::Win32::UI::WindowsAndMessaging::TPM_RIGHTBUTTON)
+                    .0,
+                pt.x,
+                pt.y,
+                self.hwnd,
+                None,
+            );
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyMenu(menu);
+            match cmd.0 as u32 {
+                5201 => {
+                    let name = format!("Workspace {}", self.session.workspaces.len() + 1);
+                    self.session.add_workspace(name);
+                    self.activate_current_tab();
+                }
+                5202 => {
+                    if let Some(existing) = self.workspace_rename.take() {
+                        existing.close();
+                    }
+                    let current = self.session.workspace_name().to_string();
+                    self.workspace_rename = WorkspaceRename::open(self.hwnd, &current);
+                }
+                5203 => self.cycle_workspace_icon(),
+                5204 => {
+                    let index = self.session.active_workspace;
+                    if index > 0 {
+                        self.session.reorder_workspace(index, index - 1);
+                    }
+                }
+                5205 => {
+                    let index = self.session.active_workspace;
+                    self.session.reorder_workspace(index, index + 1);
+                }
+                5206 => {
+                    let index = self.session.active_workspace;
+                    if self.session.delete_workspace(index) {
+                        self.destroy_all_views();
+                        self.activate_current_tab();
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.mark_session_dirty();
+        self.layout_children();
+    }
+
+    fn cycle_workspace_icon(&mut self) {
+        let current = self.session.workspace_icon().to_string();
+        let pos = WORKSPACE_ICONS
+            .iter()
+            .position(|icon| *icon == current)
+            .unwrap_or(0);
+        let next = WORKSPACE_ICONS[(pos + 1) % WORKSPACE_ICONS.len()];
+        let index = self.session.active_workspace;
+        self.session.set_workspace_icon(index, next);
+        self.show_toast(next);
+    }
+
+    fn switch_workspace_from_footer(&mut self, x: i32, dpi: u32, metrics: WindowMetrics) {
+        let footer = self.session.chrome.footer_rect(metrics);
+        let count = self.session.workspaces.len().max(1);
+        let dots_cx = footer.x + footer.width / 2;
+        let total_w = (count as i32 - 1) * 12;
+        let start = dots_cx - total_w / 2;
+        let xd = px_to_dip(x, dpi);
+        let mut best = self.session.active_workspace;
+        let mut best_d = i32::MAX;
+        for i in 0..count {
+            let cx = start + i as i32 * 12;
+            let d = (xd - cx).abs();
+            if d < best_d {
+                best_d = d;
+                best = i;
+            }
+        }
+        if best != self.session.active_workspace {
+            self.blur_active_view();
+            self.session.switch_workspace(best);
+            self.activate_current_tab();
+        } else {
+            self.show_workspace_menu();
+        }
+    }
+
     fn copy_current_url(&mut self) {
         let url = self
             .session
@@ -2406,6 +2717,8 @@ impl App {
             find.close();
         }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            self.find_generation = self.find_generation.wrapping_add(1).max(1);
+            self.find_tab = None;
             backend.hide_find_ui(view);
         }
         self.session
@@ -2413,6 +2726,25 @@ impl App {
             .handle(gork_core_types::CompactEvent::ReleasePopup("find".into()));
         self.session.sync_compact_chrome();
         self.sync_compact_overlay();
+    }
+
+    fn apply_find_count(&mut self, total: u32, forward: bool) {
+        if total > 0 {
+            if self.find_active == 0 {
+                self.find_active = 1;
+            } else if forward {
+                self.find_active = (self.find_active % total) + 1;
+            } else if self.find_active <= 1 {
+                self.find_active = total;
+            } else {
+                self.find_active -= 1;
+            }
+        } else {
+            self.find_active = 0;
+        }
+        if let Some(find) = self.find_bar.as_ref() {
+            find.set_count(self.find_active.min(total.max(1)), total);
+        }
     }
 
     fn run_find(&mut self, forward: bool) {
@@ -2424,27 +2756,18 @@ impl App {
             find.set_count(0, 0);
             self.find_active = 0;
             if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+                self.find_generation = self.find_generation.wrapping_add(1).max(1);
+                self.find_tab = None;
                 backend.hide_find_ui(view);
             }
             return;
         }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            self.find_generation = self.find_generation.wrapping_add(1).max(1);
+            self.find_tab = self.session.active;
             let _ = backend.find_in_page(view, &query, forward, false);
             let total = backend.find_match_count(view);
-            if total > 0 {
-                if forward {
-                    self.find_active = (self.find_active % total) + 1;
-                } else if self.find_active <= 1 {
-                    self.find_active = total;
-                } else {
-                    self.find_active -= 1;
-                }
-            } else {
-                self.find_active = 0;
-            }
-            if let Some(find) = self.find_bar.as_ref() {
-                find.set_count(self.find_active, total);
-            }
+            self.apply_find_count(total, forward);
         }
     }
 
@@ -2486,6 +2809,28 @@ impl App {
                 append(5104, w!("Move to Split View"));
                 append(5105, w!("Copy URL"));
                 append(5106, w!("Close Tab"));
+                if pinned {
+                    append(5111, w!("Reset Pinned Tab"));
+                    append(5115, w!("Close Pinned Tab"));
+                }
+                append(5112, w!("Unload Tab"));
+                append(5113, w!("Unload Other Tabs"));
+                append(5116, w!("New Folder"));
+                append(5117, w!("Move to Folder"));
+                let bookmarked = self
+                    .session
+                    .tab(id)
+                    .map(|tab| self.bookmarks.is_bookmarked(&tab.url))
+                    .unwrap_or(false);
+                append(
+                    5110,
+                    if bookmarked {
+                        w!("Remove Bookmark")
+                    } else {
+                        w!("Bookmark Tab")
+                    },
+                );
+                append(5114, w!("Add to Essentials"));
                 append(5107, w!("Toggle Compact Mode"));
             } else {
                 append(5101, w!("New Tab"));
@@ -2540,9 +2885,60 @@ impl App {
                 }
                 5106 => {
                     if let Some(id) = tab {
-                        self.destroy_tab_view(id);
-                        self.session.close_tab(id);
-                        self.activate_current_tab();
+                        self.close_tab_ui(id, false);
+                    }
+                }
+                5110 => self.toggle_bookmark_active(),
+                5111 => {
+                    if let Some(id) = tab {
+                        if let Some(url) = self.session.reset_pinned_tab(id) {
+                            self.session.activate(id);
+                            self.navigate_to(&url);
+                        }
+                    }
+                }
+                5112 => {
+                    if let Some(id) = tab {
+                        self.unload_tab_ui(id);
+                    }
+                }
+                5113 => {
+                    if let Some(id) = self.session.active {
+                        self.session.unload_other_tabs(id);
+                        let others: Vec<TabId> = self
+                            .session
+                            .tabs
+                            .iter()
+                            .filter(|tab| tab.id != id)
+                            .map(|tab| tab.id)
+                            .collect();
+                        for other in others {
+                            self.destroy_tab_view(other);
+                        }
+                        self.mark_session_dirty();
+                    }
+                }
+                5114 => {
+                    if let Some(id) = tab {
+                        self.session.add_tab_to_essentials(id);
+                        self.layout_children();
+                        self.mark_session_dirty();
+                    }
+                }
+                5115 => {
+                    if let Some(id) = tab {
+                        self.close_tab_ui(id, true);
+                    }
+                }
+                5116 => self.create_folder_from_active(),
+                5117 => {
+                    if let Some(id) = tab {
+                        if let Some(folder) = self.session.folders.first().map(|f| f.id) {
+                            self.session.add_tab_to_folder(folder, id);
+                            self.mark_session_dirty();
+                        } else {
+                            self.create_folder_from_active();
+                        }
                     }
                 }
                 5107 => self.toggle_compact_mode(),
@@ -2675,10 +3071,12 @@ impl App {
             }
             VK_W => {
                 if let Some(id) = self.session.active {
-                    self.destroy_tab_view(id);
-                    self.session.close_tab(id);
-                    self.activate_current_tab();
+                    self.close_tab_ui(id, false);
                 }
+                true
+            }
+            VK_D if !alt => {
+                self.toggle_bookmark_active();
                 true
             }
             VK_TAB => {
@@ -2940,22 +3338,17 @@ impl App {
                 self.painter.discard();
             }
             Some(SidebarClick::Tab(tab_id)) => {
-                if self.session.active != Some(tab_id) {
-                    self.blur_active_view();
-                    self.session.activate(tab_id);
-                    self.activate_current_tab();
-                }
+                self.blur_active_view();
+                self.session.activate(tab_id);
+                self.activate_current_tab();
             }
             Some(SidebarClick::TabClose(tab_id)) => {
-                self.destroy_tab_view(tab_id);
-                self.session.close_tab(tab_id);
-                self.activate_current_tab();
+                self.close_tab_ui(tab_id, false);
             }
             Some(SidebarClick::WorkspaceCycle) => {
-                self.blur_active_view();
-                self.session.cycle_workspace(1);
-                self.activate_current_tab();
+                self.switch_workspace_from_footer(x, dpi, metrics);
             }
+            Some(SidebarClick::WorkspaceMenu) => self.show_workspace_menu(),
             Some(SidebarClick::AskGork) => self.open_ask_gork(),
             Some(SidebarClick::Back) => self.go_back(),
             Some(SidebarClick::Forward) => self.go_forward(),
@@ -3024,6 +3417,7 @@ impl App {
         unsafe {
             let _ = KillTimer(self.hwnd, IDLE_TIMER);
             let _ = KillTimer(self.hwnd, COMPACT_TIMER);
+            let _ = KillTimer(self.hwnd, SESSION_TIMER);
         }
         self.destroy_compact_overlay();
         if let Some(mut toast) = self.toast.take() {
@@ -3035,17 +3429,36 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
+        if let Some(rename) = self.workspace_rename.take() {
+            rename.close();
+        }
+        if let Some(ui) = self.autocomplete_ui.take() {
+            ui.close();
+        }
+        if let Some(backend) = &self.backend {
+            unsafe {
+                backend.set_find_count_callback(None, ptr::null_mut());
+            }
+        }
         self.dismiss_ask_gork();
         self.close_settings_view();
         self.dismiss_passwords();
         self.destroy_glance_view();
         self.destroy_all_views();
         self.drain_nav_messages();
+        if !self.find_cb_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.find_cb_ctx));
+            }
+            self.find_cb_ctx = ptr::null_mut();
+        }
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.begin_shutdown();
-        clear_crash_marker(&self.user_data_dir);
-        self.persist_session();
+        let saved = self.persist_session();
+        if saved {
+            clear_crash_marker(&self.user_data_dir);
+        }
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
@@ -3110,6 +3523,10 @@ const ACCEL_ZOOM_IN: u16 = 2026;
 const ACCEL_ZOOM_OUT: u16 = 2027;
 const ACCEL_ZOOM_RESET: u16 = 2028;
 const ACCEL_COPY_URL: u16 = 2029;
+const ACCEL_BOOKMARK: u16 = 2030;
+const ACCEL_FIND_NEXT: u16 = 2031;
+const ACCEL_FIND_PREV: u16 = 2032;
+const ACCEL_WS_1: u16 = 2041;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -3273,6 +3690,66 @@ unsafe fn create_accelerators() -> HACCEL {
             key: VK_C.0,
             cmd: ACCEL_COPY_URL,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: VK_D.0,
+            cmd: ACCEL_BOOKMARK,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY,
+            key: 0x72,
+            cmd: ACCEL_FIND_NEXT,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FSHIFT,
+            key: 0x72,
+            cmd: ACCEL_FIND_PREV,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x31,
+            cmd: ACCEL_WS_1,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x32,
+            cmd: ACCEL_WS_1 + 1,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x33,
+            cmd: ACCEL_WS_1 + 2,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x34,
+            cmd: ACCEL_WS_1 + 3,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x35,
+            cmd: ACCEL_WS_1 + 4,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x36,
+            cmd: ACCEL_WS_1 + 5,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x37,
+            cmd: ACCEL_WS_1 + 6,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x38,
+            cmd: ACCEL_WS_1 + 7,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0x39,
+            cmd: ACCEL_WS_1 + 8,
+        },
     ];
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -3288,9 +3765,7 @@ impl App {
             }
             ACCEL_CLOSE_TAB => {
                 if let Some(tab) = self.session.active {
-                    self.destroy_tab_view(tab);
-                    self.session.close_tab(tab);
-                    self.activate_current_tab();
+                    self.close_tab_ui(tab, false);
                 }
             }
             ACCEL_SIDEBAR | ACCEL_COMPACT => {
@@ -3342,6 +3817,23 @@ impl App {
             ACCEL_ZOOM_OUT => self.nudge_zoom(-gork_core_types::ZOOM_STEP),
             ACCEL_ZOOM_RESET => self.apply_zoom(1.0),
             ACCEL_COPY_URL => self.copy_current_url(),
+            ACCEL_BOOKMARK => self.toggle_bookmark_active(),
+            ACCEL_FIND_NEXT => {
+                if self.find_bar.is_some() {
+                    self.run_find(true);
+                }
+            }
+            ACCEL_FIND_PREV => {
+                if self.find_bar.is_some() {
+                    self.run_find(false);
+                }
+            }
+            id if (ACCEL_WS_1..ACCEL_WS_1 + 9).contains(&id) => {
+                self.blur_active_view();
+                self.session
+                    .switch_workspace_one_based((id - ACCEL_WS_1 + 1) as usize);
+                self.activate_current_tab();
+            }
             _ => return false,
         }
         true
@@ -3495,6 +3987,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     };
 
+    if app.shutdown_done
+        && !matches!(
+            msg,
+            WM_PAINT | WM_GETOBJECT | WM_DESTROY | WM_NCDESTROY | WM_CLOSE
+        )
+    {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
     match msg {
         WM_GETOBJECT => {
             if app.shutdown_done {
@@ -3575,11 +4076,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if wparam.0 == COMPACT_TIMER {
                 app.tick_compact();
             }
+            if wparam.0 == SESSION_TIMER {
+                app.flush_session_if_dirty();
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16;
             let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if id == control_id::OMNIBAR_INPUT as u16 && notify == 0x0300 {
+                app.refresh_autocomplete();
+            }
             if id == control_id::OMNIBAR_INPUT as u16 && (notify == 0x0200 || notify == 0x0100) {
                 unsafe {
                     if notify == 0x0200 {
@@ -3693,6 +4200,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             } else {
                 app.handle_sidebar_click(x, y, dpi);
+                if let Some(SidebarClick::Tab(id) | SidebarClick::TabClose(id)) =
+                    hit_test_sidebar_px(&app.session, x, y, dpi, metrics, app.tab_scroll)
+                {
+                    app.drag_tab = Some(id);
+                    app.drag_start = (x, y);
+                    app.dragging = false;
+                    unsafe {
+                        SetCapture(hwnd);
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -3724,6 +4241,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let ratio = split_ratio_from_pointer(content, px_to_dip(x, dpi));
                 app.session.set_split_ratio(ratio);
                 app.layout_children();
+            } else if let Some(id) = app.drag_tab {
+                let dx = (x - app.drag_start.0).abs();
+                let dy = (y - app.drag_start.1).abs();
+                if dx + dy > 6 {
+                    app.dragging = true;
+                    app.session
+                        .compact
+                        .handle(gork_core_types::CompactEvent::TabDrag(true));
+                    let _ = id;
+                    unsafe {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
             } else if app.session.compact.enabled {
                 app.tick_compact();
             }
@@ -3754,9 +4284,56 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 app.persist_session();
             }
+            if let Some(id) = app.drag_tab.take() {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if app.dragging {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let (dpi, metrics, _) = app.metrics();
+                    if let Some(target) = gork_core_types::drop_target_at(
+                        &app.session,
+                        px_to_dip(x, dpi),
+                        px_to_dip(y, dpi),
+                        metrics,
+                        app.tab_scroll,
+                    ) {
+                        app.session.apply_drop(id, target);
+                        app.mark_session_dirty();
+                        app.layout_children();
+                    }
+                    app.session
+                        .compact
+                        .handle(gork_core_types::CompactEvent::TabDrag(false));
+                }
+                app.dragging = false;
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {
+            if app.autocomplete.open && app.omnibar_is_being_edited() {
+                match wparam.0 as u16 {
+                    vk if vk == VK_DOWN.0 => {
+                        app.autocomplete.move_selection(1);
+                        app.sync_autocomplete_popup();
+                        return LRESULT(0);
+                    }
+                    vk if vk == VK_UP.0 => {
+                        app.autocomplete.move_selection(-1);
+                        app.sync_autocomplete_popup();
+                        return LRESULT(0);
+                    }
+                    vk if vk == VK_ESCAPE.0 => {
+                        app.autocomplete.dismiss();
+                        if let Some(ui) = &app.autocomplete_ui {
+                            ui.hide();
+                        }
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
             if app.handle_shortcut(VIRTUAL_KEY(wparam.0 as u16)) {
                 LRESULT(0)
             } else if wparam.0 as u16 == 0x0D {
@@ -3765,6 +4342,41 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+        }
+        WM_FIND_COUNT => {
+            let generation = lparam.0 as u32;
+            if generation == 0
+                || generation != app.find_generation
+                || app.find_tab != app.session.active
+            {
+                return LRESULT(0);
+            }
+            let total = wparam.0 as u32;
+            if app.find_bar.is_some() {
+                if let Some(find) = app.find_bar.as_ref() {
+                    let active = if total == 0 {
+                        0
+                    } else {
+                        app.find_active.max(1).min(total)
+                    };
+                    app.find_active = active;
+                    find.set_count(active, total);
+                }
+            }
+            LRESULT(0)
+        }
+        crate::autocomplete_ui::WM_AUTOCOMPLETE_PICK => {
+            let index = wparam.0;
+            if index < app.autocomplete.items.len() {
+                app.autocomplete.selected = index;
+                app.autocomplete.explicit = true;
+                if lparam.0 != 0 {
+                    app.activate_autocomplete();
+                } else {
+                    app.sync_autocomplete_popup();
+                }
+            }
+            LRESULT(0)
         }
         crate::find_bar::WM_FIND_NEXT => {
             app.run_find(true);
@@ -3827,6 +4439,52 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_OMNIBAR_CLOSED => {
             app.omnibar_modal = None;
             LRESULT(0)
+        }
+        WM_WORKSPACE_RENAME => {
+            if lparam.0 != 0 {
+                let name = Box::from_raw(lparam.0 as *mut String);
+                let index = app.session.active_workspace;
+                if app.session.rename_workspace(index, name.as_str()) {
+                    app.show_toast("Workspace renamed");
+                    app.persist_session();
+                    app.repaint_tab_strips();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_WORKSPACE_RENAME_CLOSED => {
+            app.workspace_rename = None;
+            LRESULT(0)
+        }
+        crate::uia::WM_OMNIBAR_EDIT_KEY => {
+            let vk = wparam.0 as u16;
+            if vk == 0x0D {
+                app.navigate_from_omnibar();
+                LRESULT(1)
+            } else if app.args.qa_mode || !app.autocomplete.open {
+                LRESULT(0)
+            } else {
+                match vk {
+                    0x28 => {
+                        app.autocomplete.move_selection(1);
+                        app.sync_autocomplete_popup();
+                        LRESULT(1)
+                    }
+                    0x26 => {
+                        app.autocomplete.move_selection(-1);
+                        app.sync_autocomplete_popup();
+                        LRESULT(1)
+                    }
+                    0x1B => {
+                        app.autocomplete.dismiss();
+                        if let Some(ui) = &app.autocomplete_ui {
+                            ui.hide();
+                        }
+                        LRESULT(1)
+                    }
+                    _ => LRESULT(0),
+                }
+            }
         }
         WM_LOADING_CHANGED => {
             let loading = wparam.0 != 0;
@@ -3944,6 +4602,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe extern "C" fn on_find_count(user: *mut std::ffi::c_void, count: u32, generation: u32) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const FindCountCtx);
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_FIND_COUNT,
+        WPARAM(count as usize),
+        LPARAM(generation as isize),
+    );
 }
 
 unsafe extern "C" fn on_loading_changed(user: *mut std::ffi::c_void, loading: i32, _progress: f64) {

@@ -4,11 +4,15 @@
 //! telemetry SDKs so it can be tested on Linux and Windows.
 
 pub mod ask_gork;
+pub mod atomic_fs;
+pub mod autocomplete;
+pub mod bookmarks;
 pub mod chrome_events;
 pub mod cli;
 pub mod compact;
 pub mod crash_meta;
 pub mod feedback;
+pub mod history;
 pub mod layout;
 pub mod omnibar;
 pub mod passwords;
@@ -31,6 +35,10 @@ pub use ask_gork::{
     PageContext, ASK_GORK_CALLBACK_TAB_ID, ASK_GORK_CLIPBOARD_ERROR, ASK_GORK_MAX_PAGE_CHARS,
     ASK_GORK_SESSION_FILE, GROK_QUERY_URL_MAX_BYTES, GROK_SIGN_IN_URL,
 };
+pub use autocomplete::{
+    suggest, AutocompleteKind, AutocompleteState, AutocompleteSuggestion, AUTOCOMPLETE_LIMIT,
+};
+pub use bookmarks::{load_bookmarks, save_bookmarks, Bookmark, BookmarkStore};
 pub use chrome_events::{
     awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,
     tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
@@ -49,6 +57,9 @@ pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
 };
+pub use history::{
+    load_history, save_history, should_record_history, HistoryEntry, HistoryStore, HISTORY_CAP,
+};
 pub use layout::{
     clamp_split_ratio, glance_layout, rect_contains, split_layout, ChromeLayout, ContentRect,
     GlanceLayout, SidebarMode, SplitLayout, TabLayout, WindowMetrics,
@@ -58,8 +69,9 @@ pub use passwords::{
     redirect_origin_changed, url_is_https, PasswordDropdownRow, PasswordDropdownState,
 };
 pub use session_store::{
-    clear_session, load_session, save_session, SessionFolderRecord, SessionSnapshot,
-    SessionSplitRecord, SessionTabRecord,
+    clear_session, load_session, load_session_or_default, save_session, should_restore_session,
+    SessionCompactRecord, SessionEssentialRecord, SessionFolderRecord, SessionSnapshot,
+    SessionSplitRecord, SessionTabRecord, SessionWorkspaceRecord, SESSION_VERSION,
 };
 pub use settings::{
     AppearanceMode, BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde,
@@ -71,14 +83,15 @@ pub use shutdown::{
     must_release_optical_glass, HwndTeardownPhase,
 };
 pub use sidebar::{
-    action_slot_centers, clamp_tab_scroll, hit_test_liquid_sidebar, hit_test_sidebar,
-    rail_icon_layout, sidebar_rows, tab_list_max_scroll, LiquidSidebarHit, SidebarHit, SidebarRow,
+    action_slot_centers, clamp_tab_scroll, drop_target_at, hit_test_liquid_sidebar,
+    hit_test_sidebar, rail_icon_layout, sidebar_rows, tab_list_max_scroll, LiquidSidebarHit,
+    SidebarHit, SidebarRow,
 };
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
-    clamp_zoom, should_sync_omnibar, BrowserSession, Essential, GlancePreview, LiveNavUpdate,
-    SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace, GLANCE_CALLBACK_TAB_ID, ZOOM_MAX,
-    ZOOM_MIN, ZOOM_STEP,
+    clamp_zoom, should_sync_omnibar, BrowserSession, DropTarget, Essential, GlancePreview,
+    LiveNavUpdate, SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace, ESSENTIALS_CAP,
+    FOLDER_DEPTH_CAP, GLANCE_CALLBACK_TAB_ID, WORKSPACE_ICONS, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
 };
 pub use uia::{control_id, AutomationId};
 pub use visual::{

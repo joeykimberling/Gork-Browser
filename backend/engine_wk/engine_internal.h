@@ -61,6 +61,9 @@ struct StubPendingLoad {
 
 struct GorkEngine {
     std::string user_data_dir;
+    GorkFindCountFn find_count_cb = nullptr;
+    void* find_count_user = nullptr;
+    unsigned find_generation = 0;
     gork::DomainBlocker adblock;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;
@@ -86,6 +89,8 @@ double engine_get_page_zoom(GorkEngine* engine, GorkHwnd view);
 int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, int forward, int match_case);
 unsigned engine_find_match_count(GorkEngine* engine, GorkHwnd view);
 void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view);
+void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user);
+void engine_notify_find_count(GorkEngine* engine, unsigned count, unsigned generation);
 int engine_autofill_credentials(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8, const char* expected_origin_utf8);
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);

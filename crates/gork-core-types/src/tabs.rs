@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::compact::{CompactEvent, CompactState};
@@ -11,6 +13,22 @@ pub const SPLIT_RATIO_MIN: f32 = 0.2;
 pub const SPLIT_RATIO_MAX: f32 = 0.8;
 pub const SPLIT_RATIO_DEFAULT: f32 = 0.5;
 pub const SPLIT_RATIO_STEP: f32 = 0.05;
+pub const FOLDER_DEPTH_CAP: usize = 6;
+pub const ESSENTIALS_CAP: usize = 6;
+
+/// Built-in workspace glyphs. No color, gradient, or theme picker.
+pub const WORKSPACE_ICONS: &[&str] = &[
+    "circle",
+    "star",
+    "home",
+    "briefcase",
+    "book",
+    "code",
+    "leaf",
+    "bolt",
+    "heart",
+    "globe",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub u64);
@@ -24,6 +42,7 @@ pub struct Tab {
     pub scroll_x: f64,
     pub scroll_y: f64,
     pub pinned: bool,
+    pub pinned_url: Option<String>,
     pub sleeping: bool,
     pub loading: bool,
     pub zoom: f64,
@@ -40,17 +59,24 @@ impl Tab {
             scroll_x: 0.0,
             scroll_y: 0.0,
             pinned: false,
+            pinned_url: None,
             sleeping: false,
             loading: false,
             zoom: 1.0,
         }
+    }
+
+    pub fn unloaded(&self) -> bool {
+        self.sleeping
     }
 }
 
 /// Global pinned essential. Metadata only until the first click.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Essential {
+    pub id: u64,
     pub url: String,
+    pub pinned_url: String,
     pub title: String,
     pub favicon_png: Option<Vec<u8>>,
     pub loaded: bool,
@@ -58,8 +84,11 @@ pub struct Essential {
 
 impl Essential {
     pub fn unloaded(url: impl Into<String>, title: impl Into<String>) -> Self {
+        let url = url.into();
         Self {
-            url: url.into(),
+            id: 0,
+            pinned_url: url.clone(),
+            url,
             title: title.into(),
             favicon_png: None,
             loaded: false,
@@ -183,6 +212,10 @@ pub struct TabFolder {
     pub name: String,
     pub collapsed: bool,
     pub tab_ids: Vec<TabId>,
+    #[serde(default)]
+    pub parent_id: Option<u64>,
+    #[serde(default)]
+    pub child_folder_ids: Vec<u64>,
 }
 
 impl TabFolder {
@@ -192,6 +225,8 @@ impl TabFolder {
             name: name.into(),
             collapsed: false,
             tab_ids: Vec::new(),
+            parent_id: None,
+            child_folder_ids: Vec::new(),
         }
     }
 
@@ -204,6 +239,7 @@ impl TabFolder {
 pub struct Workspace {
     pub id: u64,
     pub name: String,
+    pub icon: String,
     pub color_rgb: (u8, u8, u8),
     pub tabs: Vec<Tab>,
     pub active: Option<TabId>,
@@ -217,6 +253,7 @@ impl Workspace {
         Self {
             id: 1,
             name: "Personal".into(),
+            icon: "circle".into(),
             color_rgb: GORK_EMERALD_RGB,
             tabs: Vec::new(),
             active: None,
@@ -225,6 +262,39 @@ impl Workspace {
             closed: Vec::new(),
         }
     }
+
+    pub fn restored(
+        id: u64,
+        name: String,
+        icon: String,
+        tabs: Vec<Tab>,
+        active: Option<TabId>,
+        folders: Vec<TabFolder>,
+        split: Option<SplitPair>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            icon,
+            color_rgb: GORK_EMERALD_RGB,
+            tabs,
+            active,
+            folders,
+            split,
+            closed: Vec::new(),
+        }
+    }
+}
+
+/// Drop target used by sidebar drag-and-drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropTarget {
+    Tab { id: TabId, after: bool },
+    Folder { id: u64 },
+    Pinned,
+    Unpinned,
+    Essential { index: usize },
+    EssentialsZone,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,6 +313,7 @@ pub struct BrowserSession {
     next_id: u64,
     next_workspace_id: u64,
     next_folder_id: u64,
+    next_essential_id: u64,
 }
 
 impl Default for BrowserSession {
@@ -262,6 +333,7 @@ impl Default for BrowserSession {
             next_id: 1,
             next_workspace_id: 2,
             next_folder_id: 1,
+            next_essential_id: 1,
         };
         session.open_tab("about:blank");
         session
@@ -279,6 +351,15 @@ impl BrowserSession {
     }
 
     pub fn close_tab(&mut self, id: TabId) -> Option<Tab> {
+        if self.tab(id).is_some_and(|tab| tab.pinned) {
+            self.unload_tab(id);
+            return self.tab(id).cloned();
+        }
+        self.close_tab_force(id)
+    }
+
+    /// Destroy a tab even when it is pinned. Used by "Close Pinned Tab".
+    pub fn close_tab_force(&mut self, id: TabId) -> Option<Tab> {
         let index = self.tabs.iter().position(|t| t.id == id)?;
         let tab = self.tabs.remove(index);
         self.closed.push(tab.clone());
@@ -311,6 +392,9 @@ impl BrowserSession {
     pub fn activate(&mut self, id: TabId) -> bool {
         if self.tabs.iter().any(|t| t.id == id) {
             self.active = Some(id);
+            if let Some(tab) = self.tab_mut(id) {
+                tab.sleeping = false;
+            }
             self.sync_split_with_active();
             true
         } else {
@@ -480,15 +564,110 @@ impl BrowserSession {
         if let Some(created) = self.tab_mut(new_id) {
             created.title = tab.title;
             created.pinned = tab.pinned;
+            created.pinned_url = tab.pinned_url.clone();
             created.zoom = tab.zoom;
         }
         Some(new_id)
     }
 
     pub fn toggle_tab_pin(&mut self, id: TabId) {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.pinned = !tab.pinned;
+        if self.tab(id).is_some_and(|tab| tab.pinned) {
+            self.unpin_tab(id);
+        } else {
+            self.pin_tab(id);
         }
+    }
+
+    pub fn pin_tab(&mut self, id: TabId) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        tab.pinned = true;
+        if tab.pinned_url.as_deref().unwrap_or("").is_empty() {
+            tab.pinned_url = Some(tab.url.clone());
+        }
+        self.remove_tab_from_folders(id);
+        self.reorder_pinned_block();
+        true
+    }
+
+    pub fn unpin_tab(&mut self, id: TabId) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        tab.pinned = false;
+        tab.pinned_url = None;
+        self.reorder_pinned_block();
+        true
+    }
+
+    pub fn reset_pinned_tab(&mut self, id: TabId) -> Option<String> {
+        let tab = self.tab_mut(id)?;
+        if !tab.pinned {
+            return None;
+        }
+        let url = tab
+            .pinned_url
+            .clone()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| tab.url.clone());
+        tab.url = url.clone();
+        tab.sleeping = false;
+        Some(url)
+    }
+
+    pub fn unload_tab(&mut self, id: TabId) -> bool {
+        if self.active == Some(id) && self.visible_tab_ids().len() <= 1 {
+            // Keep the focused tab awake so the viewport is never blank.
+            if let Some(tab) = self.tab_mut(id) {
+                if tab.pinned {
+                    tab.sleeping = true;
+                    return true;
+                }
+            }
+        }
+        if let Some(tab) = self.tab_mut(id) {
+            tab.sleeping = true;
+            tab.loading = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn wake_tab(&mut self, id: TabId) -> bool {
+        if let Some(tab) = self.tab_mut(id) {
+            tab.sleeping = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn unload_other_tabs(&mut self, keep: TabId) {
+        let ids: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != keep)
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids {
+            self.unload_tab(id);
+        }
+    }
+
+    fn reorder_pinned_block(&mut self) {
+        let mut pinned = Vec::new();
+        let mut rest = Vec::new();
+        for tab in self.tabs.drain(..) {
+            if tab.pinned {
+                pinned.push(tab);
+            } else {
+                rest.push(tab);
+            }
+        }
+        pinned.append(&mut rest);
+        self.tabs = pinned;
     }
 
     pub fn set_tab_zoom(&mut self, id: TabId, zoom: f64) -> f64 {
@@ -525,17 +704,48 @@ impl BrowserSession {
     }
 
     pub fn pin_active_to_essentials(&mut self) {
-        if self.essentials.len() >= 6 {
-            return;
-        }
-        let Some(tab) = self.active_tab() else {
+        let Some(id) = self.active else {
             return;
         };
-        if self.essentials.iter().any(|e| e.url == tab.url) {
-            return;
+        self.add_tab_to_essentials(id);
+    }
+
+    pub fn add_tab_to_essentials(&mut self, id: TabId) -> bool {
+        if self.essentials.len() >= ESSENTIALS_CAP {
+            return false;
         }
-        self.essentials
-            .push(Essential::unloaded(tab.url.clone(), tab.title.clone()));
+        let Some(tab) = self.tab(id) else {
+            return false;
+        };
+        if self
+            .essentials
+            .iter()
+            .any(|e| e.url == tab.url || e.pinned_url == tab.url)
+        {
+            return false;
+        }
+        let mut essential = Essential::unloaded(tab.url.clone(), tab.title.clone());
+        essential.id = self.next_essential_id;
+        self.next_essential_id += 1;
+        self.essentials.push(essential);
+        true
+    }
+
+    pub fn remove_essential(&mut self, index: usize) -> Option<Essential> {
+        if index >= self.essentials.len() {
+            return None;
+        }
+        Some(self.essentials.remove(index))
+    }
+
+    pub fn reorder_essential(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.essentials.len() {
+            return false;
+        }
+        let item = self.essentials.remove(from);
+        let dest = to.min(self.essentials.len());
+        self.essentials.insert(dest, item);
+        true
     }
 
     /// First click loads the essential into a workspace tab.
@@ -550,6 +760,14 @@ impl BrowserSession {
             return Some(id);
         }
         Some(self.open_tab(url))
+    }
+
+    pub fn stash_for_persist(&mut self) {
+        self.stash_active_workspace();
+    }
+
+    pub fn load_workspace_for_restore(&mut self, index: usize) {
+        self.load_workspace(index);
     }
 
     fn stash_active_workspace(&mut self) {
@@ -588,6 +806,7 @@ impl BrowserSession {
         self.workspaces.push(Workspace {
             id,
             name: name.into(),
+            icon: "circle".into(),
             color_rgb: GORK_EMERALD_RGB,
             tabs: Vec::new(),
             active: None,
@@ -610,14 +829,90 @@ impl BrowserSession {
 
     pub fn cycle_workspace(&mut self, delta: isize) {
         if self.workspaces.len() < 2 {
-            if self.workspaces.len() == 1 && delta != 0 {
-                self.add_workspace(format!("Workspace {}", self.workspaces.len() + 1));
-            }
             return;
         }
         let len = self.workspaces.len() as isize;
         let next = (self.active_workspace as isize + delta).rem_euclid(len) as usize;
         self.switch_workspace(next);
+    }
+
+    pub fn switch_workspace_one_based(&mut self, one_based: usize) {
+        if one_based == 0 {
+            return;
+        }
+        let index = one_based - 1;
+        if index < self.workspaces.len() {
+            self.switch_workspace(index);
+        }
+    }
+
+    pub fn rename_workspace(&mut self, index: usize, name: impl Into<String>) -> bool {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return false;
+        }
+        let Some(ws) = self.workspaces.get_mut(index) else {
+            return false;
+        };
+        ws.name = name;
+        true
+    }
+
+    pub fn set_workspace_icon(&mut self, index: usize, icon: impl Into<String>) -> bool {
+        let icon = icon.into();
+        if !WORKSPACE_ICONS.contains(&icon.as_str()) {
+            return false;
+        }
+        let Some(ws) = self.workspaces.get_mut(index) else {
+            return false;
+        };
+        ws.icon = icon;
+        true
+    }
+
+    pub fn reorder_workspace(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.workspaces.len() || from == to {
+            return false;
+        }
+        self.stash_active_workspace();
+        let active_id = self
+            .workspaces
+            .get(self.active_workspace)
+            .map(|ws| ws.id)
+            .unwrap_or(1);
+        let ws = self.workspaces.remove(from);
+        let dest = to.min(self.workspaces.len());
+        self.workspaces.insert(dest, ws);
+        self.active_workspace = self
+            .workspaces
+            .iter()
+            .position(|item| item.id == active_id)
+            .unwrap_or(0);
+        true
+    }
+
+    /// Delete a workspace. The last remaining workspace cannot be removed.
+    pub fn delete_workspace(&mut self, index: usize) -> bool {
+        if self.workspaces.len() <= 1 || index >= self.workspaces.len() {
+            return false;
+        }
+        self.stash_active_workspace();
+        let removing_active = index == self.active_workspace;
+        self.workspaces.remove(index);
+        if removing_active {
+            let next = index.min(self.workspaces.len() - 1);
+            self.load_workspace(next);
+        } else if self.active_workspace > index {
+            self.active_workspace -= 1;
+        }
+        true
+    }
+
+    pub fn workspace_icon(&self) -> &str {
+        self.workspaces
+            .get(self.active_workspace)
+            .map(|w| w.icon.as_str())
+            .unwrap_or("circle")
     }
 
     pub fn workspace_name(&self) -> &str {
@@ -769,10 +1064,129 @@ impl BrowserSession {
     }
 
     pub fn create_folder(&mut self, name: impl Into<String>) -> u64 {
+        self.create_folder_in(name, None).unwrap_or(0)
+    }
+
+    pub fn create_folder_in(
+        &mut self,
+        name: impl Into<String>,
+        parent_id: Option<u64>,
+    ) -> Option<u64> {
+        if let Some(parent) = parent_id {
+            if self.folder_depth(parent) + 1 >= FOLDER_DEPTH_CAP {
+                return None;
+            }
+            if !self.folders.iter().any(|folder| folder.id == parent) {
+                return None;
+            }
+        }
         let id = self.next_folder_id;
         self.next_folder_id += 1;
-        self.folders.push(TabFolder::new(id, name));
-        id
+        let mut folder = TabFolder::new(id, name);
+        folder.parent_id = parent_id;
+        self.folders.push(folder);
+        if let Some(parent) = parent_id {
+            if let Some(folder) = self.folders.iter_mut().find(|item| item.id == parent) {
+                folder.child_folder_ids.push(id);
+            }
+        }
+        Some(id)
+    }
+
+    pub fn create_subfolder(&mut self, parent_id: u64, name: impl Into<String>) -> Option<u64> {
+        self.create_folder_in(name, Some(parent_id))
+    }
+
+    pub fn rename_folder(&mut self, folder_id: u64, name: impl Into<String>) -> bool {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return false;
+        }
+        let Some(folder) = self.folders.iter_mut().find(|item| item.id == folder_id) else {
+            return false;
+        };
+        folder.name = name;
+        true
+    }
+
+    pub fn folder_depth(&self, folder_id: u64) -> usize {
+        let mut depth: usize = 0;
+        let mut current = Some(folder_id);
+        let mut guard = 0;
+        while let Some(id) = current {
+            depth += 1;
+            guard += 1;
+            if guard > FOLDER_DEPTH_CAP + 2 {
+                break;
+            }
+            current = self
+                .folders
+                .iter()
+                .find(|folder| folder.id == id)
+                .and_then(|folder| folder.parent_id);
+        }
+        depth.saturating_sub(1)
+    }
+
+    fn folder_is_descendant(&self, ancestor: u64, maybe_child: u64) -> bool {
+        let mut current = Some(maybe_child);
+        let mut guard = 0;
+        while let Some(id) = current {
+            if id == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > FOLDER_DEPTH_CAP + 2 {
+                break;
+            }
+            current = self
+                .folders
+                .iter()
+                .find(|folder| folder.id == id)
+                .and_then(|folder| folder.parent_id);
+        }
+        false
+    }
+
+    pub fn nest_folder(&mut self, folder_id: u64, parent_id: Option<u64>) -> bool {
+        if Some(folder_id) == parent_id {
+            return false;
+        }
+        if let Some(parent) = parent_id {
+            if self.folder_is_descendant(folder_id, parent) {
+                return false;
+            }
+            if self.folder_depth(parent) + 1 + self.subtree_height(folder_id) >= FOLDER_DEPTH_CAP {
+                return false;
+            }
+        }
+        let old_parent = self
+            .folders
+            .iter()
+            .find(|folder| folder.id == folder_id)
+            .and_then(|folder| folder.parent_id);
+        if let Some(old) = old_parent {
+            if let Some(folder) = self.folders.iter_mut().find(|item| item.id == old) {
+                folder.child_folder_ids.retain(|id| *id != folder_id);
+            }
+        }
+        if let Some(folder) = self.folders.iter_mut().find(|item| item.id == folder_id) {
+            folder.parent_id = parent_id;
+        } else {
+            return false;
+        }
+        if let Some(parent) = parent_id {
+            if let Some(folder) = self.folders.iter_mut().find(|item| item.id == parent) {
+                if !folder.child_folder_ids.contains(&folder_id) {
+                    folder.child_folder_ids.push(folder_id);
+                }
+            }
+        }
+        true
+    }
+
+    fn subtree_height(&self, folder_id: u64) -> usize {
+        subtree_height_in(&self.folders, folder_id, &mut HashSet::new())
     }
 
     pub fn create_folder_from_active(&mut self) -> Option<u64> {
@@ -827,9 +1241,95 @@ impl BrowserSession {
 
     /// Delete a folder and ungroup its tabs. Tabs stay open.
     pub fn delete_folder(&mut self, folder_id: u64) -> bool {
+        self.delete_folder_with(folder_id, false)
+    }
+
+    pub fn delete_folder_with(&mut self, folder_id: u64, close_children: bool) -> bool {
+        let Some(folder) = self
+            .folders
+            .iter()
+            .find(|item| item.id == folder_id)
+            .cloned()
+        else {
+            return false;
+        };
+        if close_children {
+            for tab_id in folder.tab_ids.clone() {
+                self.close_tab_force(tab_id);
+            }
+            for child in folder.child_folder_ids.clone() {
+                self.delete_folder_with(child, true);
+            }
+        } else {
+            for child in folder.child_folder_ids.clone() {
+                self.nest_folder(child, folder.parent_id);
+            }
+            if let Some(parent) = folder.parent_id {
+                if let Some(parent_folder) = self.folders.iter_mut().find(|item| item.id == parent)
+                {
+                    for tab_id in &folder.tab_ids {
+                        if !parent_folder.tab_ids.contains(tab_id) {
+                            parent_folder.tab_ids.push(*tab_id);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(parent) = folder.parent_id {
+            if let Some(parent_folder) = self.folders.iter_mut().find(|item| item.id == parent) {
+                parent_folder.child_folder_ids.retain(|id| *id != folder_id);
+            }
+        }
         let before = self.folders.len();
         self.folders.retain(|f| f.id != folder_id);
         self.folders.len() != before
+    }
+
+    pub fn apply_drop(&mut self, tab_id: TabId, target: DropTarget) -> bool {
+        match target {
+            DropTarget::Tab { id, after } => {
+                if tab_id == id {
+                    return false;
+                }
+                let Some(dest) = self.tabs.iter().position(|tab| tab.id == id) else {
+                    return false;
+                };
+                let index = if after { dest + 1 } else { dest };
+                if let Some(folder) = self.folder_for_tab(id).map(|folder| folder.id) {
+                    self.add_tab_to_folder(folder, tab_id);
+                } else {
+                    self.remove_tab_from_folders(tab_id);
+                }
+                if self.tab(id).is_some_and(|tab| tab.pinned) {
+                    self.pin_tab(tab_id);
+                } else if self.tab(tab_id).is_some_and(|tab| tab.pinned) {
+                    self.unpin_tab(tab_id);
+                }
+                self.move_tab(tab_id, index)
+            }
+            DropTarget::Folder { id } => self.add_tab_to_folder(id, tab_id),
+            DropTarget::Pinned => self.pin_tab(tab_id),
+            DropTarget::Unpinned => {
+                self.remove_tab_from_folders(tab_id);
+                self.unpin_tab(tab_id)
+            }
+            DropTarget::Essential { index } => {
+                let added = self.add_tab_to_essentials(tab_id);
+                if let Some(from) = self.essentials.iter().position(|item| {
+                    self.tab(tab_id)
+                        .is_some_and(|tab| item.url == tab.url || item.pinned_url == tab.url)
+                }) {
+                    self.reorder_essential(from, index);
+                }
+                added
+            }
+            DropTarget::EssentialsZone => self.add_tab_to_essentials(tab_id),
+        }
+    }
+
+    pub fn apply_essential_drop_to_tabs(&mut self, index: usize) -> Option<TabId> {
+        let essential = self.remove_essential(index)?;
+        Some(self.open_tab(essential.pinned_url))
     }
 
     pub fn folder_for_tab(&self, tab_id: TabId) -> Option<&TabFolder> {
@@ -843,13 +1343,59 @@ impl BrowserSession {
     }
 
     fn sanitize_folders(&mut self) {
-        let live: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
-        for folder in &mut self.folders {
-            folder.tab_ids.retain(|id| live.contains(id));
+        self.stash_active_workspace();
+        remint_colliding_ids(self);
+        for workspace in &mut self.workspaces {
+            sanitize_folder_list(&mut workspace.folders, &workspace.tabs);
         }
-        let max_id = self.folders.iter().map(|f| f.id).max().unwrap_or(0);
-        if self.next_folder_id <= max_id {
-            self.next_folder_id = max_id + 1;
+        sanitize_essentials(&mut self.essentials, &mut self.next_essential_id);
+        self.recompute_next_ids();
+        if let Some(workspace) = self.workspaces.get(self.active_workspace) {
+            self.tabs = workspace.tabs.clone();
+            self.active = workspace.active;
+            self.folders = workspace.folders.clone();
+            self.split = workspace.split.clone();
+        }
+    }
+
+    fn recompute_next_ids(&mut self) {
+        let mut max_tab = 0u64;
+        let mut max_folder = 0u64;
+        let mut max_workspace = 0u64;
+        for workspace in &self.workspaces {
+            max_workspace = max_workspace.max(workspace.id);
+            for tab in &workspace.tabs {
+                max_tab = max_tab.max(tab.id.0);
+            }
+            for folder in &workspace.folders {
+                max_folder = max_folder.max(folder.id);
+            }
+        }
+        for tab in &self.tabs {
+            max_tab = max_tab.max(tab.id.0);
+        }
+        for folder in &self.folders {
+            max_folder = max_folder.max(folder.id);
+        }
+        let max_essential = self.essentials.iter().map(|e| e.id).max().unwrap_or(0);
+        self.next_id = self.next_id.max(max_tab + 1).max(1);
+        self.next_folder_id = self.next_folder_id.max(max_folder + 1).max(1);
+        self.next_workspace_id = self.next_workspace_id.max(max_workspace + 1).max(2);
+        self.next_essential_id = self.next_essential_id.max(max_essential + 1).max(1);
+    }
+
+    pub fn restore_ids(&mut self, next_id: u64, next_workspace_id: u64, next_folder_id: u64) {
+        self.next_id = next_id.max(self.next_id);
+        self.next_workspace_id = next_workspace_id.max(self.next_workspace_id);
+        self.next_folder_id = next_folder_id.max(self.next_folder_id);
+        self.sanitize_folders();
+    }
+
+    pub fn replace_from_restore(&mut self, restored: BrowserSession) {
+        *self = restored;
+        self.sanitize_folders();
+        if self.tabs.is_empty() {
+            self.open_tab("about:blank");
         }
     }
 
@@ -927,4 +1473,184 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
         return 1.0;
     }
     ((zoom * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+fn subtree_height_in(folders: &[TabFolder], folder_id: u64, visiting: &mut HashSet<u64>) -> usize {
+    if !visiting.insert(folder_id) {
+        return 0;
+    }
+    let Some(folder) = folders.iter().find(|item| item.id == folder_id) else {
+        visiting.remove(&folder_id);
+        return 0;
+    };
+    let height = folder
+        .child_folder_ids
+        .iter()
+        .map(|child| 1 + subtree_height_in(folders, *child, visiting))
+        .max()
+        .unwrap_or(0);
+    visiting.remove(&folder_id);
+    height
+}
+
+fn sanitize_essentials(essentials: &mut [Essential], next_essential_id: &mut u64) {
+    let mut seen = HashSet::new();
+    for (index, essential) in essentials.iter_mut().enumerate() {
+        if essential.id == 0 || !seen.insert(essential.id) {
+            essential.id = (*next_essential_id).max((index as u64) + 1);
+            while !seen.insert(essential.id) {
+                essential.id += 1;
+            }
+            *next_essential_id = essential.id + 1;
+        }
+        if essential.pinned_url.is_empty() {
+            essential.pinned_url = essential.url.clone();
+        }
+    }
+}
+
+fn sanitize_folder_list(folders: &mut [TabFolder], tabs: &[Tab]) {
+    let live: HashSet<TabId> = tabs.iter().map(|tab| tab.id).collect();
+    let folder_ids: HashSet<u64> = folders.iter().map(|folder| folder.id).collect();
+    for folder in folders.iter_mut() {
+        folder.tab_ids.retain(|id| live.contains(id));
+        if folder
+            .parent_id
+            .is_some_and(|parent| !folder_ids.contains(&parent) || parent == folder.id)
+        {
+            folder.parent_id = None;
+        }
+    }
+    let parent_of: HashMap<u64, Option<u64>> = folders
+        .iter()
+        .map(|folder| (folder.id, folder.parent_id))
+        .collect();
+    for folder in folders.iter_mut() {
+        let mut seen = HashSet::new();
+        seen.insert(folder.id);
+        let mut current = folder.parent_id;
+        let mut depth = 0usize;
+        while let Some(id) = current {
+            if !seen.insert(id) || depth + 1 >= FOLDER_DEPTH_CAP {
+                folder.parent_id = None;
+                break;
+            }
+            depth += 1;
+            current = parent_of.get(&id).copied().flatten();
+        }
+    }
+    let parents: HashMap<u64, Option<u64>> = folders
+        .iter()
+        .map(|folder| (folder.id, folder.parent_id))
+        .collect();
+    for folder in folders.iter_mut() {
+        folder.child_folder_ids = parents
+            .iter()
+            .filter_map(|(id, parent)| {
+                if *parent == Some(folder.id) {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        folder.child_folder_ids.sort_unstable();
+    }
+}
+
+fn remint_colliding_ids(session: &mut BrowserSession) {
+    let mut seen_workspaces = HashSet::new();
+    let mut next_workspace = session
+        .workspaces
+        .iter()
+        .map(|workspace| workspace.id)
+        .max()
+        .unwrap_or(1)
+        + 1;
+    for workspace in &mut session.workspaces {
+        if workspace.id == 0 || !seen_workspaces.insert(workspace.id) {
+            workspace.id = next_workspace;
+            next_workspace += 1;
+            seen_workspaces.insert(workspace.id);
+        }
+    }
+
+    let mut seen_tabs = HashSet::new();
+    let mut next_tab = session
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.tabs.iter().map(|tab| tab.id.0))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for workspace in &mut session.workspaces {
+        let mut remap = HashMap::new();
+        for tab in &mut workspace.tabs {
+            if tab.id.0 == 0 || !seen_tabs.insert(tab.id) {
+                let new_id = TabId(next_tab);
+                next_tab += 1;
+                remap.insert(tab.id, new_id);
+                tab.id = new_id;
+                seen_tabs.insert(new_id);
+            }
+        }
+        if !remap.is_empty() {
+            if let Some(active) = workspace.active {
+                if let Some(mapped) = remap.get(&active) {
+                    workspace.active = Some(*mapped);
+                }
+            }
+            if let Some(split) = workspace.split.as_mut() {
+                if let Some(mapped) = remap.get(&split.left_tab_id) {
+                    split.left_tab_id = *mapped;
+                }
+                if let Some(mapped) = remap.get(&split.right_tab_id) {
+                    split.right_tab_id = *mapped;
+                }
+            }
+            for folder in &mut workspace.folders {
+                for tab_id in &mut folder.tab_ids {
+                    if let Some(mapped) = remap.get(tab_id) {
+                        *tab_id = *mapped;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_folders = HashSet::new();
+    let mut next_folder = session
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.folders.iter().map(|folder| folder.id))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for workspace in &mut session.workspaces {
+        let mut remap = HashMap::new();
+        for folder in &mut workspace.folders {
+            if folder.id == 0 || !seen_folders.insert(folder.id) {
+                let new_id = next_folder;
+                next_folder += 1;
+                remap.insert(folder.id, new_id);
+                folder.id = new_id;
+                seen_folders.insert(new_id);
+            }
+        }
+        if remap.is_empty() {
+            continue;
+        }
+        for folder in &mut workspace.folders {
+            if let Some(parent) = folder.parent_id {
+                if let Some(mapped) = remap.get(&parent) {
+                    folder.parent_id = Some(*mapped);
+                }
+            }
+            for child in &mut folder.child_folder_ids {
+                if let Some(mapped) = remap.get(child) {
+                    *child = *mapped;
+                }
+            }
+        }
+    }
 }

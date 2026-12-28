@@ -154,6 +154,14 @@ function Get-GorkMsvcVersion {
     return 'unknown-msvc'
 }
 
+function Get-GorkEnableContentExtensions {
+    $pin = Get-GorkWebKitPin
+    $prop = $pin.PSObject.Properties['enable_content_extensions']
+    if (-not $prop) { return $false }
+    if ($prop.Value -is [bool]) { return [bool]$prop.Value }
+    return (Test-GorkTruthy ([string]$prop.Value))
+}
+
 function Get-GorkPortManifestHash {
     $root = Get-GorkRepoRoot
     $parts = New-Object System.Collections.Generic.List[string]
@@ -195,6 +203,10 @@ function Get-GorkWebKitSdkKey {
         $MsvcVersion = Get-GorkMsvcVersion
     }
     $portHash = Get-GorkPortManifestHash
+    # webkit-sdk-pin.json is not hashed by Get-GorkPortManifestHash (direct
+    # upstream builds hash nothing under ports/). Include the content-extensions
+    # flag so ENABLE_CONTENT_EXTENSIONS=ON produces a distinct SDK key/tag.
+    $contentExtensions = if (Get-GorkEnableContentExtensions) { 'true' } else { 'false' }
     $material = @(
         "webkit_ref=$WebKitRef"
         "msvc=$MsvcVersion"
@@ -203,6 +215,7 @@ function Get-GorkWebKitSdkKey {
         "config=Release"
         "triplet=x64-windows-webkit"
         "manifest=$portHash"
+        "enable_content_extensions=$contentExtensions"
     ) -join "`n"
     $digest = Get-GorkSha256Text $material
     $shortRef = if ($WebKitRef.Length -ge 12) { $WebKitRef.Substring(0, 12) } else { $WebKitRef }
@@ -215,6 +228,7 @@ function Get-GorkWebKitSdkKey {
         MsvcVersion   = $MsvcVersion
         ClangCl       = $ClangClVersion
         ManifestHash  = $portHash
+        EnableContentExtensions = $contentExtensions
         Material      = $material
         ReleaseTag    = $null
         AssetName     = $null
@@ -331,6 +345,7 @@ Export-ModuleMember -Function @(
     'Resolve-GorkWebKitRef',
     'Resolve-GorkWebKitRefToSha',
     'Get-GorkMsvcVersion',
+    'Get-GorkEnableContentExtensions',
     'Get-GorkPortManifestHash',
     'Get-GorkWebKitSdkKey',
     'Complete-GorkWebKitSdkKey',

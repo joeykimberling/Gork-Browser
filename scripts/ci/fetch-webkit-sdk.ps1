@@ -9,6 +9,8 @@ param(
     [string]$WebKitRef,
     [string]$Destination = '',
     [string]$Repo = $env:GITHUB_REPOSITORY,
+    [string]$ReleaseTag = '',
+    [string]$AssetName = '',
     [switch]$AllowMissing
 )
 
@@ -31,6 +33,21 @@ $keyJson = & (Join-Path $PSScriptRoot 'compute-webkit-sdk-key.ps1') -WebKitRef $
 $pin = Get-GorkWebKitPin
 $ref = Resolve-GorkWebKitRefToSha -RequestedRef $WebKitRef
 $info = Complete-GorkWebKitSdkKey (Get-GorkWebKitSdkKey -WebKitRef $ref -ClangClVersion ([string]$pin.clang_cl_version))
+
+# Optional override lets PR CI restore a previously published SDK while a new
+# keyed tag is still unpublished. SHA256 verification still uses that release.
+if (-not [string]::IsNullOrWhiteSpace($ReleaseTag)) {
+    $info.ReleaseTag = $ReleaseTag.Trim()
+    if (-not [string]::IsNullOrWhiteSpace($AssetName)) {
+        $info.AssetName = $AssetName.Trim()
+    }
+    elseif ($info.ReleaseTag -like 'webkit-sdk-*') {
+        $fallbackKey = $info.ReleaseTag.Substring('webkit-sdk-'.Length)
+        $info.AssetName = "webkit-sdk-win-x64-$fallbackKey.zip"
+        $info.Key = $fallbackKey
+    }
+    Write-Host "Using explicit SDK release override tag=$($info.ReleaseTag) asset=$($info.AssetName)"
+}
 
 Write-Host "Looking for GitHub Release $($info.ReleaseTag) asset $($info.AssetName) on $Repo"
 

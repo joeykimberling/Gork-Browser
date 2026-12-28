@@ -8,6 +8,8 @@ use crate::layout::px_to_dip;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarClick {
     Folder(u64),
+    LiveFolder(u64),
+    LiveItem { folder_id: u64, item_index: usize },
     Tab(TabId),
     TabClose(TabId),
     Essential(usize),
@@ -81,7 +83,12 @@ pub fn hover_target(
         Some(LiquidSidebarHit::Workspace | LiquidSidebarHit::WorkspaceLabel) => {
             HoverTarget::Workspace
         }
-        Some(LiquidSidebarHit::Folder(_)) | None => HoverTarget::None,
+        Some(
+            LiquidSidebarHit::Folder(_)
+            | LiquidSidebarHit::LiveFolder(_)
+            | LiquidSidebarHit::LiveItem { .. },
+        )
+        | None => HoverTarget::None,
     }
 }
 
@@ -106,6 +113,14 @@ pub fn hit_test_sidebar_px(
         Some(LiquidSidebarHit::Omnibar) => Some(SidebarClick::Omnibar),
         Some(LiquidSidebarHit::Essential(i)) => Some(SidebarClick::Essential(i)),
         Some(LiquidSidebarHit::Folder(id)) => Some(SidebarClick::Folder(id)),
+        Some(LiquidSidebarHit::LiveFolder(id)) => Some(SidebarClick::LiveFolder(id)),
+        Some(LiquidSidebarHit::LiveItem {
+            folder_id,
+            item_index,
+        }) => Some(SidebarClick::LiveItem {
+            folder_id,
+            item_index,
+        }),
         Some(LiquidSidebarHit::Tab { id, .. }) => Some(SidebarClick::Tab(id)),
         Some(LiquidSidebarHit::TabClose { id, .. }) => Some(SidebarClick::TabClose(id)),
         Some(LiquidSidebarHit::NewTab) => Some(SidebarClick::NewTab),

@@ -714,6 +714,41 @@ impl ChromePainter {
                         false,
                     )?;
                 }
+                SidebarRow::LiveFolder {
+                    name,
+                    collapsed,
+                    item_count,
+                    ..
+                } => {
+                    fill_round(
+                        target,
+                        dip_rounded(row, dpi, 8),
+                        rgb_u8(255, 255, 255, theme.pill_fill_alpha()),
+                    );
+                    let chevron = if collapsed { "▸" } else { "▾" };
+                    draw_text(
+                        &self.dwrite,
+                        target,
+                        &format!("{chevron}  {name}   {item_count}  ↻"),
+                        dip_text_rect(row, dpi, 10.0, 0.0),
+                        colorref(theme.text, theme.text_alpha()),
+                        13.0,
+                        TypeWeight::Medium,
+                        false,
+                    )?;
+                }
+                SidebarRow::LiveItem { title, .. } => {
+                    draw_text(
+                        &self.dwrite,
+                        target,
+                        &title,
+                        dip_text_rect(row, dpi, 18.0, 0.0),
+                        colorref(theme.text, theme.text_alpha()),
+                        12.0,
+                        TypeWeight::Regular,
+                        false,
+                    )?;
+                }
                 SidebarRow::Tab { tab_id, pinned, .. } => {
                     let tab = session.tab(tab_id);
                     let title = tab.map(|t| t.title.as_str()).unwrap_or("New Tab");

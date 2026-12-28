@@ -38,7 +38,8 @@ pub enum BackendError {
 
 pub struct BackendLibrary {
     _lib: Library,
-    api: Api,
+    /// Heap-stable so `Backend` can keep a pointer here after this library moves.
+    api: Box<Api>,
 }
 
 struct Api {
@@ -127,7 +128,7 @@ impl BackendLibrary {
             path: path.display().to_string(),
             source,
         })?;
-        let api = unsafe { Api::from_library(&lib)? };
+        let api = Box::new(unsafe { Api::from_library(&lib)? });
         let found = unsafe { (api.abi_version)() };
         if found != GORK_BACKEND_ABI_VERSION {
             return Err(BackendError::AbiMismatch {
@@ -170,7 +171,7 @@ impl BackendLibrary {
             return Err(BackendError::CreateFailed);
         }
         Ok(Backend {
-            api: &self.api,
+            api: self.api.as_ref(),
             raw,
         })
     }

@@ -206,6 +206,22 @@ impl PersistencePolicy {
     pub fn may_restore_session(self) -> bool {
         !self.private_window
     }
+
+    pub fn may_write_bookmarks(self) -> bool {
+        !self.private_window
+    }
+
+    pub fn may_write_boosts(self) -> bool {
+        !self.private_window
+    }
+
+    pub fn may_write_shortcuts(self) -> bool {
+        !self.private_window
+    }
+
+    pub fn may_write_live_folders(self) -> bool {
+        !self.private_window
+    }
 }
 
 #[cfg(test)]

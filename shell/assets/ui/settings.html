@@ -47,6 +47,8 @@
     <div class="actions">
       <button id="refresh">Refresh Adblock List</button>
       <button id="import">Import Apple Passwords CSV</button>
+      <button id="import-browser">Import Bookmarks / Passwords</button>
+      <button id="library">Open Library</button>
       <button id="clear">Clear Saved Passwords</button>
     </div>
     <p class="muted status" id="status"></p>
@@ -93,6 +95,8 @@
     document.getElementById('close').onclick = () => go('close');
     document.getElementById('refresh').onclick = () => go('refresh?list=' + encodeURIComponent(list.value));
     document.getElementById('import').onclick = () => go('import');
+    document.getElementById('import-browser').onclick = () => go('import-browser');
+    document.getElementById('library').onclick = () => go('library');
     document.getElementById('clear').onclick = () => go('clear');
     document.getElementById('save').onclick = () => {
       const theme = document.querySelector('#theme button.active')?.dataset.theme || 'system';

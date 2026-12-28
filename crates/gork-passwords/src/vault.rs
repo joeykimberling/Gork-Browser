@@ -163,6 +163,48 @@ impl PasswordVault {
         Ok(added)
     }
 
+    /// Import already-parsed Chromium/Firefox/Apple rows. Secrets stay in the vault.
+    pub fn import_parsed_logins(
+        &mut self,
+        rows: &[(String, String, String)],
+    ) -> Result<usize, VaultError> {
+        let mut added = 0usize;
+        for (origin, username, password) in rows {
+            if password.is_empty() {
+                continue;
+            }
+            let Some(normalized) = crate::origin::normalized_https_origin(origin).or_else(|| {
+                if origin.starts_with("http://") {
+                    Some(origin.clone())
+                } else {
+                    None
+                }
+            }) else {
+                continue;
+            };
+            if let Some(existing) = self.entries.iter_mut().find(|saved| {
+                (origins_match(&saved.url, &normalized) || saved.url == normalized)
+                    && saved.username == *username
+            }) {
+                existing.password = password.clone();
+                existing.url = normalized;
+            } else {
+                self.entries.push(Credential {
+                    title: normalized.clone(),
+                    url: normalized,
+                    username: username.clone(),
+                    password: password.clone(),
+                    notes: String::new(),
+                    otp_auth: String::new(),
+                    totp_secret: String::new(),
+                });
+            }
+            added += 1;
+        }
+        self.persist()?;
+        Ok(added)
+    }
+
     pub fn matching_for_url(&self, url: &str) -> Vec<CredentialMatch> {
         PasswordProvider::matching_for_url(self, url)
     }

@@ -7,6 +7,7 @@ pub mod ask_gork;
 pub mod atomic_fs;
 pub mod autocomplete;
 pub mod bookmarks;
+pub mod boosts;
 pub mod chrome_events;
 pub mod cli;
 pub mod command_palette;
@@ -15,22 +16,29 @@ pub mod containers;
 pub mod crash_meta;
 pub mod downloads;
 pub mod feedback;
+pub mod feeds;
 pub mod gork_ui;
 pub mod history;
+pub mod import;
 pub mod layout;
+pub mod library;
+pub mod live_folders;
 pub mod omnibar;
 pub mod passwords;
 pub mod save_login;
 pub mod session_store;
 pub mod settings;
+pub mod shortcuts;
 pub mod shutdown;
 pub mod sidebar;
+pub mod site_origin;
 pub mod tab_sleep;
 pub mod tabs;
 pub mod telemetry;
 pub mod totp;
 pub mod uia;
 pub mod visual;
+pub mod windows;
 
 pub use ask_gork::{
     ask_gork_button_rects, ask_gork_dispatch_after_clipboard, ask_gork_visible_button_overlap,
@@ -44,7 +52,11 @@ pub use ask_gork::{
 pub use autocomplete::{
     suggest, AutocompleteKind, AutocompleteState, AutocompleteSuggestion, AUTOCOMPLETE_LIMIT,
 };
-pub use bookmarks::{load_bookmarks, save_bookmarks, Bookmark, BookmarkStore};
+pub use bookmarks::{load_bookmarks, save_bookmarks, Bookmark, BookmarkFolder, BookmarkStore};
+pub use boosts::{
+    boost_applies_to_frame, boost_applies_to_page, boost_clear_script, boost_injection_script,
+    load_boosts, save_boosts, Boost, BoostStore, BOOSTS_FILE,
+};
 pub use chrome_events::{
     awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,
     tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
@@ -75,14 +87,27 @@ pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
 };
+pub use feeds::{live_folder_refresh_allowed, parse_feed, FeedItem, FeedParseError, ParsedFeed};
 pub use gork_ui::{gork_ui_sender_allowed, GorkUiModal};
 pub use history::{
     load_history, save_history, should_record_history, HistoryEntry, HistoryStore, HISTORY_CAP,
+};
+pub use import::{
+    apply_imported_bookmarks, check_import_bytes, parse_chromium_bookmarks,
+    parse_netscape_bookmarks, parse_password_csv, safe_import_path, ImportError, ImportedBookmark,
+    ImportedPassword, IMPORT_MAX_BYTES,
 };
 pub use layout::{
     clamp_split_ratio, glance_layout, multi_split_layout, rect_contains, split_layout,
     ChromeLayout, ContentRect, GlanceLayout, MultiSplitLayout, SidebarMode, SplitDivider,
     SplitLayout, TabLayout, WindowMetrics,
+};
+pub use library::{
+    library_apply_script, LibraryPasswordRow, LibraryState, LibraryTab, LIBRARY_CALLBACK_TAB_ID,
+};
+pub use live_folders::{
+    load_live_folders, save_live_folders, LiveFolder, LiveFolderItem, LiveFolderStore,
+    LIVE_FOLDERS_FILE,
 };
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
 pub use passwords::{
@@ -100,6 +125,10 @@ pub use session_store::{
 pub use settings::{
     AppearanceMode, BrowserSettings, GlassBackdrop, SidebarModeSerde, TabLayoutSerde,
 };
+pub use shortcuts::{
+    load_shortcuts, save_shortcuts, KeyChord, ShortcutCommand, ShortcutConflict, ShortcutStore,
+    SHORTCUTS_FILE,
+};
 pub use shutdown::{
     d2d_target_outliving_hwnd_is_unsafe, hwnd_still_valid, may_create_d2d_hwnd_target,
     may_create_optical_glass, may_disconnect_all_uia_providers, may_return_uia_provider,
@@ -110,6 +139,10 @@ pub use sidebar::{
     action_slot_centers, clamp_tab_scroll, drop_target_at, hit_test_liquid_sidebar,
     hit_test_sidebar, rail_icon_layout, sidebar_rows, tab_list_max_scroll, LiquidSidebarHit,
     SidebarHit, SidebarRow,
+};
+pub use site_origin::{
+    is_exact_origin_key, normalized_site_origin, site_origin, site_origins_match,
+    url_is_http_or_https, SiteOrigin,
 };
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
@@ -154,3 +187,4 @@ pub use visual::{
     SPLIT_ACTIVE_INDICATOR_DIP, SPLIT_DIVIDER_GLASS_DIP, VIEWPORT_BACKDROP_DARK_RGB,
     VIEWPORT_BACKDROP_LIGHT_RGB, VIEWPORT_CONTENT_ALPHA,
 };
+pub use windows::{promote_little_gork, CloseOutcome, WindowKind, WindowRecord, WindowRegistry};

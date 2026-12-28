@@ -113,6 +113,10 @@ impl DownloadStore {
             .retain(|item| item.state == DownloadState::InProgress);
     }
 
+    pub fn clear_all(&mut self) {
+        self.entries.clear();
+    }
+
     fn cap(&mut self) {
         if self.entries.len() > DOWNLOADS_CAP {
             self.entries.truncate(DOWNLOADS_CAP);

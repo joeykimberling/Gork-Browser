@@ -151,6 +151,11 @@ pub fn boost_injection_script(boost: &Boost, page_url: &str) -> Option<String> {
     ))
 }
 
+/// Remove a previously injected Boost stylesheet from the current document.
+pub fn boost_clear_script() -> &'static str {
+    "(function(){try{var s=document.getElementById('gork-boost-css');if(s)s.remove();}catch(e){}})();"
+}
+
 pub fn origin_from_page_url(url: &str) -> Option<String> {
     site_origin(url).map(|origin| origin.to_origin_string())
 }

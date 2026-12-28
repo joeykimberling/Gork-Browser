@@ -58,43 +58,56 @@ pub fn parse_netscape_bookmarks(html: &str) -> Result<Vec<ImportedBookmark>, Imp
     let mut folders: Vec<String> = Vec::new();
     let lower = html.to_ascii_lowercase();
     let mut i = 0;
-    let bytes = html.as_bytes();
-    while i < bytes.len() {
-        if let Some(rel) = lower[i..].find('<') {
+    while i < html.len() {
+        let Some(rest) = lower.get(i..) else {
+            break;
+        };
+        if let Some(rel) = rest.find('<') {
             i += rel;
         } else {
             break;
         }
-        if lower[i..].starts_with("<h3") {
-            if let Some(end) = lower[i..].find("</h3>") {
-                let tag_end = html[i..].find('>').map(|n| i + n + 1).unwrap_or(i);
-                let name = decode_html_entities(html[tag_end..i + end].trim());
-                if !name.is_empty() {
-                    folders.push(name);
+        if i >= html.len() || !html.is_char_boundary(i) {
+            break;
+        }
+        if starts_with_ascii(&lower, i, "<h3") {
+            let Some(tag_end) = find_byte_after(html, i, b'>') else {
+                break;
+            };
+            if let Some(close) = find_ascii_after(&lower, tag_end, "</h3>") {
+                if let Some(raw) = safe_slice(html, tag_end, close) {
+                    let name = decode_html_entities(raw.trim());
+                    if !name.is_empty() {
+                        folders.push(name);
+                    }
                 }
-                i += end + 5;
+                i = close.saturating_add(5).min(html.len());
                 continue;
             }
-        }
-        if lower[i..].starts_with("</dl") {
-            folders.pop();
-            i += 4;
+            i = tag_end;
             continue;
         }
-        if lower[i..].starts_with("<a ")
-            || lower[i..].starts_with("<a\n")
-            || lower[i..].starts_with("<a\t")
+        if starts_with_ascii(&lower, i, "</dl") {
+            folders.pop();
+            i = i.saturating_add(4).min(html.len());
+            continue;
+        }
+        if starts_with_ascii(&lower, i, "<a ")
+            || starts_with_ascii(&lower, i, "<a\n")
+            || starts_with_ascii(&lower, i, "<a\t")
         {
-            let Some(tag_end_rel) = html[i..].find('>') else {
+            let Some(tag_end) = find_gt(html, i) else {
                 return Err(ImportError::Malformed);
             };
-            let tag = &html[i..i + tag_end_rel];
+            let Some(tag) = safe_slice(html, i, tag_end) else {
+                return Err(ImportError::Malformed);
+            };
             let href = html_attr(tag, "href").unwrap_or_default();
-            let close = lower[i + tag_end_rel..]
-                .find("</a>")
-                .map(|n| i + tag_end_rel + n)
-                .unwrap_or(i + tag_end_rel);
-            let title = decode_html_entities(html[i + tag_end_rel + 1..close].trim());
+            let close = find_ascii_after(&lower, tag_end.saturating_add(1), "</a>");
+            let title_end = close.unwrap_or(html.len());
+            let title = safe_slice(html, tag_end.saturating_add(1), title_end)
+                .map(|raw| decode_html_entities(raw.trim()))
+                .unwrap_or_default();
             if let Some(url) = sanitize_bookmark_url(&href) {
                 out.push(ImportedBookmark {
                     title: if title.is_empty() { url.clone() } else { title },
@@ -102,10 +115,13 @@ pub fn parse_netscape_bookmarks(html: &str) -> Result<Vec<ImportedBookmark>, Imp
                     folder: folder_path(&folders),
                 });
             }
-            i = close + 4;
+            i = match close {
+                Some(end) => end.saturating_add(4).min(html.len()),
+                None => html.len(),
+            };
             continue;
         }
-        i += 1;
+        i = next_char_boundary(html, i);
     }
     Ok(out)
 }
@@ -239,6 +255,49 @@ fn folder_path(folders: &[String]) -> Option<String> {
     } else {
         Some(folders.join("/"))
     }
+}
+
+fn starts_with_ascii(haystack: &str, index: usize, needle: &str) -> bool {
+    haystack
+        .get(index..)
+        .is_some_and(|rest| rest.starts_with(needle))
+}
+
+fn find_gt(html: &str, index: usize) -> Option<usize> {
+    html.get(index..)
+        .and_then(|rest| rest.find('>'))
+        .map(|rel| index + rel)
+}
+
+fn find_byte_after(html: &str, index: usize, byte: u8) -> Option<usize> {
+    html.as_bytes()
+        .get(index..)?
+        .iter()
+        .position(|item| *item == byte)
+        .map(|rel| index + rel + 1)
+}
+
+fn find_ascii_after(haystack: &str, index: usize, needle: &str) -> Option<usize> {
+    haystack
+        .get(index..)
+        .and_then(|rest| rest.find(needle))
+        .map(|rel| index + rel)
+}
+
+fn safe_slice(html: &str, start: usize, end: usize) -> Option<&str> {
+    if start <= end && html.is_char_boundary(start) && html.is_char_boundary(end) {
+        html.get(start..end)
+    } else {
+        None
+    }
+}
+
+fn next_char_boundary(html: &str, index: usize) -> usize {
+    let mut next = index.saturating_add(1);
+    while next < html.len() && !html.is_char_boundary(next) {
+        next += 1;
+    }
+    next.min(html.len())
 }
 
 fn html_attr(tag: &str, name: &str) -> Option<String> {

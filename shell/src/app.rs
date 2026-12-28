@@ -26,14 +26,15 @@ use gork_core_types::sidebar::clamp_tab_scroll;
 use gork_core_types::tabs::GLANCE_CALLBACK_TAB_ID;
 use gork_core_types::uia::{control_id, AutomationId};
 use gork_core_types::{
-    apply_imported_bookmarks, boost_injection_script, clear_session, library_apply_script,
-    load_bookmarks, load_boosts, load_history, load_live_folders, load_session, load_shortcuts,
-    parse_chromium_bookmarks, parse_cli, parse_netscape_bookmarks, parse_password_csv,
-    resolve_omnibar, save_bookmarks, save_boosts, save_history, save_live_folders, save_session,
-    save_shortcuts, should_restore_session, should_sync_omnibar, AutocompleteState, BookmarkStore,
-    Boost, BoostStore, BrowserSession, CliArgs, EnvironmentInfo, HistoryStore, KeyChord,
-    LibraryPasswordRow, LibraryState, LibraryTab, LiveFolderStore, ShortcutCommand, ShortcutStore,
-    SplitPane, TabId, WindowKind, WindowRegistry, LIBRARY_CALLBACK_TAB_ID, WORKSPACE_ICONS,
+    apply_imported_bookmarks, boost_clear_script, boost_injection_script, clear_session,
+    library_apply_script, load_bookmarks, load_boosts, load_history, load_live_folders,
+    load_session, load_shortcuts, parse_chromium_bookmarks, parse_cli, parse_netscape_bookmarks,
+    parse_password_csv, resolve_omnibar, save_bookmarks, save_boosts, save_history,
+    save_live_folders, save_session, save_shortcuts, should_restore_session, should_sync_omnibar,
+    AutocompleteState, BookmarkStore, Boost, BoostStore, BrowserSession, CliArgs, EnvironmentInfo,
+    HistoryStore, KeyChord, LibraryPasswordRow, LibraryState, LibraryTab, LiveFolderStore,
+    ShortcutCommand, ShortcutStore, SplitPane, TabId, WindowKind, WindowRegistry,
+    LIBRARY_CALLBACK_TAB_ID, WORKSPACE_ICONS,
 };
 use gork_passwords::{
     detect_apple_passwords, normalized_https_origin, origins_match, zeroize_string,
@@ -262,6 +263,7 @@ struct App {
     live_folders: LiveFolderStore,
     live_fetch: Option<LiveFolderFetch>,
     little_gork: Option<LittleGorkWindow>,
+    little_gork_id: Option<u64>,
     window_id: u64,
 }
 
@@ -650,6 +652,7 @@ impl App {
             live_folders: load_live_folders(&user_data_dir),
             live_fetch: None,
             little_gork: None,
+            little_gork_id: None,
             window_id: 0,
         })
     }
@@ -5002,6 +5005,7 @@ const ACCEL_ASK_SELECTION: u16 = 2043;
 const ACCEL_NEW_WINDOW: u16 = 2044;
 const ACCEL_LIBRARY: u16 = 2045;
 const ACCEL_HISTORY: u16 = 2046;
+const ACCEL_SETTINGS: u16 = 2047;
 
 fn chord_accel(chord: &KeyChord, cmd: u16) -> ACCEL {
     let mut virt = FVIRTKEY;
@@ -5321,6 +5325,11 @@ unsafe fn create_accelerators() -> HACCEL {
             key: VK_G.0,
             cmd: ACCEL_ASK_SELECTION,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL,
+            key: 0xBC,
+            cmd: ACCEL_SETTINGS,
+        },
     ];
     apply_store_accel(
         &mut entries,
@@ -5402,6 +5411,12 @@ unsafe fn create_accelerators() -> HACCEL {
         &store,
         ShortcutCommand::Passwords,
         ACCEL_PASSWORDS,
+    );
+    apply_store_accel(
+        &mut entries,
+        &store,
+        ShortcutCommand::Settings,
+        ACCEL_SETTINGS,
     );
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -5492,6 +5507,7 @@ impl App {
             ACCEL_NEW_WINDOW => self.open_new_window(),
             ACCEL_LIBRARY => self.open_library(LibraryTab::Bookmarks),
             ACCEL_HISTORY => self.open_library(LibraryTab::History),
+            ACCEL_SETTINGS => self.open_settings(),
             ACCEL_ASK_SELECTION => self.ask_gork_about_selection(),
             ACCEL_FIND_NEXT => {
                 if self.find_bar.is_some() {
@@ -6271,13 +6287,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     app.push_ask_gork_state();
                 }
                 LRESULT(0)
-            } else if tab_id.0 == GLANCE_CALLBACK_TAB_ID {
+            } else if tab_id.0 == LIBRARY_CALLBACK_TAB_ID {
+                if !loading {
+                    app.push_library_state();
+                }
+                LRESULT(0)
+            } else if tab_id.0 == GLANCE_CALLBACK_TAB_ID || tab_id.0 == SETTINGS_CALLBACK_TAB_ID {
                 LRESULT(0)
             } else {
                 if app.session.set_tab_loading(tab_id, loading)
                     && app.session.active == Some(tab_id)
                 {
                     app.loading = loading;
+                }
+                if !loading {
+                    if let Some(url) = app.session.tab(tab_id).map(|tab| tab.url.clone()) {
+                        app.apply_boost_for_tab(tab_id, &url);
+                    }
                 }
                 LRESULT(0)
             }
@@ -6439,6 +6465,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_LITTLE_GORK_CLOSED => {
+            app.close_little_gork_registry();
             app.little_gork = None;
             LRESULT(0)
         }
@@ -6910,15 +6937,14 @@ impl App {
     }
 
     fn apply_boost_for_tab(&mut self, id: TabId, url: &str) {
-        let Some(boost) = self.boosts.boost_for_page(url).cloned() else {
-            return;
-        };
-        let Some(script) = boost_injection_script(&boost, url) else {
-            return;
-        };
         let Some(view) = self.views.get(&id).copied() else {
             return;
         };
+        let script = self
+            .boosts
+            .boost_for_page(url)
+            .and_then(|boost| boost_injection_script(boost, url))
+            .unwrap_or_else(|| boost_clear_script().to_string());
         if let Some(backend) = &self.backend {
             unsafe {
                 let _ = backend.evaluate_javascript_async(
@@ -6928,6 +6954,18 @@ impl App {
                     ptr::null_mut(),
                 );
             }
+        }
+    }
+
+    fn reapply_boosts_for_open_tabs(&mut self) {
+        let tabs: Vec<(TabId, String)> = self
+            .session
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, tab.url.clone()))
+            .collect();
+        for (id, url) in tabs {
+            self.apply_boost_for_tab(id, &url);
         }
     }
 
@@ -7189,6 +7227,7 @@ impl App {
                         js_enabled: query_get(pairs, "jsEnabled") == "1",
                     });
                     self.persist_boosts_if_allowed();
+                    self.reapply_boosts_for_open_tabs();
                 }
                 self.push_library_state();
             }
@@ -7199,6 +7238,7 @@ impl App {
                         query_get(pairs, "enabled") == "1",
                     );
                     self.persist_boosts_if_allowed();
+                    self.reapply_boosts_for_open_tabs();
                 }
                 self.push_library_state();
             }
@@ -7211,7 +7251,9 @@ impl App {
                         Ok(()) => {
                             self.library.status.clear();
                             self.persist_shortcuts_if_allowed();
-                            rebuild_accelerators(&self.shortcuts);
+                            if !self.persistence.private_window {
+                                rebuild_accelerators(&self.shortcuts);
+                            }
                         }
                         Err(conflict) => {
                             self.library.status =
@@ -7224,7 +7266,9 @@ impl App {
             "shortcuts-reset" => {
                 self.shortcuts.reset_to_defaults();
                 self.persist_shortcuts_if_allowed();
-                rebuild_accelerators(&self.shortcuts);
+                if !self.persistence.private_window {
+                    rebuild_accelerators(&self.shortcuts);
+                }
                 self.push_library_state();
             }
             _ => {}
@@ -7286,6 +7330,11 @@ impl App {
     }
 
     fn import_password_csv(&mut self) {
+        if self.persistence.private_window {
+            self.library.status = "Private windows do not persist imports".into();
+            self.push_library_state();
+            return;
+        }
         let hwnd = self
             .library_ui
             .as_ref()
@@ -7298,6 +7347,16 @@ impl App {
         };
         if gork_core_types::safe_import_path(&path.to_string_lossy()).is_err() {
             self.library.status = "Unsafe import path".into();
+            self.push_library_state();
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            self.library.status = "Could not read import file".into();
+            self.push_library_state();
+            return;
+        };
+        if meta.len() as usize > gork_core_types::IMPORT_MAX_BYTES {
+            self.library.status = "Import file is too large".into();
             self.push_library_state();
             return;
         }
@@ -7355,7 +7414,8 @@ impl App {
     }
 
     fn open_new_window(&mut self) {
-        let args = self.args.clone();
+        let mut args = self.args.clone();
+        args.private_window = false;
         let user_data_dir = self.user_data_dir.clone();
         unsafe {
             let Ok(hwnd) = CreateWindowExW(
@@ -7376,7 +7436,10 @@ impl App {
             };
             let mut app = match App::new(hwnd, args, user_data_dir) {
                 Ok(app) => app,
-                Err(_) => return,
+                Err(_) => {
+                    let _ = DestroyWindow(hwnd);
+                    return;
+                }
             };
             app.window_id = WINDOW_REGISTRY.with(|registry| {
                 registry
@@ -7405,15 +7468,24 @@ impl App {
             .active_tab()
             .map(|tab| tab.container_id.clone())
             .unwrap_or_else(|| "personal".into());
+        self.close_little_gork_registry();
         self.little_gork =
             LittleGorkWindow::open(self.hwnd, &url, &container, self.persistence.private_window);
         if self.little_gork.is_some() {
-            WINDOW_REGISTRY.with(|registry| {
+            self.little_gork_id = Some(WINDOW_REGISTRY.with(|registry| {
                 registry.borrow_mut().open(
                     WindowKind::LittleGork,
                     self.persistence.private_window,
                     &container,
-                );
+                )
+            }));
+        }
+    }
+
+    fn close_little_gork_registry(&mut self) {
+        if let Some(id) = self.little_gork_id.take() {
+            WINDOW_REGISTRY.with(|registry| {
+                registry.borrow_mut().close(id);
             });
         }
     }
@@ -7424,6 +7496,7 @@ impl App {
         }
         self.session.open_tab_in_container(url, container_id);
         self.activate_current_tab();
+        self.close_little_gork_registry();
         self.little_gork = None;
     }
 }

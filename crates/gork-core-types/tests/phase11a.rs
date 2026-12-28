@@ -175,6 +175,23 @@ fn password_csv_importers_handle_quotes_and_reject_unsafe_origins() {
 }
 
 #[test]
+fn netscape_parser_survives_malformed_html_and_utf8() {
+    let unclosed = r#"<DL><DT><A HREF="https://example.com/a">Alpha"#;
+    let parsed = parse_netscape_bookmarks(unclosed).expect("unclosed anchor must not panic");
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].url, "https://example.com/a");
+
+    let malformed_folder = "<DL><DT><H3 </H3>>Broken<DL></DL>";
+    let folders = parse_netscape_bookmarks(malformed_folder).expect("malformed h3 must not panic");
+    assert!(folders.is_empty());
+
+    let utf8 = "<DL><DT><A HREF=\"https://example.com/cafe\">café sans fermeture";
+    let utf = parse_netscape_bookmarks(utf8).expect("utf-8 after missing </a> must not panic");
+    assert_eq!(utf.len(), 1);
+    assert_eq!(utf[0].title, "café sans fermeture");
+}
+
+#[test]
 fn rss_and_atom_parser_keeps_http_links_and_rejects_unsafe_xml() {
     let rss = r#"<?xml version="1.0"?><rss version="2.0"><channel>
       <title>News</title>
@@ -194,6 +211,15 @@ fn rss_and_atom_parser_keeps_http_links_and_rejects_unsafe_xml() {
 
     let xxe = r#"<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><rss><channel></channel></rss>"#;
     assert_eq!(parse_feed(xxe), Err(FeedParseError::UnsafeXml));
+    assert_eq!(
+        parse_feed("<!ENTITY xxe SYSTEM \"file:///etc/passwd\"><rss></rss>"),
+        Err(FeedParseError::UnsafeXml)
+    );
+    let prose = r#"<rss><channel><title>Public system notes</title>
+      <item><title>The public transit system update</title><link>https://news.test/b</link></item>
+    </channel></rss>"#;
+    let prose_feed = parse_feed(prose).expect("ordinary RSS prose must parse");
+    assert_eq!(prose_feed.items.len(), 1);
     assert_eq!(parse_feed("<not-a-feed>"), Err(FeedParseError::Unsupported));
     assert!(!live_folder_refresh_allowed(false));
     assert!(live_folder_refresh_allowed(true));
@@ -205,6 +231,7 @@ fn live_folders_persist_and_apply_feed_on_explicit_refresh() {
     let mut store = LiveFolderStore::default();
     let id = store.add("News", "https://news.test/rss.xml").unwrap();
     assert!(store.add("Bad", "javascript:alert(1)").is_none());
+    assert!(store.add("Plain", "http://news.test/rss.xml").is_none());
     store
         .apply_feed_xml(
             id,

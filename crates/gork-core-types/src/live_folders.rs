@@ -40,9 +40,15 @@ fn default_next_id() -> u64 {
     1
 }
 
+/// Live Folder feeds are fetched only over HTTPS.
+pub fn feed_url_is_https(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.to_ascii_lowercase().starts_with("https://") && url_is_http_or_https(trimmed)
+}
+
 impl LiveFolderStore {
     pub fn add(&mut self, name: &str, feed_url: &str) -> Option<u64> {
-        if !url_is_http_or_https(feed_url) {
+        if !feed_url_is_https(feed_url) {
             return None;
         }
         let id = self.next_id.max(1);
@@ -106,7 +112,7 @@ pub fn load_live_folders(user_data_dir: &Path) -> LiveFolderStore {
     let mut store: LiveFolderStore = serde_json::from_str(&text).unwrap_or_default();
     store
         .folders
-        .retain(|folder| url_is_http_or_https(&folder.feed_url));
+        .retain(|folder| feed_url_is_https(&folder.feed_url));
     for folder in &mut store.folders {
         folder.items.retain(|item| url_is_http_or_https(&item.url));
     }

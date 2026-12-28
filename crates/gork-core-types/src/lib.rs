@@ -54,8 +54,8 @@ pub use autocomplete::{
 };
 pub use bookmarks::{load_bookmarks, save_bookmarks, Bookmark, BookmarkFolder, BookmarkStore};
 pub use boosts::{
-    boost_applies_to_frame, boost_applies_to_page, boost_injection_script, load_boosts,
-    save_boosts, Boost, BoostStore, BOOSTS_FILE,
+    boost_applies_to_frame, boost_applies_to_page, boost_clear_script, boost_injection_script,
+    load_boosts, save_boosts, Boost, BoostStore, BOOSTS_FILE,
 };
 pub use chrome_events::{
     awake_visible_tabs, on_window_activate, reload_bypass_cache, sleep_event_for_tab,

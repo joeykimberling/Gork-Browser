@@ -136,12 +136,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     container_id: state.container_id.clone(),
                     private_mode: state.private_mode,
                 });
-                let _ = PostMessageW(
+                let raw = Box::into_raw(payload);
+                if PostMessageW(
                     state.parent,
                     WM_LITTLE_GORK_PROMOTE,
                     WPARAM(0),
-                    LPARAM(Box::into_raw(payload) as isize),
-                );
+                    LPARAM(raw as isize),
+                )
+                .is_err()
+                {
+                    drop(Box::from_raw(raw));
+                }
                 let _ = DestroyWindow(hwnd);
             } else if id == ID_CLOSE as u32 {
                 let _ = DestroyWindow(hwnd);

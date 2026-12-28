@@ -104,7 +104,7 @@
     document.getElementById('import-csv').onclick = () => go('import-csv');
     document.getElementById('little-gork').onclick = () => go('little-gork');
     document.getElementById('add-live').onclick = () => {
-      const url = prompt('RSS or Atom feed URL (https:// or http://)');
+      const url = prompt('RSS or Atom feed URL (https://)');
       const name = prompt('Live Folder name') || 'Live Folder';
       if (url) go('live-add?url=' + enc(url) + '&name=' + enc(name));
     };

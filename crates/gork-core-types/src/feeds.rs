@@ -48,10 +48,7 @@ pub fn parse_feed(xml: &str) -> Result<ParsedFeed, FeedParseError> {
 
 fn looks_unsafe(xml: &str) -> bool {
     let lower = xml.to_ascii_lowercase();
-    lower.contains("<!entity")
-        || lower.contains("<!doctype") && lower.contains("entity")
-        || lower.contains("system ")
-        || lower.contains("public ")
+    lower.contains("<!doctype") || lower.contains("<!entity")
 }
 
 fn parse_rss(xml: &str) -> Result<ParsedFeed, FeedParseError> {

@@ -23,6 +23,7 @@
 #  include <WebKit/WKContextPrivate.h>
 #  include <WebKit/WKFramePolicyListener.h>
 #  include <WebKit/WKNavigationActionRef.h>
+#  include <WebKit/WKPageLoadTypes.h>
 #  include <WebKit/WKPageConfigurationRef.h>
 #  include <WebKit/WKPageNavigationClient.h>
 #  include <WebKit/WKPage.h>
@@ -42,7 +43,10 @@
 #      include <WebKit/WKContextDownloadClient.h>
 #      define GORK_HAS_WK_DOWNLOAD_CLIENT 1
 #    endif
-#    if __has_include(<WebKit/WKDownload.h>)
+#    if __has_include(<WebKit/WKDownloadRef.h>)
+#      include <WebKit/WKDownloadRef.h>
+#      define GORK_HAS_WK_DOWNLOAD 1
+#    elif __has_include(<WebKit/WKDownload.h>)
 #      include <WebKit/WKDownload.h>
 #      define GORK_HAS_WK_DOWNLOAD 1
 #    endif
@@ -51,6 +55,7 @@
 #    endif
 #  endif
 #  include <shlobj.h>
+#  include <knownfolders.h>
 #  if defined(__has_include)
 #    if __has_include(<WebKit/WKSerializedScriptValue.h>)
 #      include <WebKit/WKSerializedScriptValue.h>
@@ -244,8 +249,8 @@ void decide_navigation_policy(WKPageRef page,
 
     bool glance = false;
     if (eng && action) {
-        WKNavigationType type = WKNavigationActionGetNavigationType(action);
-        if (type == kWKNavigationTypeLinkClicked) {
+        WKFrameNavigationType type = WKNavigationActionGetNavigationType(action);
+        if (type == kWKFrameNavigationTypeLinkClicked) {
             bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             using GetModifiersFn = unsigned (*)(WKNavigationActionRef);
             HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
@@ -1835,7 +1840,7 @@ int cancel_tracked_download(uint64_t download_id)
     std::lock_guard<std::mutex> lock(g_download_mu);
     for (auto& [download, track] : g_downloads) {
         if (track.id == download_id) {
-            WKDownloadCancel(static_cast<WKDownloadRef>(download));
+            WKDownloadCancel(static_cast<WKDownloadRef>(download), nullptr, nullptr);
             return 1;
         }
     }

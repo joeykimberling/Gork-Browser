@@ -6,6 +6,7 @@ pub enum GorkUiModal {
     Ask,
     Feedback,
     Library,
+    Shield,
     Other,
 }
 
@@ -17,6 +18,7 @@ pub fn gork_ui_sender_allowed(host: &str, sender: GorkUiModal) -> bool {
             | ("ask", GorkUiModal::Ask)
             | ("feedback", GorkUiModal::Feedback)
             | ("library", GorkUiModal::Library)
+            | ("shield", GorkUiModal::Shield)
             | ("interstitial", GorkUiModal::Other)
             | ("permission", GorkUiModal::Other)
             | ("certs", GorkUiModal::Other)
@@ -48,5 +50,7 @@ mod tests {
         ));
         assert!(!gork_ui_sender_allowed("certs", GorkUiModal::Library));
         assert!(!gork_ui_sender_allowed("permission", GorkUiModal::Ask));
+        assert!(gork_ui_sender_allowed("shield", GorkUiModal::Shield));
+        assert!(!gork_ui_sender_allowed("shield", GorkUiModal::Settings));
     }
 }

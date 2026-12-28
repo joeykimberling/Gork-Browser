@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
+use gork_adblock::{
+    cached_list_path, load_rules, validate_list_url, AdblockProfile, ShieldMode, DEFAULT_LIST_URL,
+};
 use gork_core_types::settings::{AppearanceMode, BrowserSettings};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
 use gork_security::PermissionStore;
@@ -25,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::credentials::store_token;
-use crate::http::get_text;
+use crate::http::get_https_text;
 use crate::icon::apply_window_icons;
 use crate::modal::{clamp_popup_to_parent, place_settings_modal};
 use crate::ui_assets::{js_string, query_get};
@@ -146,15 +148,44 @@ pub fn boot_script(
         .map(|vault| vault.count())
         .unwrap_or(0);
     let rules = load_rules(user_data_dir).len();
+    let profile = AdblockProfile::load(user_data_dir);
     let theme = match settings.appearance {
         AppearanceMode::System => "system",
         AppearanceMode::Dark => "dark",
         AppearanceMode::Light => "light",
     };
     format!(
-        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},httpsFirst:{httpsFirst},blockCookies:{blockCookies},blockPopups:{blockPopups},cookieExceptions:{cookieExceptions},permissions:{permissions},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},ask:{ask},totpLive:{totpLive},status:{status}}};",
+        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},shield:{shield},siteOverrides:{siteOverrides},customLists:{customLists},customRules:{customRules},compact:{compact},httpsFirst:{httpsFirst},blockCookies:{blockCookies},blockPopups:{blockPopups},cookieExceptions:{cookieExceptions},permissions:{permissions},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},ask:{ask},totpLive:{totpLive},status:{status}}};",
         dark = if dark { "true" } else { "false" },
         adblock = if settings.adblock_enabled { "true" } else { "false" },
+        shield = js_string(if settings.shield_mode.trim().is_empty() {
+            profile.global_mode.as_str()
+        } else {
+            settings.shield_mode.as_str()
+        }),
+        siteOverrides = js_string(
+            &profile
+                .site_overrides
+                .iter()
+                .map(|(host, mode)| format!("{host}={}", mode.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        customLists = js_string(
+            &profile
+                .custom_lists
+                .iter()
+                .map(|list| {
+                    if list.enabled {
+                        list.url.clone()
+                    } else {
+                        format!("#disabled {}", list.url)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+        customRules = js_string(&profile.custom_rules),
         compact = if settings.compact_mode { "true" } else { "false" },
         httpsFirst = if settings.https_first { "true" } else { "false" },
         blockCookies = if settings.block_third_party_cookies { "true" } else { "false" },
@@ -193,6 +224,46 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
             }
             "save" => {
                 state.settings.adblock_enabled = query_get(pairs, "adblock") != "0";
+                state.settings.shield_mode = query_get(pairs, "shield").to_string();
+                if state.settings.shield_mode.is_empty() {
+                    state.settings.shield_mode = "Standard".into();
+                }
+                state.settings.adblock_enabled =
+                    state.settings.shield_mode != "Off" && query_get(pairs, "adblock") != "0";
+                let mut profile = if state.private_window {
+                    AdblockProfile::default()
+                } else {
+                    AdblockProfile::load(&state.user_data_dir)
+                };
+                profile.global_mode = ShieldMode::parse(&state.settings.shield_mode);
+                profile.custom_rules = query_get(pairs, "customrules").to_string();
+                profile.site_overrides.clear();
+                for line in query_get(pairs, "siteoverrides").lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let (host, mode) = line.split_once('=').unwrap_or((line, "Off"));
+                    profile.set_site_override(host, Some(ShieldMode::parse(mode)));
+                }
+                profile.custom_lists.clear();
+                for line in query_get(pairs, "customlists").lines() {
+                    let mut url = line.trim();
+                    let mut enabled = true;
+                    if let Some(rest) = url.strip_prefix("#disabled ") {
+                        enabled = false;
+                        url = rest.trim();
+                    }
+                    if url.is_empty() {
+                        continue;
+                    }
+                    if validate_list_url(url).is_ok() {
+                        profile.custom_lists.push(gork_adblock::CustomList {
+                            url: url.to_string(),
+                            enabled,
+                        });
+                    }
+                }
                 state.settings.compact_mode = query_get(pairs, "compact") == "1";
                 state.settings.https_first = query_get(pairs, "httpsfirst") != "0";
                 state.settings.block_third_party_cookies = query_get(pairs, "blockcookies") != "0";
@@ -226,6 +297,7 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                 if !state.private_window {
                     let path = BrowserSettings::settings_path(&state.user_data_dir);
                     let _ = state.settings.save_to_path(&path);
+                    let _ = profile.save(&state.user_data_dir);
                 }
                 notify_parent(hwnd, WM_SETTINGS_SAVED);
                 let _ = DestroyWindow(hwnd);
@@ -238,11 +310,32 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                 } else {
                     list.trim().to_string()
                 };
-                if let Ok(body) = get_text(&endpoint) {
-                    let _ = save_rules(&state.user_data_dir, &body);
-                    state.settings.adblock_list_url = endpoint;
-                    notify_parent(hwnd, WM_ADBLOCK_UPDATED);
+                if validate_list_url(&endpoint).is_err() {
+                    return Some("refresh");
                 }
+                let dir = state.user_data_dir.clone();
+                let private_window = state.private_window;
+                let parent = GetParent(hwnd).unwrap_or_default().0 as isize;
+                let fetch_url = endpoint.clone();
+                std::thread::spawn(move || {
+                    if let Ok(body) = get_https_text(&fetch_url) {
+                        if !private_window {
+                            let path = cached_list_path(&dir, &fetch_url);
+                            let _ = gork_adblock::AdblockProfile::cache_dir(&dir);
+                            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&dir));
+                            let _ = std::fs::write(&path, body.as_bytes());
+                        }
+                        if parent != 0 {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                HWND(parent as *mut _),
+                                WM_ADBLOCK_UPDATED,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                });
+                state.settings.adblock_list_url = endpoint;
                 Some("refresh")
             }
             "import" => {

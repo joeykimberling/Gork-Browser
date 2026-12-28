@@ -98,6 +98,8 @@ mod security_runtime;
 #[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]
+mod shield_ui;
+#[cfg(windows)]
 mod sidebar;
 #[cfg(windows)]
 mod theme;

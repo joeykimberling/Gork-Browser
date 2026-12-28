@@ -68,6 +68,7 @@ pub enum HoverTarget {
     NewTab,
     Settings,
     AskGork,
+    Shield,
     Workspace,
     Feedback,
     CaptionMin,
@@ -1024,6 +1025,7 @@ impl ChromePainter {
         let items = [
             (HoverTarget::Settings, footer.x + 28),
             (HoverTarget::AskGork, footer.x + 64),
+            (HoverTarget::Shield, footer.right() - 64),
             (HoverTarget::Feedback, footer.right() - 28),
         ];
         for (kind, x) in items {
@@ -1045,6 +1047,7 @@ impl ChromePainter {
             match kind {
                 HoverTarget::Settings => self.stroke_gear(target, px, py, theme),
                 HoverTarget::AskGork => self.stroke_spark(target, px, py, theme),
+                HoverTarget::Shield => self.stroke_shield(target, px, py, theme),
                 HoverTarget::Feedback => self.stroke_tray(target, px, py, theme),
                 _ => {}
             }
@@ -1485,6 +1488,16 @@ impl ChromePainter {
         self.stroke_line(target, cx - 7.0, cy, cx + 7.0, cy, ink);
         self.stroke_line(target, cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, ink);
         self.stroke_line(target, cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, ink);
+    }
+
+    unsafe fn stroke_shield(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {
+        let ink = colorref(theme.text, theme.text_alpha());
+        self.stroke_line(target, cx, cy - 7.0, cx + 6.0, cy - 3.0, ink);
+        self.stroke_line(target, cx + 6.0, cy - 3.0, cx + 5.0, cy + 3.0, ink);
+        self.stroke_line(target, cx + 5.0, cy + 3.0, cx, cy + 7.0, ink);
+        self.stroke_line(target, cx, cy + 7.0, cx - 5.0, cy + 3.0, ink);
+        self.stroke_line(target, cx - 5.0, cy + 3.0, cx - 6.0, cy - 3.0, ink);
+        self.stroke_line(target, cx - 6.0, cy - 3.0, cx, cy - 7.0, ink);
     }
 
     unsafe fn stroke_tray(&self, target: &ID2D1RenderTarget, cx: f32, cy: f32, theme: &Theme) {

@@ -5,6 +5,25 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Host/domain adblock matcher with bundled defaults and local rule cache"
+description = "Hybrid brave/adblock-rust engine with bundled offline lists and WebKit content-blocker JSON"
 
 [dependencies]
+# 0.9.4 is the latest adblock-rust line that builds on rustc 1.83 / cargo 1.83
+# without C/OpenSSL. Later 0.10+ releases call `is_multiple_of` (Rust 1.87+).
+# Content-blocking emits Safari JSON for WebKit Content Extensions.
+adblock = { version = "=0.9.4", default-features = false, features = [
+    "embedded-domain-resolver",
+    "full-regex-handling",
+    "content-blocking",
+] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# Keep the IDNA/ICU stack on edition-2021 releases so cargo 1.83 can resolve the tree.
+idna = "=1.0.3"
+idna_adapter = "=1.2.1"
+icu_normalizer = "=2.1.1"
+icu_properties = "=2.1.1"
+icu_collections = "=2.1.1"
+icu_locale_core = "=2.1.1"
+icu_provider = "=2.1.1"
+rmp = "=0.8.14"

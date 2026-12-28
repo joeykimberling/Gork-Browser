@@ -142,3 +142,14 @@ pub type FnLoadHtml =
     unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, *const c_char) -> c_int;
 pub type FnAllowHttpHost = unsafe extern "C" fn(*mut GorkBackend, *const c_char);
 pub type FnClearHttpHosts = unsafe extern "C" fn(*mut GorkBackend);
+pub type FnSetAdblockShieldMode = unsafe extern "C" fn(*mut GorkBackend, c_int);
+pub type FnAdblockShieldMode = unsafe extern "C" fn(*mut GorkBackend) -> c_int;
+pub type FnSetContentBlockerJson = unsafe extern "C" fn(*mut GorkBackend, *const c_char) -> c_int;
+pub type FnSetViewAdblock =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int, *const c_char, *const c_char) -> c_int;
+pub type FnViewBlockedCount = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> u32;
+pub type FnViewBlockedDomains =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *mut c_char, u32) -> c_int;
+pub type FnRewriteAdblockUrl =
+    unsafe extern "C" fn(*mut GorkBackend, *const c_char, *mut c_char, u32) -> c_int;
+pub type FnResetViewAdblockStats = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd);

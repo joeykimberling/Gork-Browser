@@ -304,6 +304,8 @@ GorkHwnd engine_create_native_view_ex(
     std::string requested_owned = url ? url : "about:blank";
     requested_owned = engine_upgrade_http_url(engine, requested_owned);
     const char* requested = requested_owned.c_str();
+    requested_owned = engine ? engine->adblock_runtime.rewrite_url(requested) : requested_owned;
+    requested = requested_owned.c_str();
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
@@ -408,6 +410,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
         return;
 #endif
     engine->views.erase(it);
+    engine->adblock_runtime.clear_view(view);
 }
 
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect)
@@ -458,8 +461,12 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         if (gork::blocks_web_to_internal(it->second.url, next))
             return 0;
         next = engine_upgrade_http_url(engine, next);
-        if (engine->adblock.url_is_blocked(next.c_str()))
+        next = engine->adblock_runtime.rewrite_url(next.c_str());
+        if (engine->adblock.url_is_blocked(next.c_str())) {
+            engine->adblock_runtime.note_blocked(view, next.c_str());
             return 0;
+        }
+        engine->adblock_runtime.reset_view_stats(view);
         if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
             if (!it->second.history.empty() && it->second.history_index + 1 < it->second.history.size())
                 it->second.history.resize(it->second.history_index + 1);
@@ -1104,4 +1111,15 @@ void engine_clear_http_hosts(GorkEngine* engine)
         return;
     std::lock_guard<std::mutex> lock(engine->stub_mu);
     engine->http_bypass_hosts.clear();
+}
+
+void engine_apply_adblock_to_view(GorkEngine* engine, GorkHwnd view)
+{
+    (void)engine;
+    (void)view;
+}
+
+void engine_apply_adblock_all_views(GorkEngine* engine)
+{
+    (void)engine;
 }

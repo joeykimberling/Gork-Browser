@@ -95,6 +95,7 @@ fn scrolled_tab_hit_testing_matches_painted_rows_and_clips_footer() {
                     | LiquidSidebarHit::AskGork
                     | LiquidSidebarHit::Workspace
                     | LiquidSidebarHit::Feedback
+                    | LiquidSidebarHit::Shield
             )
         ),
         "footer clicks must win over overflow tab rows, got {miss:?}"

@@ -7,10 +7,24 @@ use windows::Win32::Networking::WinHttp::{
 };
 
 const MAX_GET_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FILTER_LIST_BYTES: usize = 8 * 1024 * 1024;
 
-/// HTTPS/HTTP GET used only after the user clicks Refresh Adblock List.
+/// HTTPS/HTTP GET used only after an explicit user action.
+#[allow(dead_code)]
 pub fn get_text(endpoint: &str) -> Result<String, String> {
+    get_text_capped(endpoint, MAX_GET_BYTES, false)
+}
+
+/// HTTPS-only GET for filter lists. Size-capped at 8 MiB. Never called automatically.
+pub fn get_https_text(endpoint: &str) -> Result<String, String> {
+    get_text_capped(endpoint, MAX_FILTER_LIST_BYTES, true)
+}
+
+fn get_text_capped(endpoint: &str, max_bytes: usize, https_only: bool) -> Result<String, String> {
     let url = parse_url(endpoint)?;
+    if https_only && !url.https {
+        return Err("filter list URLs must use https://".into());
+    }
     unsafe {
         let session = WinHttpOpen(
             PCWSTR::from_raw(wide("GorkBrowser/0.1").as_ptr()),
@@ -94,7 +108,7 @@ pub fn get_text(endpoint: &str) -> Result<String, String> {
             if read == 0 {
                 break;
             }
-            if body.len() + read as usize > MAX_GET_BYTES {
+            if body.len() + read as usize > max_bytes {
                 let _ = WinHttpCloseHandle(request);
                 let _ = WinHttpCloseHandle(connect);
                 let _ = WinHttpCloseHandle(session);

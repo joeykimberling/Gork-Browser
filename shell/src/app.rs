@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gork_adblock::load_rules;
+use gork_adblock::{AdblockRuntime, ShieldMode};
 use gork_backend::{default_backend_candidates, Backend, BackendConfig, BackendLibrary};
 use gork_backend_sys::GorkViewCallbacks;
 use gork_core_types::ask_gork::{
@@ -174,6 +174,8 @@ struct App {
     args: CliArgs,
     session: BrowserSession,
     settings: BrowserSettings,
+    adblock: AdblockRuntime,
+    shield_ui: Option<crate::shield_ui::ShieldPopover>,
     theme: Theme,
     painter: ChromePainter,
     optical: OpticalGlass,
@@ -579,6 +581,8 @@ impl App {
             omnibar_modal: None,
             workspace_rename: None,
             settings_ui: None,
+            adblock: AdblockRuntime::load(&user_data_dir, private_window),
+            shield_ui: None,
             overlay: HWND::default(),
             compact_ui: None,
             toast: None,
@@ -2345,6 +2349,11 @@ impl App {
             self.session.disable_compact_mode();
         }
         self.settings = settings;
+        self.adblock = AdblockRuntime::load(&self.user_data_dir, self.persistence.private_window);
+        if !self.settings.shield_mode.trim().is_empty() {
+            self.adblock.profile_mut().global_mode = ShieldMode::parse(&self.settings.shield_mode);
+            self.adblock.rebuild();
+        }
         self.painter.discard();
         self.sync_adblock();
         if let Some(backend) = &self.backend {
@@ -2359,11 +2368,86 @@ impl App {
     }
 
     fn sync_adblock(&self) {
-        let matcher = load_rules(&self.user_data_dir);
+        let mode = if !self.settings.adblock_enabled {
+            ShieldMode::Off
+        } else {
+            self.adblock.profile().global_mode
+        };
         if let Some(backend) = &self.backend {
-            backend.set_adblock_enabled(self.settings.adblock_enabled);
-            let _ = backend.set_adblock_domains(&matcher.to_newline_list());
+            backend.set_adblock_enabled(mode.enabled());
+            backend.set_adblock_shield_mode(mode.as_ffi());
+            let _ = backend.set_adblock_domains(&self.adblock.domain_fallback_list());
+            if let Ok(json) = self.adblock.content_blocker_json(mode) {
+                let _ = backend.set_content_blocker_json(&json);
+            }
+            if let Some(tab) = self.session.active_tab() {
+                if let Some(view) = self.views.get(&tab.id).copied() {
+                    let site_mode = self.adblock.effective_mode(&tab.url);
+                    let css = self.adblock.cosmetic_css(&tab.url);
+                    let script = self.adblock.cosmetic_script(&tab.url);
+                    let _ = backend.set_view_adblock(view.0, site_mode.as_ffi(), &css, &script);
+                }
+            }
         }
+    }
+
+    fn open_shield(&mut self) {
+        if self.shield_ui.is_some() {
+            self.cycle_site_shield();
+            return;
+        }
+        let (mode, blocked, domains, host) = self.shield_snapshot();
+        self.shield_ui =
+            crate::shield_ui::ShieldPopover::open(self.hwnd, mode, blocked, domains, host);
+    }
+
+    fn shield_snapshot(&self) -> (i32, u32, String, String) {
+        let url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let host = gork_adblock::extract_host(&url).unwrap_or_default();
+        let mode = self.adblock.effective_mode(&url).as_ffi();
+        let (blocked, domains) =
+            if let (Some(backend), Some(tab)) = (&self.backend, self.session.active_tab()) {
+                if let Some(view) = self.views.get(&tab.id).copied() {
+                    (
+                        backend.view_blocked_count(view.0),
+                        backend.view_blocked_domains(view.0),
+                    )
+                } else {
+                    (0, String::new())
+                }
+            } else {
+                (0, String::new())
+            };
+        (mode, blocked, domains, host)
+    }
+
+    fn cycle_site_shield(&mut self) {
+        let Some(tab) = self.session.active_tab() else {
+            return;
+        };
+        let url = tab.url.clone();
+        let host = gork_adblock::extract_host(&url).unwrap_or_default();
+        if host.is_empty() {
+            return;
+        }
+        let next = match self.adblock.effective_mode(&url) {
+            ShieldMode::Off => ShieldMode::Standard,
+            ShieldMode::Standard => ShieldMode::Aggressive,
+            ShieldMode::Aggressive => ShieldMode::Off,
+        };
+        self.adblock
+            .profile_mut()
+            .set_site_override(&host, Some(next));
+        self.adblock.rebuild();
+        if self.persistence.may_write_adblock() {
+            let _ = self.adblock.persist(&self.user_data_dir);
+        }
+        self.sync_adblock();
+        self.open_shield();
     }
 
     fn tick_idle(&mut self) {
@@ -2559,6 +2643,7 @@ impl App {
             ToggleBookmark => self.toggle_bookmark_active(),
             OpenDownloads => self.open_downloads_popup(),
             OpenSettings => self.open_settings(),
+            OpenShield => self.open_shield(),
             AskGork => self.open_ask_gork(),
             SendFeedback => self.open_feedback(),
             ToggleMuteActiveTab => self.toggle_active_mute(),
@@ -5171,6 +5256,7 @@ impl App {
                 self.activate_current_tab();
             }
             Some(SidebarClick::Settings) => self.open_settings(),
+            Some(SidebarClick::Shield) => self.open_shield(),
             Some(SidebarClick::Feedback) => self.open_feedback(),
             Some(SidebarClick::Omnibar) => self.focus_omnibar(),
             None => {}
@@ -5271,6 +5357,9 @@ impl App {
         }
         self.dismiss_ask_gork();
         self.close_settings_view();
+        if let Some(ui) = self.shield_ui.take() {
+            ui.close();
+        }
         self.close_library();
         self.close_little_gork_registry();
         if let Some(little) = self.little_gork.take() {
@@ -5313,6 +5402,7 @@ impl App {
             let _ = self
                 .settings
                 .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+            let _ = self.adblock.persist(&self.user_data_dir);
         }
     }
 

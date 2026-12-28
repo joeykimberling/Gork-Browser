@@ -37,7 +37,7 @@ publishes a new asset instead of reusing `e95ddcc346e6`.
 
 ## What the patch changes
 
-1. `CurlHandle::willSetupSslCtx` installs `SSL_CTX_set_client_cert_cb`.
+1. `CurlHandle::willSetupSslCtx` installs `SSL_CTX_set_cert_cb`.
 2. The callback records the server CertificateRequest and acceptable CA /
    issuer DN hints from `SSL_get_client_CA_list`.
 3. If no thumbprint has been selected, the handshake fails and
@@ -47,11 +47,17 @@ publishes a new asset instead of reusing `e95ddcc346e6`.
    and ordinary HTTPS are unchanged.
 4. The UI process answers with
    `WKCredentialCreateWithWindowsStoreThumbprint` (SHA-1 of a `MY`-store
-   cert). The network process looks the certificate up again and signs
-   with `NCryptSignHash` or `CryptSignHash`. Private keys are never
+   cert). The network process looks the certificate up again, installs
+   the leaf with `SSL_use_certificate` / `SSL_use_PrivateKey`, then
+   attaches intermediate DoD CA certificates (self-signed roots omitted).
+   Signing uses `NCryptSignHash` or `CryptSignHash`: PKCS#1 v1.5 for TLS
+   1.2 RSA, `BCRYPT_PAD_PSS` for TLS 1.3 RSA-PSS, and unpadded ECDSA
+   `r||s` converted to ASN.1 for OpenSSL. Private keys are never
    exported, so ActivClient and the inbox CAC minidriver can show the
    native Windows PIN prompt.
 5. Cancel, missing thumbprint, or a failed store lookup fails closed.
+   The shell picker is a Win32 modal dialog so the paused provisional
+   navigation is not replaced while the user chooses a certificate.
 
 ## WebKit2.dll exports to verify
 
@@ -76,7 +82,7 @@ TLS CertificateRequest
   -> NetworkDataTaskCurl ClientCertificateRequested
   -> WKPageNavigationClient didReceiveAuthenticationChallenge
   -> gork_engine_wk (GetProcAddress; fail closed if exports are missing)
-  -> shell MY-store enumeration (gork-certs) + SHA-1 picker
+  -> shell MY-store enumeration (gork-certs) + Win32 modal SHA-1 picker
   -> session-only per-origin cache (cleared on Private Window close)
   -> gork_backend_security_respond(request_id, allow, thumbprint)
   -> WKAuthenticationDecisionListenerUseWindowsClientCertificate

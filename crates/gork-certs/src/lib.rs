@@ -53,12 +53,12 @@ mod windows_my {
     use windows::Win32::Foundation::BOOL;
     use windows::Win32::Security::Cryptography::{
         CertCloseStore, CertEnumCertificatesInStore, CertGetCertificateContextProperty,
-        CertGetEnhancedKeyUsage, CertGetNameStringW, CertOpenSystemStoreW,
+        CertGetEnhancedKeyUsage, CertGetNameStringW, CertNameToStrW, CertOpenSystemStoreW,
         CryptAcquireCertificatePrivateKey, CryptReleaseContext, NCryptFreeObject,
         NCryptGetProperty, CERT_CONTEXT, CERT_HASH_PROP_ID, CERT_KEY_SPEC, CERT_NAME_ISSUER_FLAG,
-        CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NCRYPT_KEY_SPEC, CRYPT_ACQUIRE_FLAGS,
-        CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, CRYPT_ACQUIRE_SILENT_FLAG, CTL_USAGE,
-        HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, NCRYPT_HANDLE, NCRYPT_IMPL_HARDWARE_FLAG,
+        CERT_NAME_SIMPLE_DISPLAY_TYPE, CERT_NCRYPT_KEY_SPEC, CERT_X500_NAME_STR,
+        CRYPT_ACQUIRE_FLAGS, CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG, CRYPT_ACQUIRE_SILENT_FLAG,
+        CTL_USAGE, HCRYPTPROV_OR_NCRYPT_KEY_HANDLE, NCRYPT_HANDLE, NCRYPT_IMPL_HARDWARE_FLAG,
         NCRYPT_IMPL_TYPE_PROPERTY,
     };
     use windows::Win32::Security::OBJECT_SECURITY_INFORMATION;
@@ -88,20 +88,47 @@ mod windows_my {
     unsafe fn cert_info(ctx: *mut CERT_CONTEXT) -> Option<ClientCertInfo> {
         let subject_cn = cert_name(ctx, 0);
         let issuer_cn = cert_name(ctx, CERT_NAME_ISSUER_FLAG);
+        let subject_dn = cert_x500_dn(ctx, false).unwrap_or_else(|| subject_cn.clone());
+        let issuer_dn = cert_x500_dn(ctx, true).unwrap_or_else(|| issuer_cn.clone());
         let (not_before_unix, not_after_unix) = validity(ctx);
         let (has_private_key, hardware_backed) = private_key_flags(ctx);
         Some(ClientCertInfo {
             sha1: sha1_hex(ctx),
-            subject_cn: subject_cn.clone(),
-            subject_dn: subject_cn,
-            issuer_cn: issuer_cn.clone(),
-            issuer_dn: issuer_cn,
+            subject_cn,
+            subject_dn,
+            issuer_cn,
+            issuer_dn,
             not_before_unix,
             not_after_unix,
             eku_oids: enhanced_key_usage(ctx),
             has_private_key,
             hardware_backed,
         })
+    }
+
+    unsafe fn cert_x500_dn(ctx: *mut CERT_CONTEXT, issuer: bool) -> Option<String> {
+        let info = (*ctx).pCertInfo.as_ref()?;
+        let blob = if issuer { &info.Issuer } else { &info.Subject };
+        let needed = CertNameToStrW(
+            windows::Win32::Security::Cryptography::X509_ASN_ENCODING,
+            blob,
+            CERT_X500_NAME_STR,
+            None,
+        );
+        if needed <= 1 {
+            return None;
+        }
+        let mut buf = vec![0u16; needed as usize];
+        let written = CertNameToStrW(
+            windows::Win32::Security::Cryptography::X509_ASN_ENCODING,
+            blob,
+            CERT_X500_NAME_STR,
+            Some(&mut buf),
+        );
+        if written <= 1 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..(written as usize - 1)]))
     }
 
     unsafe fn cert_name(ctx: *mut CERT_CONTEXT, flags: u32) -> String {

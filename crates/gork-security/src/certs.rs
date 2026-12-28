@@ -87,9 +87,78 @@ pub fn eku_allows_client_auth(oids: &[String]) -> bool {
 }
 
 fn dn_matches(candidate: &str, requested: &str) -> bool {
-    let candidate = normalize_dn(candidate);
-    let requested = normalize_dn(requested);
-    !requested.is_empty() && (candidate == requested || candidate.contains(&requested))
+    let candidate_rdns = parse_dn_rdns(candidate);
+    let requested_rdns = parse_dn_rdns(requested);
+    if candidate_rdns.is_empty() || requested_rdns.is_empty() {
+        return false;
+    }
+    if rdn_sets_equal(&candidate_rdns, &requested_rdns) {
+        return true;
+    }
+    if requested_rdns
+        .iter()
+        .all(|wanted| candidate_rdns.iter().any(|have| have == wanted))
+    {
+        return true;
+    }
+    let candidate_cn = dn_common_name(&candidate_rdns);
+    let requested_cn = dn_common_name(&requested_rdns);
+    if let (Some(have), Some(wanted)) = (candidate_cn, requested_cn) {
+        if have == wanted {
+            return true;
+        }
+    }
+    if requested_rdns.len() == 1 {
+        return candidate_rdns.iter().any(|have| have == &requested_rdns[0]);
+    }
+    let candidate_norm = normalize_dn(candidate);
+    let requested_norm = normalize_dn(requested);
+    !requested_norm.is_empty()
+        && (candidate_norm == requested_norm || candidate_norm.contains(&requested_norm))
+}
+
+fn parse_dn_rdns(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = if trimmed.starts_with('/') {
+        trimmed.split('/').collect()
+    } else {
+        trimmed.split(',').collect()
+    };
+    let mut rdns: Vec<String> = parts
+        .into_iter()
+        .map(normalize_rdn)
+        .filter(|part| !part.is_empty())
+        .collect();
+    rdns.sort();
+    rdns.dedup();
+    rdns
+}
+
+fn normalize_rdn(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((key, val)) = trimmed.split_once('=') {
+        format!(
+            "{}={}",
+            key.trim().to_ascii_lowercase(),
+            val.trim().to_ascii_lowercase()
+        )
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn rdn_sets_equal(left: &[String], right: &[String]) -> bool {
+    left == right
+}
+
+fn dn_common_name(rdns: &[String]) -> Option<&str> {
+    rdns.iter().find_map(|rdn| rdn.strip_prefix("cn="))
 }
 
 fn normalize_cached_thumbprint(sha1: &str) -> Option<String> {
@@ -106,12 +175,7 @@ fn normalize_cached_thumbprint(sha1: &str) -> Option<String> {
 }
 
 fn normalize_dn(value: &str) -> String {
-    value
-        .split(',')
-        .map(|part| part.trim().to_ascii_lowercase())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(",")
+    parse_dn_rdns(value).join(",")
 }
 
 /// Per-origin certificate choice for the current session only.
@@ -143,6 +207,15 @@ impl ClientCertSessionCache {
             self.private.get(&key).map(String::as_str)
         } else {
             self.normal.get(&key).map(String::as_str)
+        }
+    }
+
+    pub fn forget(&mut self, origin: &str, private_window: bool) {
+        let key = origin.trim().to_ascii_lowercase();
+        if private_window {
+            self.private.remove(&key);
+        } else {
+            self.normal.remove(&key);
         }
     }
 

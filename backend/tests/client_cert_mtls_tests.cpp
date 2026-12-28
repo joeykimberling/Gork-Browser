@@ -140,6 +140,38 @@ int main()
             == 1,
         "C-ABI round-trip accepts a 40-character SHA-1 thumbprint");
 
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_kind = 0;
+        g_request_id = 0;
+        g_payload.clear();
+    }
+    expect(gork_backend_load_url(backend, view, "https://cac.gork.test/drop") == 1, "pending CAC load starts");
+    expect(wait_for_challenge(1000), "pending challenge arrives before view destroy");
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        request_id = g_request_id;
+    }
+    gork_backend_destroy_view(backend, view);
+    expect(
+        gork_backend_security_respond(backend, request_id, 1, "AABBCCDDEEFF00112233445566778899AABBCCDD")
+            == 0,
+        "destroyed view drops the pending client-certificate challenge");
+
+    view = gork_backend_create_view(backend, parent, "about:blank", &callbacks);
+    expect(view != nullptr, "view recreates after pending challenge drain");
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_kind = 0;
+        g_request_id = 0;
+        g_payload.clear();
+    }
+    gork_backend_set_security_callback(backend, nullptr, nullptr);
+    expect(gork_backend_load_url(backend, view, "https://cac.gork.test/nocb") == 1, "CAC load without callback starts");
+    expect(
+        !wait_for_challenge(200),
+        "missing security callback fails closed without emitting a hanging challenge");
+
     gork_backend_destroy_view(backend, view);
     gork_backend_destroy(backend);
 #if defined(_WIN32)

@@ -182,10 +182,10 @@ index 3b06060..83665ad 100644
      CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
 diff --git a/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
 new file mode 100644
-index 0000000..a3b81e7
+index 0000000..62a62ba
 --- /dev/null
 +++ b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,683 @@
 +/*
 + * Copyright (C) 2026 Gork Browser contributors.
 + *
@@ -208,6 +208,8 @@ index 0000000..a3b81e7
 +#if USE(CURL) && OS(WINDOWS)
 +
 +#include "CurlContext.h"
++
++#define OPENSSL_SUPPRESS_DEPRECATED
 +#include <openssl/bn.h>
 +#include <openssl/ec.h>
 +#include <openssl/ecdsa.h>
@@ -218,6 +220,9 @@ index 0000000..a3b81e7
 +#include <wtf/Vector.h>
 +#include <wtf/text/StringBuilder.h>
 +
++#include <cstring>
++#include <mutex>
++
 +#ifdef NOCRYPT
 +#undef NOCRYPT
 +#endif
@@ -225,11 +230,50 @@ index 0000000..a3b81e7
 +#include <wincrypt.h>
 +#include <ncrypt.h>
 +
++#if defined(__clang__)
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++#endif
++
 +namespace WebCore {
++
++static int curlHandleSSLContextIndex();
++static int ecExIndex();
++static int sslExIndex();
++static int clientCertificateCertCallback(SSL*, void*);
++
++enum class WindowsSignPadding {
++    Pkcs1,
++    Pss,
++    Ecdsa
++};
++
++struct WindowsClientKey {
++    PCCERT_CONTEXT cert { nullptr };
++    HCERTSTORE store { nullptr };
++    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key { 0 };
++    DWORD keySpec { 0 };
++    BOOL callerFree { FALSE };
++    bool ncrypt { false };
++    bool ecdsa { false };
++};
 +
 +static int curlHandleSSLContextIndex()
 +{
 +    static int index = SSL_CTX_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
++    return index;
++}
++
++static int ecExIndex()
++{
++    static int index = EC_KEY_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
++    return index;
++}
++
++static void sslFreeMaterial(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*);
++
++static int sslExIndex()
++{
++    static int index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, sslFreeMaterial);
 +    return index;
 +}
 +
@@ -314,15 +358,6 @@ index 0000000..a3b81e7
 +    return builder.toString();
 +}
 +
-+struct WindowsClientKey {
-+    PCCERT_CONTEXT cert { nullptr };
-+    HCERTSTORE store { nullptr };
-+    HCRYPTPROV_OR_NCRYPT_KEY_HANDLE key { 0 };
-+    DWORD keySpec { 0 };
-+    BOOL callerFree { FALSE };
-+    bool ncrypt { false };
-+};
-+
 +static void releaseWindowsClientKey(WindowsClientKey& material)
 +{
 +    if (material.callerFree && material.key) {
@@ -343,6 +378,15 @@ index 0000000..a3b81e7
 +    }
 +}
 +
++static void sslFreeMaterial(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*)
++{
++    auto* material = static_cast<WindowsClientKey*>(ptr);
++    if (!material)
++        return;
++    releaseWindowsClientKey(*material);
++    delete material;
++}
++
 +static const wchar_t* bcryptAlgFromNid(int nid)
 +{
 +    switch (nid) {
@@ -354,8 +398,6 @@ index 0000000..a3b81e7
 +        return BCRYPT_SHA384_ALGORITHM;
 +    case NID_sha512:
 +        return BCRYPT_SHA512_ALGORITHM;
-+    case NID_md5_sha1:
-+        return nullptr; // TLS 1.1 MD5+SHA1 is signed as a raw 36-byte digest via PKCS#1.
 +    default:
 +        return BCRYPT_SHA256_ALGORITHM;
 +    }
@@ -376,27 +418,46 @@ index 0000000..a3b81e7
 +    }
 +}
 +
-+static bool signDigestWithWindowsKey(WindowsClientKey& material, int nid, const unsigned char* digest, unsigned digestLen, Vector<unsigned char, 512>& signature)
++static int nidFromDigestLength(unsigned digestLen)
++{
++    if (digestLen == 20)
++        return NID_sha1;
++    if (digestLen == 48)
++        return NID_sha384;
++    if (digestLen == 64)
++        return NID_sha512;
++    return NID_sha256;
++}
++
++static bool signDigestWithWindowsKey(WindowsClientKey& material, int nid, WindowsSignPadding padding, const unsigned char* digest, unsigned digestLen, Vector<unsigned char, 512>& signature)
 +{
 +    if (!material.key || !digest || !digestLen)
 +        return false;
 +
 +    if (material.ncrypt) {
 +        DWORD flags = 0;
-+        void* padding = nullptr;
++        void* paddingInfo = nullptr;
 +        BCRYPT_PKCS1_PADDING_INFO pkcs1 { };
-+        auto alg = bcryptAlgFromNid(nid);
-+        if (alg) {
-+            pkcs1.pszAlgId = alg;
-+            padding = &pkcs1;
++        BCRYPT_PSS_PADDING_INFO pss { };
++        if (material.ecdsa || padding == WindowsSignPadding::Ecdsa) {
++            paddingInfo = nullptr;
++            flags = 0;
++        } else if (padding == WindowsSignPadding::Pss) {
++            pss.pszAlgId = bcryptAlgFromNid(nid);
++            pss.cbSalt = digestLen;
++            paddingInfo = &pss;
++            flags = BCRYPT_PAD_PSS;
++        } else {
++            pkcs1.pszAlgId = bcryptAlgFromNid(nid);
++            paddingInfo = &pkcs1;
 +            flags = BCRYPT_PAD_PKCS1;
 +        }
 +        DWORD needed = 0;
-+        SECURITY_STATUS status = NCryptSignHash(material.key, padding, const_cast<PUCHAR>(digest), digestLen, nullptr, 0, &needed, flags);
++        SECURITY_STATUS status = NCryptSignHash(material.key, paddingInfo, const_cast<PUCHAR>(digest), digestLen, nullptr, 0, &needed, flags);
 +        if (status != ERROR_SUCCESS || !needed)
 +            return false;
 +        signature.resize(needed);
-+        status = NCryptSignHash(material.key, padding, const_cast<PUCHAR>(digest), digestLen, signature.data(), needed, &needed, flags);
++        status = NCryptSignHash(material.key, paddingInfo, const_cast<PUCHAR>(digest), digestLen, signature.data(), needed, &needed, flags);
 +        if (status != ERROR_SUCCESS)
 +            return false;
 +        signature.resize(needed);
@@ -421,9 +482,11 @@ index 0000000..a3b81e7
 +    CryptDestroyHash(hash);
 +    if (!ok)
 +        return false;
-+    // CryptoAPI emits little-endian RSA signatures; OpenSSL expects big-endian.
-+    for (unsigned i = 0, j = signature.size() ? signature.size() - 1 : 0; i < j; ++i, --j)
-+        std::swap(signature[i], signature[j]);
++    // CryptoAPI RSA signatures are little-endian. ECDSA r||s is already big-endian.
++    if (!material.ecdsa) {
++        for (unsigned i = 0, j = signature.size() ? signature.size() - 1 : 0; i < j; ++i, --j)
++            std::swap(signature[i], signature[j]);
++    }
 +    return true;
 +}
 +
@@ -432,13 +495,26 @@ index 0000000..a3b81e7
 +    return rsa ? static_cast<WindowsClientKey*>(RSA_get_app_data(const_cast<RSA*>(rsa))) : nullptr;
 +}
 +
++static WindowsClientKey* keyFromPkey(EVP_PKEY* pkey)
++{
++    if (!pkey)
++        return nullptr;
++    if (EVP_PKEY_base_id(pkey) == EVP_PKEY_RSA) {
++        RSA* rsa = EVP_PKEY_get1_RSA(pkey);
++        auto* material = keyFromRSA(rsa);
++        RSA_free(rsa);
++        return material;
++    }
++    return nullptr;
++}
++
 +static int rsaSignCallback(int type, const unsigned char* m, unsigned int mLen, unsigned char* sigret, unsigned int* siglen, const RSA* rsa)
 +{
 +    auto* material = keyFromRSA(rsa);
 +    if (!material)
 +        return 0;
 +    Vector<unsigned char, 512> signature;
-+    if (!signDigestWithWindowsKey(*material, type, m, mLen, signature) || signature.isEmpty())
++    if (!signDigestWithWindowsKey(*material, type, WindowsSignPadding::Pkcs1, m, mLen, signature) || signature.isEmpty())
 +        return 0;
 +    memcpy(sigret, signature.data(), signature.size());
 +    *siglen = signature.size();
@@ -447,14 +523,13 @@ index 0000000..a3b81e7
 +
 +static int rsaPrivEncCallback(int flen, const unsigned char* from, unsigned char* to, RSA* rsa, int padding)
 +{
-+    // OpenSSL TLS 1.2 CertificateVerify uses RSA_sign. priv_enc is a fallback
-+    // for already-padded blocks; smart cards typically refuse raw RSA, so
-+    // fail closed rather than attempting to export the key.
 +    UNUSED_PARAM(flen);
 +    UNUSED_PARAM(from);
 +    UNUSED_PARAM(to);
 +    UNUSED_PARAM(rsa);
 +    UNUSED_PARAM(padding);
++    // TLS 1.3 RSA-PSS is handled by the EVP_PKEY_METHOD digestsign hook so the
++    // smart card receives the digest and BCRYPT_PAD_PSS, never a raw block.
 +    return -1;
 +}
 +
@@ -463,15 +538,8 @@ index 0000000..a3b81e7
 +    auto* material = static_cast<WindowsClientKey*>(EC_KEY_get_ex_data(ecKey, ecExIndex()));
 +    if (!material || !dgst || dgstLen <= 0)
 +        return nullptr;
-+    int nid = NID_sha256;
-+    if (dgstLen == 20)
-+        nid = NID_sha1;
-+    else if (dgstLen == 48)
-+        nid = NID_sha384;
-+    else if (dgstLen == 64)
-+        nid = NID_sha512;
 +    Vector<unsigned char, 512> raw;
-+    if (!signDigestWithWindowsKey(*material, nid, dgst, static_cast<unsigned>(dgstLen), raw) || raw.size() < 2 || (raw.size() % 2))
++    if (!signDigestWithWindowsKey(*material, nidFromDigestLength(static_cast<unsigned>(dgstLen)), WindowsSignPadding::Ecdsa, dgst, static_cast<unsigned>(dgstLen), raw) || raw.size() < 2 || (raw.size() % 2))
 +        return nullptr;
 +    const unsigned half = raw.size() / 2;
 +    ECDSA_SIG* sig = ECDSA_SIG_new();
@@ -488,10 +556,122 @@ index 0000000..a3b81e7
 +    return sig;
 +}
 +
-+static int ecExIndex()
++static RSA_METHOD* windowsRSAMethod()
 +{
-+    static int index = EC_KEY_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
-+    return index;
++    static RSA_METHOD* method = nullptr;
++    static std::once_flag once;
++    std::call_once(once, [] {
++        method = RSA_meth_dup(RSA_get_default_method());
++        if (!method)
++            return;
++        RSA_meth_set1_name(method, "Gork Windows CNG RSA");
++        RSA_meth_set_sign(method, rsaSignCallback);
++        RSA_meth_set_priv_enc(method, rsaPrivEncCallback);
++    });
++    return method;
++}
++
++static EC_KEY_METHOD* windowsECMethod()
++{
++    static EC_KEY_METHOD* method = nullptr;
++    static std::once_flag once;
++    std::call_once(once, [] {
++        method = EC_KEY_METHOD_new(EC_KEY_OpenSSL());
++        if (method)
++            EC_KEY_METHOD_set_sign(method, nullptr, nullptr, ecdsaSignCallback);
++    });
++    return method;
++}
++
++static int (*originalRSADigestSign)(EVP_MD_CTX*, unsigned char*, size_t*, const unsigned char*, size_t) = nullptr;
++static int (*originalRSASign)(EVP_PKEY_CTX*, unsigned char*, size_t*, const unsigned char*, size_t) = nullptr;
++
++static bool hashMessage(const EVP_MD* md, const unsigned char* tbs, size_t tbslen, Vector<unsigned char, 64>& digest)
++{
++    if (!md || !tbs)
++        return false;
++    unsigned digestLen = 0;
++    digest.resize(EVP_MAX_MD_SIZE);
++    EVP_MD_CTX* hashCtx = EVP_MD_CTX_new();
++    if (!hashCtx)
++        return false;
++    bool ok = EVP_DigestInit_ex(hashCtx, md, nullptr) == 1
++        && EVP_DigestUpdate(hashCtx, tbs, tbslen) == 1
++        && EVP_DigestFinal_ex(hashCtx, digest.data(), &digestLen) == 1;
++    EVP_MD_CTX_free(hashCtx);
++    if (!ok)
++        return false;
++    digest.resize(digestLen);
++    return true;
++}
++
++static bool signWithMaterial(WindowsClientKey& material, EVP_PKEY_CTX* pctx, int nid, const unsigned char* digest, unsigned digestLen, unsigned char* sig, size_t* siglen)
++{
++    int padding = RSA_PKCS1_PADDING;
++    if (pctx)
++        EVP_PKEY_CTX_get_rsa_padding(pctx, &padding);
++    WindowsSignPadding mode = material.ecdsa ? WindowsSignPadding::Ecdsa
++        : (padding == RSA_PKCS1_PSS_PADDING ? WindowsSignPadding::Pss : WindowsSignPadding::Pkcs1);
++    Vector<unsigned char, 512> signature;
++    if (!signDigestWithWindowsKey(material, nid, mode, digest, digestLen, signature) || signature.isEmpty())
++        return false;
++    if (sig) {
++        if (*siglen < signature.size())
++            return false;
++        memcpy(sig, signature.data(), signature.size());
++    }
++    *siglen = signature.size();
++    return true;
++}
++
++static int windowsRSADigestSign(EVP_MD_CTX* ctx, unsigned char* sig, size_t* siglen, const unsigned char* tbs, size_t tbslen)
++{
++    EVP_PKEY_CTX* pctx = ctx ? EVP_MD_CTX_pkey_ctx(ctx) : nullptr;
++    EVP_PKEY* pkey = pctx ? EVP_PKEY_CTX_get0_pkey(pctx) : nullptr;
++    auto* material = keyFromPkey(pkey);
++    if (!material)
++        return originalRSADigestSign ? originalRSADigestSign(ctx, sig, siglen, tbs, tbslen) : 0;
++    const EVP_MD* md = EVP_MD_CTX_md(ctx);
++    Vector<unsigned char, 64> digest;
++    if (!hashMessage(md, tbs, tbslen, digest))
++        return 0;
++    int nid = md ? EVP_MD_type(md) : NID_sha256;
++    return signWithMaterial(*material, pctx, nid, digest.data(), digest.size(), sig, siglen) ? 1 : 0;
++}
++
++static int windowsRSASign(EVP_PKEY_CTX* ctx, unsigned char* sig, size_t* siglen, const unsigned char* tbs, size_t tbslen)
++{
++    EVP_PKEY* pkey = ctx ? EVP_PKEY_CTX_get0_pkey(ctx) : nullptr;
++    auto* material = keyFromPkey(pkey);
++    if (!material)
++        return originalRSASign ? originalRSASign(ctx, sig, siglen, tbs, tbslen) : 0;
++    const EVP_MD* md = nullptr;
++    if (ctx)
++        EVP_PKEY_CTX_get_signature_md(ctx, &md);
++    int nid = md ? EVP_MD_type(md) : nidFromDigestLength(static_cast<unsigned>(tbslen));
++    return signWithMaterial(*material, ctx, nid, tbs, static_cast<unsigned>(tbslen), sig, siglen) ? 1 : 0;
++}
++
++static void installWindowsRSAPKeyMethod()
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        const EVP_PKEY_METHOD* original = EVP_PKEY_meth_find(EVP_PKEY_RSA);
++        if (!original)
++            return;
++        int (*signInit)(EVP_PKEY_CTX*) = nullptr;
++        int (*digestInit)(EVP_MD_CTX*) = nullptr;
++        int (*digestUpdate)(EVP_MD_CTX*, const unsigned char*, size_t) = nullptr;
++        EVP_PKEY_meth_get_sign(original, &signInit, &originalRSASign);
++        EVP_PKEY_meth_get_digestsign(original, &digestInit, &digestUpdate, &originalRSADigestSign);
++        EVP_PKEY_METHOD* method = EVP_PKEY_meth_new(EVP_PKEY_RSA, 0);
++        if (!method)
++            return;
++        EVP_PKEY_meth_copy(method, original);
++        EVP_PKEY_meth_set_sign(method, signInit, windowsRSASign);
++        EVP_PKEY_meth_set_digestsign(method, digestInit, digestUpdate, windowsRSADigestSign);
++        EVP_PKEY_meth_add0(method);
++    });
 +}
 +
 +static EVP_PKEY* privateKeyForCertificate(X509* certificate, WindowsClientKey& material)
@@ -509,35 +689,27 @@ index 0000000..a3b81e7
 +    const int type = EVP_PKEY_base_id(pub);
 +    bool ok = false;
 +    if (type == EVP_PKEY_RSA) {
++        installWindowsRSAPKeyMethod();
 +        RSA* rsa = EVP_PKEY_get1_RSA(pub);
-+        if (rsa) {
-+            RSA_METHOD* method = RSA_meth_dup(RSA_get_default_method());
-+            if (method) {
-+                RSA_meth_set_sign(method, rsaSignCallback);
-+                RSA_meth_set_priv_enc(method, rsaPrivEncCallback);
-+                RSA_set_method(rsa, method);
-+                RSA_set_app_data(rsa, &material);
-+                ok = EVP_PKEY_assign_RSA(pkey, rsa) == 1;
-+                if (!ok)
-+                    RSA_free(rsa);
-+            } else {
++        if (rsa && windowsRSAMethod()) {
++            RSA_set_method(rsa, windowsRSAMethod());
++            RSA_set_app_data(rsa, &material);
++            ok = EVP_PKEY_assign_RSA(pkey, rsa) == 1;
++            if (!ok)
 +                RSA_free(rsa);
-+            }
++        } else if (rsa) {
++            RSA_free(rsa);
 +        }
 +    } else if (type == EVP_PKEY_EC) {
 +        EC_KEY* ec = EVP_PKEY_get1_EC_KEY(pub);
-+        if (ec) {
-+            EC_KEY_METHOD* method = EC_KEY_METHOD_new(EC_KEY_OpenSSL());
-+            if (method) {
-+                EC_KEY_METHOD_set_sign(method, nullptr, nullptr, ecdsaSignCallback);
-+                EC_KEY_set_method(ec, method);
-+                EC_KEY_set_ex_data(ec, ecExIndex(), &material);
-+                ok = EVP_PKEY_assign_EC_KEY(pkey, ec) == 1;
-+                if (!ok)
-+                    EC_KEY_free(ec);
-+            } else {
++        if (ec && windowsECMethod()) {
++            EC_KEY_set_method(ec, windowsECMethod());
++            EC_KEY_set_ex_data(ec, ecExIndex(), &material);
++            ok = EVP_PKEY_assign_EC_KEY(pkey, ec) == 1;
++            if (!ok)
 +                EC_KEY_free(ec);
-+            }
++        } else if (ec) {
++            EC_KEY_free(ec);
 +        }
 +    }
 +
@@ -547,6 +719,13 @@ index 0000000..a3b81e7
 +        return nullptr;
 +    }
 +    return pkey;
++}
++
++static bool certificateIsSelfSigned(X509* certificate)
++{
++    if (!certificate)
++        return false;
++    return X509_NAME_cmp(X509_get_subject_name(certificate), X509_get_issuer_name(certificate)) == 0;
 +}
 +
 +static bool loadWindowsClientCertificate(const String& thumbprint, WindowsClientKey& material, X509*& certificateOut, Vector<X509*>& chainOut)
@@ -569,6 +748,11 @@ index 0000000..a3b81e7
 +    if (!certificateOut)
 +        return false;
 +
++    if (material.cert->pCertInfo && material.cert->pCertInfo->SubjectPublicKeyInfo.Algorithm.pszObjId) {
++        const char* oid = material.cert->pCertInfo->SubjectPublicKeyInfo.Algorithm.pszObjId;
++        material.ecdsa = !strcmp(oid, szOID_ECC_PUBLIC_KEY) || !strcmp(oid, "1.2.840.10045.2.1");
++    }
++
 +    CERT_CHAIN_PARA chainPara { };
 +    chainPara.cbSize = sizeof(chainPara);
 +    PCCERT_CHAIN_CONTEXT chainContext = nullptr;
@@ -580,14 +764,19 @@ index 0000000..a3b81e7
 +                if (!element || !element->pCertContext)
 +                    continue;
 +                const unsigned char* chainDer = element->pCertContext->pbCertEncoded;
-+                if (X509* extra = d2i_X509(nullptr, &chainDer, element->pCertContext->cbCertEncoded))
-+                    chainOut.append(extra);
++                X509* extra = d2i_X509(nullptr, &chainDer, element->pCertContext->cbCertEncoded);
++                if (!extra)
++                    continue;
++                if (certificateIsSelfSigned(extra)) {
++                    X509_free(extra);
++                    continue;
++                }
++                chainOut.append(extra);
 +            }
 +        }
 +        CertFreeCertificateChain(chainContext);
 +    }
 +
-+    // PIN prompt is intentional: do not pass CRYPT_ACQUIRE_SILENT_FLAG.
 +    DWORD flags = CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG;
 +    if (!CryptAcquireCertificatePrivateKey(material.cert, flags, nullptr, &material.key, &material.keySpec, &material.callerFree)) {
 +        flags = 0;
@@ -598,9 +787,19 @@ index 0000000..a3b81e7
 +    return true;
 +}
 +
-+static int clientCertificateCallback(SSL* ssl, X509** outCert, EVP_PKEY** outKey)
++static void replaceSSLMaterial(SSL* ssl, WindowsClientKey* material)
 +{
-+    if (!ssl || !outCert || !outKey)
++    if (auto* previous = static_cast<WindowsClientKey*>(SSL_get_ex_data(ssl, sslExIndex()))) {
++        releaseWindowsClientKey(*previous);
++        delete previous;
++        SSL_set_ex_data(ssl, sslExIndex(), nullptr);
++    }
++    SSL_set_ex_data(ssl, sslExIndex(), material);
++}
++
++static int clientCertificateCertCallback(SSL* ssl, void*)
++{
++    if (!ssl)
 +        return 0;
 +    auto* ctx = SSL_get_SSL_CTX(ssl);
 +    auto* handle = static_cast<CurlHandle*>(SSL_CTX_get_ex_data(ctx, curlHandleSSLContextIndex()));
@@ -636,32 +835,27 @@ index 0000000..a3b81e7
 +        return 0;
 +    }
 +
-+    *outCert = certificate;
-+    *outKey = pkey;
++    // Install the leaf first so chain certs attach to that identity.
++    if (SSL_use_certificate(ssl, certificate) != 1 || SSL_use_PrivateKey(ssl, pkey) != 1) {
++        X509_free(certificate);
++        EVP_PKEY_free(pkey);
++        for (auto* extra : chain)
++            X509_free(extra);
++        releaseWindowsClientKey(*material);
++        delete material;
++        return 0;
++    }
++    SSL_clear_chain_certs(ssl);
 +    for (auto* extra : chain)
 +        SSL_add1_chain_cert(ssl, extra);
++
++    X509_free(certificate);
++    EVP_PKEY_free(pkey);
 +    for (auto* extra : chain)
 +        X509_free(extra);
 +
-+    // The CERT_CONTEXT / CNG handles must stay alive while OpenSSL signs.
-+    // They are released when the SSL object is destroyed via ex_data.
-+    SSL_set_ex_data(ssl, sslExIndex(), material);
++    replaceSSLMaterial(ssl, material);
 +    return 1;
-+}
-+
-+static void sslFreeMaterial(void*, void* ptr, CRYPTO_EX_DATA*, int, long, void*)
-+{
-+    auto* material = static_cast<WindowsClientKey*>(ptr);
-+    if (!material)
-+        return;
-+    releaseWindowsClientKey(*material);
-+    delete material;
-+}
-+
-+static int sslExIndex()
-+{
-+    static int index = SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, sslFreeMaterial);
-+    return index;
 +}
 +
 +void installWindowsClientCertificateCallback(SSL_CTX* ctx, CurlHandle& handle)
@@ -669,8 +863,7 @@ index 0000000..a3b81e7
 +    if (!ctx)
 +        return;
 +    SSL_CTX_set_ex_data(ctx, curlHandleSSLContextIndex(), &handle);
-+    SSL_CTX_set_client_cert_cb(ctx, clientCertificateCallback);
-+    UNUSED_PARAM(sslExIndex());
++    SSL_CTX_set_cert_cb(ctx, clientCertificateCertCallback, nullptr);
 +}
 +
 +} // namespace WebCore

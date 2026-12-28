@@ -812,7 +812,20 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                 GorkHwnd view = nullptr;
                 uint64_t request_id = 0;
                 const bool mtls = eng && engine_client_certificate_mtls_available(eng);
-                if (eng) {
+                if (!eng || !eng->security_cb || !mtls) {
+                    if (listener)
+                        WKAuthenticationDecisionListenerCancel(listener);
+                    if (eng && eng->security_cb) {
+                        std::lock_guard<std::mutex> lock(eng->stub_mu);
+                        EngineView* item = find_view_by_page(eng, page_ref);
+                        if (item && !item->destroying)
+                            view = item->hwnd;
+                        const std::string payload = host + "\n0\n" + issuers + "\n0";
+                        eng->security_cb(eng->security_user, view, 1, payload.c_str());
+                    }
+                    return;
+                }
+                {
                     std::lock_guard<std::mutex> lock(eng->stub_mu);
                     EngineView* item = find_view_by_page(eng, page_ref);
                     if (item && !item->destroying)
@@ -822,27 +835,14 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                     pending.view = view;
                     pending.host = host;
                     pending.ca_issuers = issuers;
-                    if (mtls && listener) {
+                    if (listener) {
                         WKRetain(listener);
                         pending.listener = const_cast<void*>(static_cast<const void*>(listener));
                     }
                     eng->pending_client_certs[request_id] = std::move(pending);
                 }
-                if (eng && eng->security_cb) {
-                    const std::string payload = host + "\n" + std::to_string(request_id) + "\n" + issuers
-                        + "\n" + (mtls ? "1" : "0");
-                    eng->security_cb(eng->security_user, view, 1, payload.c_str());
-                }
-                // Unpatched SDKs cannot consume a MY-store thumbprint. Fail closed
-                // after the picker is offered so TLS validation is never bypassed.
-                if (!mtls) {
-                    if (eng) {
-                        std::lock_guard<std::mutex> lock(eng->stub_mu);
-                        eng->pending_client_certs.erase(request_id);
-                    }
-                    if (listener)
-                        WKAuthenticationDecisionListenerCancel(listener);
-                }
+                const std::string payload = host + "\n" + std::to_string(request_id) + "\n" + issuers + "\n1";
+                eng->security_cb(eng->security_user, view, 1, payload.c_str());
                 return;
             }
             // Leave Basic / Digest / NTLM / Negotiate to WebKit's default handling.
@@ -1289,6 +1289,40 @@ void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
 }
 
 }  // namespace
+
+void drop_pending_client_cert(GorkEngine::PendingClientCertRequest& pending)
+{
+#if defined(GORK_HAS_WK_AUTH)
+    if (!pending.listener)
+        return;
+    auto listener = static_cast<WKAuthenticationDecisionListenerRef>(pending.listener);
+    WKAuthenticationDecisionListenerCancel(listener);
+    WKRelease(listener);
+    pending.listener = nullptr;
+#else
+    (void)pending;
+#endif
+}
+
+void drop_view_client_cert_requests(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine)
+        return;
+    std::vector<GorkEngine::PendingClientCertRequest> dropped;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        for (auto it = engine->pending_client_certs.begin(); it != engine->pending_client_certs.end();) {
+            if (view && it->second.view != view) {
+                ++it;
+                continue;
+            }
+            dropped.push_back(it->second);
+            it = engine->pending_client_certs.erase(it);
+        }
+    }
+    for (auto& pending : dropped)
+        drop_pending_client_cert(pending);
+}
 
 void drop_view_permission_requests(GorkEngine* engine, GorkHwnd view)
 {
@@ -1756,6 +1790,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
     }
     engine->adblock_runtime.clear_view(view);
     drop_view_permission_requests(engine, view);
+    drop_view_client_cert_requests(engine, view);
 #if defined(_WIN32)
 #if defined(GORK_HAS_WK_USER_CONTENT)
     if (wk_ucc)
@@ -2114,6 +2149,9 @@ void engine_prepare_destroy(GorkEngine* engine)
         engine->login_capture_enabled = 0;
         engine->js_result_cb = nullptr;
         engine->js_result_user = nullptr;
+        engine->security_cb = nullptr;
+        engine->security_user = nullptr;
+        drop_view_client_cert_requests(engine, nullptr);
         if (engine->content_compile_alive)
             engine->content_compile_alive->store(false);
         engine->content_compile_inflight = 0;
@@ -3223,6 +3261,8 @@ void engine_set_security_callback(GorkEngine* engine, GorkEngineSecurityFn callb
         return;
     engine->security_cb = callback;
     engine->security_user = user;
+    if (!callback)
+        drop_view_client_cert_requests(engine, nullptr);
 }
 
 void engine_set_security_flags(

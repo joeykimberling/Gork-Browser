@@ -324,6 +324,33 @@ fn client_cert_filter_matches_any_server_ca_issuer_hint() {
 }
 
 #[test]
+fn client_cert_filter_matches_openssl_oneline_dod_issuer_dn() {
+    let mut cert = sample_cert();
+    cert.issuer_dn = "C=US, O=U.S. Government, OU=DoD, OU=PKI, CN=DOD ID CA-59".into();
+    cert.issuer_cn = "DOD ID CA-59".into();
+    assert!(cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["/C=US/O=U.S. Government/OU=DoD/OU=PKI/CN=DOD ID CA-59".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
+}
+
+#[test]
+fn client_cert_session_cache_forget_clears_one_origin() {
+    let mut cache = ClientCertSessionCache::default();
+    cache.remember(
+        "marine.example",
+        "aabbccddeeff00112233445566778899aabbccdd",
+        false,
+    );
+    cache.forget("marine.example", false);
+    assert_eq!(cache.lookup("marine.example", false), None);
+}
+
+#[test]
 fn client_cert_session_cache_isolates_private_windows() {
     let mut cache = ClientCertSessionCache::default();
     cache.remember("https://marine.example", "aaa", false);

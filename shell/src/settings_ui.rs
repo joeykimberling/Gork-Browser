@@ -1,8 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use std::sync::Mutex;
+
 use gork_adblock::{
-    cached_list_path, load_rules, validate_list_url, AdblockProfile, ShieldMode, DEFAULT_LIST_URL,
+    atomic_write, cached_list_path, load_rules, validate_list_url, AdblockProfile, CustomList,
+    ShieldMode, DEFAULT_LIST_URL,
 };
 use gork_core_types::settings::{AppearanceMode, BrowserSettings};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
@@ -17,6 +20,7 @@ use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetClientRect, GetParent,
     GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, MoveWindow, PostMessageW,
@@ -27,12 +31,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::credentials::store_token;
-use crate::http::get_https_text;
+use crate::http::{cancel_https_fetches, get_https_text, https_fetch_alive};
 use crate::icon::apply_window_icons;
 use crate::modal::{clamp_popup_to_parent, place_settings_modal};
 use crate::ui_assets::{js_string, query_get};
 
 const CLASS: windows::core::PCWSTR = w!("GorkSettingsWindow");
+
+static PRIVATE_PROFILE: Mutex<Option<AdblockProfile>> = Mutex::new(None);
+
+pub fn take_private_profile() -> Option<AdblockProfile> {
+    PRIVATE_PROFILE.lock().ok().and_then(|mut slot| slot.take())
+}
+
+pub fn remember_private_profile(profile: AdblockProfile) {
+    if let Ok(mut slot) = PRIVATE_PROFILE.lock() {
+        *slot = Some(profile);
+    }
+}
 
 pub const WM_ADBLOCK_UPDATED: u32 = 0x8007;
 pub const WM_SETTINGS_SAVED: u32 = 0x8008;
@@ -142,13 +158,13 @@ pub fn boot_script(
     settings: &BrowserSettings,
     dark: bool,
     permissions: &PermissionStore,
+    profile: &AdblockProfile,
 ) -> String {
     let apple = detect_apple_passwords();
     let count = PasswordVault::open(user_data_dir)
         .map(|vault| vault.count())
         .unwrap_or(0);
     let rules = load_rules(user_data_dir).len();
-    let profile = AdblockProfile::load(user_data_dir);
     let theme = match settings.appearance {
         AppearanceMode::System => "system",
         AppearanceMode::Dark => "dark",
@@ -231,7 +247,11 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                 state.settings.adblock_enabled =
                     state.settings.shield_mode != "Off" && query_get(pairs, "adblock") != "0";
                 let mut profile = if state.private_window {
-                    AdblockProfile::default()
+                    PRIVATE_PROFILE
+                        .lock()
+                        .ok()
+                        .and_then(|slot| slot.clone())
+                        .unwrap_or_default()
                 } else {
                     AdblockProfile::load(&state.user_data_dir)
                 };
@@ -294,7 +314,9 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                     }
                 }
                 store_token(&state.user_data_dir, &token);
-                if !state.private_window {
+                if state.private_window {
+                    remember_private_profile(profile);
+                } else {
                     let path = BrowserSettings::settings_path(&state.user_data_dir);
                     let _ = state.settings.save_to_path(&path);
                     let _ = profile.save(&state.user_data_dir);
@@ -315,19 +337,33 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                 }
                 let dir = state.user_data_dir.clone();
                 let private_window = state.private_window;
-                let parent = GetParent(hwnd).unwrap_or_default().0 as isize;
+                let parent = GetParent(hwnd).unwrap_or_default();
+                let parent_bits = parent.0 as isize;
                 let fetch_url = endpoint.clone();
                 std::thread::spawn(move || {
                     if let Ok(body) = get_https_text(&fetch_url) {
-                        if !private_window {
+                        if !private_window && https_fetch_alive() {
                             let path = cached_list_path(&dir, &fetch_url);
-                            let _ = gork_adblock::AdblockProfile::cache_dir(&dir);
+                            let _ = AdblockProfile::cache_dir(&dir);
                             let _ = std::fs::create_dir_all(path.parent().unwrap_or(&dir));
-                            let _ = std::fs::write(&path, body.as_bytes());
+                            let _ = atomic_write(&path, body.as_bytes());
+                            let mut profile = AdblockProfile::load(&dir);
+                            if !profile
+                                .custom_lists
+                                .iter()
+                                .any(|item| item.url == fetch_url)
+                            {
+                                profile.custom_lists.push(CustomList {
+                                    url: fetch_url.clone(),
+                                    enabled: true,
+                                });
+                                let _ = profile.save(&dir);
+                            }
                         }
-                        if parent != 0 {
+                        let parent = HWND(parent_bits as *mut _);
+                        if parent_bits != 0 && https_fetch_alive() && IsWindow(parent).as_bool() {
                             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                                HWND(parent as *mut _),
+                                parent,
                                 WM_ADBLOCK_UPDATED,
                                 WPARAM(0),
                                 LPARAM(0),
@@ -461,7 +497,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
-        WM_DESTROY => LRESULT(0),
+        WM_DESTROY => {
+            cancel_https_fetches();
+            LRESULT(0)
+        }
         WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             if !ptr.is_null() {

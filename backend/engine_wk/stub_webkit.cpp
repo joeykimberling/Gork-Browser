@@ -304,9 +304,11 @@ GorkHwnd engine_create_native_view_ex(
     std::string requested_owned = url ? url : "about:blank";
     requested_owned = engine_upgrade_http_url(engine, requested_owned);
     const char* requested = requested_owned.c_str();
-    requested_owned = engine ? engine->adblock_runtime.rewrite_url(requested) : requested_owned;
+    if (engine && engine->adblock_runtime.shield_mode() != 0)
+        requested_owned = engine->adblock_runtime.rewrite_url(requested);
     requested = requested_owned.c_str();
-    if (engine && engine->adblock.url_is_blocked(requested))
+    if (engine && engine->adblock_runtime.shield_mode() != 0
+        && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
     view.title = stub_title_for(view.url);
@@ -461,8 +463,9 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         if (gork::blocks_web_to_internal(it->second.url, next))
             return 0;
         next = engine_upgrade_http_url(engine, next);
-        next = engine->adblock_runtime.rewrite_url(next.c_str());
-        if (engine->adblock.url_is_blocked(next.c_str())) {
+        if (engine->adblock_runtime.view_enabled(view))
+            next = engine->adblock_runtime.rewrite_url_for_view(view, next.c_str());
+        if (engine->adblock_runtime.view_enabled(view) && engine->adblock.url_is_blocked(next.c_str())) {
             engine->adblock_runtime.note_blocked(view, next.c_str());
             return 0;
         }

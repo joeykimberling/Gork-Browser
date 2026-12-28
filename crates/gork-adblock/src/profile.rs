@@ -152,6 +152,10 @@ pub fn engine_cache_path(user_data_dir: &Path) -> PathBuf {
     AdblockProfile::cache_dir(user_data_dir).join("engine.bin")
 }
 
+pub fn engine_cache_fingerprint_path(user_data_dir: &Path) -> PathBuf {
+    AdblockProfile::cache_dir(user_data_dir).join("engine.fp")
+}
+
 pub fn content_blocker_path(user_data_dir: &Path, mode: ShieldMode) -> PathBuf {
     AdblockProfile::cache_dir(user_data_dir)
         .join(format!("cb-{}.json", mode.as_str().to_ascii_lowercase()))

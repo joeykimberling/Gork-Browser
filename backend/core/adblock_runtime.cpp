@@ -249,4 +249,16 @@ std::string AdblockRuntime::rewrite_url(const char* url) const
     return strip_tracking_params(unwrap_bounce_tracker(url));
 }
 
+bool AdblockRuntime::view_enabled(void* view) const
+{
+    return view_mode(view) != 0;
+}
+
+std::string AdblockRuntime::rewrite_url_for_view(void* view, const char* url) const
+{
+    if (!url || !view_enabled(view))
+        return url ? url : "";
+    return strip_tracking_params(unwrap_bounce_tracker(url));
+}
+
 }  // namespace gork

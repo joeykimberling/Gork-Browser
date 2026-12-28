@@ -114,7 +114,11 @@ struct GorkEngine {
     void* content_store = nullptr;
     void* compiled_filter = nullptr;
     int content_compile_inflight = 0;
+    int content_compile_pending = 0;
+    uint64_t content_compile_generation = 0;
     std::string compiled_blocker_json;
+    std::string compiling_blocker_json;
+    std::shared_ptr<std::atomic<bool>> content_compile_alive;
 #endif
 };
 

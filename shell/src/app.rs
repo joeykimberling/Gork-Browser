@@ -176,6 +176,7 @@ struct App {
     settings: BrowserSettings,
     adblock: AdblockRuntime,
     shield_ui: Option<crate::shield_ui::ShieldPopover>,
+    shield_cycling: bool,
     theme: Theme,
     painter: ChromePainter,
     optical: OpticalGlass,
@@ -348,6 +349,11 @@ pub fn run() -> windows::core::Result<()> {
 
     if args.qa_crash_ui {
         crash_handler::trigger_qa_crash("qa-crash-ui");
+    }
+
+    if let Some(report) = args.qa_adblock_verify.clone() {
+        let code = crate::qa_adblock::run(&report, &user_data_dir);
+        std::process::exit(code);
     }
 
     unsafe {
@@ -583,6 +589,7 @@ impl App {
             settings_ui: None,
             adblock: AdblockRuntime::load(&user_data_dir, private_window),
             shield_ui: None,
+            shield_cycling: false,
             overlay: HWND::default(),
             compact_ui: None,
             toast: None,
@@ -1391,6 +1398,7 @@ impl App {
         self.apply_boost_for_tab(id, url);
         self.mark_session_dirty();
         self.repaint_tab_strips();
+        self.sync_adblock();
     }
 
     fn apply_live_title(&mut self, id: TabId, title: &str) {
@@ -1559,6 +1567,7 @@ impl App {
                     (*ctx).view.store(view.as_raw() as usize, Ordering::SeqCst);
                 }
                 self.views.insert(id, ViewHandleWrap(view));
+                self.sync_adblock();
                 Ok(())
             }
             Err(err) => {
@@ -1719,6 +1728,7 @@ impl App {
         self.focus_active_view();
         self.sync_omnibar();
         self.persist_session();
+        self.sync_adblock();
     }
 
     fn navigate_to(&mut self, url: &str) {
@@ -1779,6 +1789,7 @@ impl App {
         }
         self.sync_omnibar();
         self.persist_session();
+        self.sync_adblock();
     }
 
     fn navigate_from_omnibar(&mut self) {
@@ -1955,6 +1966,7 @@ impl App {
             &self.settings,
             self.theme.dark,
             &self.security.permissions,
+            self.adblock.profile(),
         );
         let url = settings_page_url(&self.user_data_dir, &boot);
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
@@ -2095,6 +2107,7 @@ impl App {
                                 &self.settings,
                                 self.theme.dark,
                                 &self.security.permissions,
+                                self.adblock.profile(),
                             );
                             let next = settings_page_url(&self.user_data_dir, &boot);
                             if let Some(backend) = &self.backend {
@@ -2349,10 +2362,18 @@ impl App {
             self.session.disable_compact_mode();
         }
         self.settings = settings;
-        self.adblock = AdblockRuntime::load(&self.user_data_dir, self.persistence.private_window);
-        if !self.settings.shield_mode.trim().is_empty() {
-            self.adblock.profile_mut().global_mode = ShieldMode::parse(&self.settings.shield_mode);
-            self.adblock.rebuild();
+        if self.persistence.private_window {
+            if let Some(profile) = crate::settings_ui::take_private_profile() {
+                *self.adblock.profile_mut() = profile;
+                self.adblock.rebuild();
+            }
+        } else {
+            self.adblock = AdblockRuntime::load(&self.user_data_dir, false);
+            if !self.settings.shield_mode.trim().is_empty() {
+                self.adblock.profile_mut().global_mode =
+                    ShieldMode::parse(&self.settings.shield_mode);
+                self.adblock.rebuild();
+            }
         }
         self.painter.discard();
         self.sync_adblock();
@@ -2380,22 +2401,63 @@ impl App {
             if let Ok(json) = self.adblock.content_blocker_json(mode) {
                 let _ = backend.set_content_blocker_json(&json);
             }
-            if let Some(tab) = self.session.active_tab() {
-                if let Some(view) = self.views.get(&tab.id).copied() {
-                    let site_mode = self.adblock.effective_mode(&tab.url);
-                    let css = self.adblock.cosmetic_css(&tab.url);
-                    let script = self.adblock.cosmetic_script(&tab.url);
-                    let _ = backend.set_view_adblock(view.0, site_mode.as_ffi(), &css, &script);
-                }
+            let ids: Vec<_> = self.views.keys().copied().collect();
+            for id in ids {
+                let Some(view) = self.views.get(&id).copied() else {
+                    continue;
+                };
+                let url = self
+                    .session
+                    .tab(id)
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                let site_mode = if mode.enabled() {
+                    self.adblock.effective_mode(&url)
+                } else {
+                    ShieldMode::Off
+                };
+                let css = if site_mode.enabled() {
+                    self.adblock.cosmetic_css(&url)
+                } else {
+                    String::new()
+                };
+                let script = if site_mode.enabled() {
+                    self.adblock.cosmetic_script(&url)
+                } else {
+                    String::new()
+                };
+                let _ = backend.set_view_adblock(view.0, site_mode.as_ffi(), &css, &script);
             }
         }
     }
 
-    fn open_shield(&mut self) {
-        if self.shield_ui.is_some() {
-            self.cycle_site_shield();
-            return;
+    fn shield_popover_alive(&self) -> bool {
+        self.shield_ui.as_ref().is_some_and(|ui| unsafe {
+            windows::Win32::UI::WindowsAndMessaging::IsWindow(ui.hwnd).as_bool()
+        })
+    }
+
+    fn close_shield(&mut self) {
+        if let Some(ui) = self.shield_ui.take() {
+            ui.close();
         }
+    }
+
+    fn open_shield(&mut self) {
+        if !self.shield_popover_alive() {
+            self.shield_ui = None;
+        }
+        match gork_adblock::shield_click_action(self.shield_ui.is_some()) {
+            gork_adblock::ShieldClickAction::Cycle => {
+                self.cycle_site_shield();
+            }
+            gork_adblock::ShieldClickAction::Open => {
+                self.open_shield_fresh();
+            }
+        }
+    }
+
+    fn open_shield_fresh(&mut self) {
         let (mode, blocked, domains, host) = self.shield_snapshot();
         self.shield_ui =
             crate::shield_ui::ShieldPopover::open(self.hwnd, mode, blocked, domains, host);
@@ -2434,11 +2496,12 @@ impl App {
         if host.is_empty() {
             return;
         }
-        let next = match self.adblock.effective_mode(&url) {
-            ShieldMode::Off => ShieldMode::Standard,
-            ShieldMode::Standard => ShieldMode::Aggressive,
-            ShieldMode::Aggressive => ShieldMode::Off,
+        let Some(next) =
+            gork_adblock::cycle_shield_once(self.shield_cycling, self.adblock.effective_mode(&url))
+        else {
+            return;
         };
+        self.shield_cycling = true;
         self.adblock
             .profile_mut()
             .set_site_override(&host, Some(next));
@@ -2447,7 +2510,9 @@ impl App {
             let _ = self.adblock.persist(&self.user_data_dir);
         }
         self.sync_adblock();
-        self.open_shield();
+        self.close_shield();
+        self.open_shield_fresh();
+        self.shield_cycling = false;
     }
 
     fn tick_idle(&mut self) {

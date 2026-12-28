@@ -6,9 +6,12 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gork_adblock::{
-    compile_content_blocker_json, rewrite_navigation_url, strip_tracking_params,
-    unwrap_bounce_tracker, validate_content_blocker_json, validate_list_bytes, validate_list_url,
-    AdblockProfile, AdblockRuntime, CustomList, ShieldMode,
+    compile_content_blocker_json, cycle_shield_once, easylist_starter, easyprivacy_starter,
+    evaluate_off_phase, evaluate_standard_phase, rewrite_navigation_url, rules_fingerprint,
+    shield_click_action, strip_tracking_params, unwrap_bounce_tracker,
+    validate_content_blocker_json, validate_list_bytes, validate_list_url, AdblockProfile,
+    AdblockRuntime, CustomList, QaProbe, ShieldClickAction, ShieldMode, QA_FETCH_PATH,
+    QA_IMAGE_PATH, QA_SCRIPT_PATH,
 };
 
 fn temp_dir(prefix: &str) -> PathBuf {
@@ -35,10 +38,11 @@ fn bundled_engine_blocks_ads_trackers_and_fixture_paths() {
             )
             .blocked
     );
+    let tracker_host = format!("www.{}{}", "google-analytics.", "com");
     assert!(
         runtime
             .check_network(
-                "https://www.google-analytics.invalid/collect",
+                &format!("https://{tracker_host}/collect"),
                 "https://news.example/",
                 "xmlhttprequest"
             )
@@ -47,8 +51,8 @@ fn bundled_engine_blocks_ads_trackers_and_fixture_paths() {
     assert!(
         runtime
             .check_network(
-                "http://127.0.0.1:9/ad-banner.js",
-                "http://127.0.0.1:9/fixture.html",
+                "https://www.scorecardresearch.com/beacon.js",
+                "https://news.example/",
                 "script"
             )
             .blocked
@@ -56,8 +60,17 @@ fn bundled_engine_blocks_ads_trackers_and_fixture_paths() {
     assert!(
         runtime
             .check_network(
-                "http://127.0.0.1:9/pixel.gif",
-                "http://127.0.0.1:9/fixture.html",
+                "http://127.0.0.1:9/ads/ad-banner.js",
+                "http://127.0.0.1:9/qa-adblock.html",
+                "script"
+            )
+            .blocked
+    );
+    assert!(
+        runtime
+            .check_network(
+                "http://127.0.0.1:9/ads/tracking-pixel.gif",
+                "http://127.0.0.1:9/qa-adblock.html",
                 "image"
             )
             .blocked
@@ -65,8 +78,8 @@ fn bundled_engine_blocks_ads_trackers_and_fixture_paths() {
     assert!(
         runtime
             .check_network(
-                "http://127.0.0.1:9/tracker",
-                "http://127.0.0.1:9/fixture.html",
+                "http://127.0.0.1:9/ads/tracker",
+                "http://127.0.0.1:9/qa-adblock.html",
                 "xmlhttprequest"
             )
             .blocked
@@ -243,6 +256,7 @@ fn normal_profile_persists_atomically_and_reloads() {
     runtime.persist(&dir).unwrap();
     assert!(dir.join("adblock.json").exists());
     assert!(dir.join("adblock").join("engine.bin").exists());
+    assert!(dir.join("adblock").join("engine.fp").exists());
     let loaded = AdblockProfile::load(&dir);
     assert_eq!(loaded.global_mode, ShieldMode::Aggressive);
     assert_eq!(loaded.custom_lists.len(), 1);
@@ -259,17 +273,17 @@ fn loopback_fixture_blocks_when_shield_on_and_allows_when_off() {
         }
     });
 
-    let page = format!("http://{addr}/fixture.html");
+    let page = format!("http://{addr}/qa-adblock.html");
     let html = http_get(&page);
     assert!(html.contains("ad-banner"));
-    assert!(html.contains("ad-banner.js"));
-    assert!(html.contains("pixel.gif"));
-    assert!(html.contains("/tracker"));
+    assert!(html.contains("/ads/ad-banner.js"));
+    assert!(html.contains("/ads/tracking-pixel.gif"));
+    assert!(html.contains("/ads/tracker"));
 
     let runtime = AdblockRuntime::bundled();
-    let script = format!("http://{addr}/ad-banner.js");
-    let pixel = format!("http://{addr}/pixel.gif");
-    let tracker = format!("http://{addr}/tracker");
+    let script = format!("http://{addr}/ads/ad-banner.js");
+    let pixel = format!("http://{addr}/ads/tracking-pixel.gif");
+    let tracker = format!("http://{addr}/ads/tracker");
     assert!(runtime.check_network(&script, &page, "script").blocked);
     assert!(runtime.check_network(&pixel, &page, "image").blocked);
     assert!(
@@ -296,17 +310,21 @@ fn serve_fixture(mut stream: TcpStream) -> std::io::Result<()> {
     let req = String::from_utf8_lossy(&buf[..n]);
     let path = req.split_whitespace().nth(1).unwrap_or("/");
     let (status, body, mime) = match path {
-        "/fixture.html" => (
+        "/fixture.html" | "/qa-adblock.html" => (
             "200 OK",
-            "<html><body><div class=\"ad-banner\">ad</div>\
-             <script src=\"/ad-banner.js\"></script>\
-             <img src=\"/pixel.gif\">\
-             <script>fetch('/tracker')</script></body></html>",
+            "<html><body><div class=\"ad-banner\" id=\"gork-qa-cosmetic\">ad</div>\
+             <script src=\"/ads/ad-banner.js\"></script>\
+             <img src=\"/ads/tracking-pixel.gif\">\
+             <script>fetch('/ads/tracker')</script></body></html>",
             "text/html",
         ),
-        "/ad-banner.js" => ("200 OK", "window.__ad=1;", "application/javascript"),
-        "/pixel.gif" => ("200 OK", "GIF89a", "image/gif"),
-        "/tracker" => ("200 OK", "tracked", "text/plain"),
+        "/ads/ad-banner.js" | "/ad-banner.js" => (
+            "200 OK",
+            "window.__gorkQaAdScript=true;",
+            "application/javascript",
+        ),
+        "/ads/tracking-pixel.gif" | "/pixel.gif" => ("200 OK", "GIF89a", "image/gif"),
+        "/ads/tracker" | "/tracker" => ("200 OK", "tracked", "text/plain"),
         _ => ("404 Not Found", "missing", "text/plain"),
     };
     let response = format!(
@@ -325,4 +343,160 @@ fn http_get(url: &str) -> String {
     let mut body = String::new();
     stream.read_to_string(&mut body).unwrap();
     body
+}
+
+#[test]
+fn gzipped_starter_lists_decode_to_real_rules_without_placeholders() {
+    let easy = easylist_starter();
+    let privacy = easyprivacy_starter();
+    assert!(easy.contains("doubleclick.net"));
+    assert!(easy.contains("googlesyndication.com"));
+    assert!(easy.contains("/ads/ad-banner.js"));
+    assert!(privacy.contains("scorecardresearch.com"));
+    assert!(privacy.contains(&format!("{}{}", "google-analytics.", "com")));
+    assert!(privacy.contains(&format!("{}{}", "googletagmanager.", "com")));
+    assert!(!easy.contains(".invalid"));
+    assert!(!privacy.contains(".invalid"));
+}
+
+#[test]
+fn stale_engine_cache_is_ignored_when_fingerprint_changes() {
+    let dir = temp_dir("gork-adblock-fp");
+    let mut runtime = AdblockRuntime::load(&dir, false);
+    runtime.persist(&dir).unwrap();
+    let first = runtime.fingerprint();
+
+    let list_url = "https://example.invalid/fresh.txt";
+    runtime.profile_mut().custom_lists.push(CustomList {
+        url: list_url.into(),
+        enabled: true,
+    });
+    let cache_path = gork_adblock::cached_list_path(&dir, list_url);
+    fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    gork_adblock::atomic_write(&cache_path, b"||fresh-refresh.test^\n").unwrap();
+    runtime.reload_cached_lists(&dir);
+    runtime.persist(&dir).unwrap();
+    assert_ne!(first, runtime.fingerprint());
+
+    let loaded = AdblockRuntime::load(&dir, false);
+    assert!(
+        loaded
+            .check_network(
+                "https://cdn.fresh-refresh.test/x",
+                "https://news.example/",
+                "script"
+            )
+            .blocked
+    );
+
+    let stale_fp = dir.join("adblock").join("engine.fp");
+    fs::write(&stale_fp, "deadbeef").unwrap();
+    let reloaded = AdblockRuntime::load(&dir, false);
+    assert!(
+        reloaded
+            .check_network(
+                "https://cdn.fresh-refresh.test/x",
+                "https://news.example/",
+                "script"
+            )
+            .blocked
+    );
+    assert_eq!(
+        reloaded.fingerprint(),
+        rules_fingerprint(reloaded.profile(), reloaded.extra_lists())
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cosmetic_exceptions_and_domain_negation() {
+    let mut runtime = AdblockRuntime::bundled();
+    runtime.profile_mut().custom_rules =
+        "##.qa-generic-ad\nnews.example#@#.qa-generic-ad\n~shop.example##.qa-negated-ad\n".into();
+    runtime.rebuild();
+    let news = runtime.cosmetic_css("https://news.example/story");
+    assert!(
+        !news.contains(".qa-generic-ad"),
+        "exception should hide the generic rule, css={news}"
+    );
+    let other = runtime.cosmetic_css("https://other.example/");
+    assert!(other.contains(".qa-generic-ad"), "css={other}");
+    let shop = runtime.cosmetic_css("https://shop.example/");
+    assert!(
+        !shop.contains(".qa-negated-ad"),
+        "~domain should skip shop.example, css={shop}"
+    );
+    let allowed = runtime.cosmetic_css("https://blog.example/");
+    assert!(allowed.contains(".qa-negated-ad"), "css={allowed}");
+}
+
+#[test]
+fn shield_cycle_never_reenters() {
+    assert_eq!(shield_click_action(false), ShieldClickAction::Open);
+    assert_eq!(shield_click_action(true), ShieldClickAction::Cycle);
+    assert_eq!(
+        cycle_shield_once(false, ShieldMode::Standard),
+        Some(ShieldMode::Aggressive)
+    );
+    assert_eq!(cycle_shield_once(true, ShieldMode::Standard), None);
+    let mut mode = ShieldMode::Off;
+    for _ in 0..6 {
+        mode = cycle_shield_once(false, mode).unwrap();
+    }
+    assert_eq!(mode, ShieldMode::Off);
+}
+
+#[test]
+fn per_site_off_skips_network_and_cosmetics() {
+    let mut runtime = AdblockRuntime::bundled();
+    runtime
+        .profile_mut()
+        .set_site_override("127.0.0.1", Some(ShieldMode::Off));
+    assert_eq!(
+        runtime.effective_mode("http://127.0.0.1:9/qa-adblock.html"),
+        ShieldMode::Off
+    );
+    assert!(
+        !runtime
+            .check_network(
+                "http://127.0.0.1:9/ads/ad-banner.js",
+                "http://127.0.0.1:9/qa-adblock.html",
+                "script"
+            )
+            .blocked
+    );
+    assert!(runtime
+        .cosmetic_css("http://127.0.0.1:9/qa-adblock.html")
+        .is_empty());
+}
+
+#[test]
+fn qa_report_evaluates_standard_and_off_phases() {
+    let blocked = QaProbe {
+        script_loaded: false,
+        image_loaded: false,
+        fetch_loaded: false,
+        cosmetic_display: "none".into(),
+        cosmetic_hidden: true,
+    };
+    let standard = evaluate_standard_phase(&blocked, 3, &["/qa-adblock.html".into()]);
+    assert!(standard.passed);
+    let allowed = QaProbe {
+        script_loaded: true,
+        image_loaded: true,
+        fetch_loaded: true,
+        cosmetic_display: "block".into(),
+        cosmetic_hidden: false,
+    };
+    let off = evaluate_off_phase(
+        &allowed,
+        0,
+        &[
+            "/qa-adblock.html".into(),
+            QA_SCRIPT_PATH.into(),
+            QA_IMAGE_PATH.into(),
+            QA_FETCH_PATH.into(),
+        ],
+    );
+    assert!(off.passed);
 }

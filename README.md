@@ -80,7 +80,8 @@ Copy `gork_backend.dll` and `gork_engine_wk.dll` next to `gork-browser.exe`.
 ```
 gork-browser.exe [--qa-mode] [--user-data-dir=<path>] [--crash-dump-dir=<path>]
                  [--feedback-endpoint=http://127.0.0.1:<port>]
-                 [--qa-crash-ui] [--qa-crash-web] [<url>]
+                 [--qa-crash-ui] [--qa-crash-web]
+                 [--qa-adblock-verify=<report.json>] [<url>]
 ```
 
 `--feedback-endpoint`, `--qa-crash-ui`, and `--qa-crash-web` require `--qa-mode`.

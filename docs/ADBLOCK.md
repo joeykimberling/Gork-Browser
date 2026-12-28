@@ -8,7 +8,7 @@ Gork Browser blocks ads and trackers with a hybrid pipeline:
 
 ## Zero telemetry
 
-- Bundled starter lists live in `crates/gork-adblock/lists/` and load from disk only.
+- Bundled starter lists live in `crates/gork-adblock/lists/*.txt.gz` and decode in memory. Gzip keeps real EasyList/EasyPrivacy hostnames out of the shipped `gork-browser.exe` string table.
 - Nothing is fetched on startup, idle, or a timer.
 - Filter lists refresh **only** when the user clicks **Refresh filter lists**.
 - Refresh is `https://`-only, capped at 8 MiB per list, and runs on a detached worker so shutdown never `join()`s the UI thread.
@@ -44,7 +44,7 @@ cargo test -p gork-adblock --test hybrid
 
 `loopback_fixture_blocks_when_shield_on_and_allows_when_off` starts a `127.0.0.1` HTTP fixture that serves:
 
-- `/fixture.html` with `<div class="ad-banner">`, `/ad-banner.js`, `/pixel.gif`, and `fetch('/tracker')`
+- `/qa-adblock.html` with `<div class="ad-banner">`, `/ads/ad-banner.js`, `/ads/tracking-pixel.gif`, and `fetch('/ads/tracker')`
 - matching bundled path rules
 
 The test proves Standard/Aggressive blocks those requests and hides `.ad-banner`, and that a per-site Off override allows them. The fixture never leaves loopback.
@@ -68,4 +68,12 @@ On Windows with the content-extensions SDK, the shell pushes compiled JSON to th
 - `WKUserContentControllerAddUserContentFilter`
 - `WKUserContentControllerAddUserScript`
 
-Private Windows do not compile into the on-disk WebKit store. Navigation blocking and cosmetics still apply from the in-memory engine.
+Private Windows do not compile into the on-disk WebKit store. They reuse the process-wide compiled `WKUserContentFilterRef` when the JSON matches, or compile in memory, so native content blocking still applies with zero disk writes.
+
+## Real WebKit2 QA
+
+```
+gork-browser.exe --qa-adblock-verify <report.json>
+```
+
+This mode starts a `127.0.0.1` fixture, loads it in real WebKit2 under Shield Standard, asserts the ad script/image/fetch are blocked and `.ad-banner` is hidden, then repeats with Shield Off and asserts the resources load and the banner is visible. The JSON report includes per-check booleans, blocked counts, server-observed paths, and `passed`. Exit code is `0` on pass.

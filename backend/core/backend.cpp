@@ -186,8 +186,10 @@ int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
 {
     if (!backend || !backend->engine)
         return 0;
-    if (backend->adblock.url_is_blocked(url)) {
-        backend->loader.vtable()->load_url(backend->engine, backend->resolve(view), url);
+    GorkHwnd resolved = backend->resolve(view);
+    const bool shield_on = backend->adblock_runtime.view_enabled(view);
+    if (shield_on && backend->adblock.url_is_blocked(url)) {
+        backend->loader.vtable()->load_url(backend->engine, resolved, url);
         return 0;
     }
     backend->profiles.record_visit(url ? url : "", url ? url : "");

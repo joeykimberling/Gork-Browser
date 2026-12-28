@@ -1,6 +1,8 @@
 #include "engine_internal.h"
 
+#include <atomic>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #if defined(_WIN32)
@@ -16,6 +18,9 @@ GorkEngine* create_engine(const char* user_data_dir)
 {
     auto* engine = new GorkEngine();
     engine->user_data_dir = user_data_dir ? user_data_dir : "";
+#if !defined(GORK_USE_STUB_WEBKIT)
+    engine->content_compile_alive = std::make_shared<std::atomic<bool>>(true);
+#endif
     return engine;
 }
 

@@ -33,6 +33,8 @@ public:
     std::string view_cosmetic_script(void* view) const;
 
     std::string rewrite_url(const char* url) const;
+    std::string rewrite_url_for_view(void* view, const char* url) const;
+    bool view_enabled(void* view) const;
     static std::string strip_tracking_params(const std::string& url);
     static std::string unwrap_bounce_tracker(const std::string& url);
 

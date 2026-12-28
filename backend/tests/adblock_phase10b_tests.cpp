@@ -113,6 +113,18 @@ int main()
     gork_backend_reset_view_adblock_stats(backend, view);
     expect(gork_backend_view_blocked_count(backend, view) == 0, "stats reset");
 
+    expect(
+        gork_backend_set_view_adblock(backend, view, 0, "", "") == 1,
+        "per-view shield off accepted");
+    expect(
+        gork_backend_load_url(backend, view, "https://ads.doubleclick.net/pagead") == 1,
+        "shield off allows previously blocked navigation");
+    expect(
+        gork_backend_rewrite_adblock_url(
+            backend, "https://shop.example/item?utm_source=news", rewritten, sizeof(rewritten))
+            > 0,
+        "global rewrite still available");
+
     gork_backend_destroy_view(backend, view);
     gork_backend_destroy(backend);
 #if defined(_WIN32)

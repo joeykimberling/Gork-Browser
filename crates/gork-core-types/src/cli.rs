@@ -11,6 +11,7 @@ pub struct CliArgs {
     pub feedback_endpoint: Option<String>,
     pub qa_crash_ui: bool,
     pub qa_crash_web: bool,
+    pub qa_adblock_verify: Option<PathBuf>,
     pub private_window: bool,
     pub url: Option<String>,
 }
@@ -56,6 +57,13 @@ where
                 "private" => parsed.private_window = true,
                 "qa-crash-ui" => parsed.qa_crash_ui = true,
                 "qa-crash-web" => parsed.qa_crash_web = true,
+                "qa-adblock-verify" => {
+                    parsed.qa_adblock_verify = Some(PathBuf::from(take_value(
+                        "qa-adblock-verify",
+                        inline,
+                        &mut iter,
+                    )?))
+                }
                 "user-data-dir" => {
                     parsed.user_data_dir = Some(PathBuf::from(take_value(
                         "user-data-dir",

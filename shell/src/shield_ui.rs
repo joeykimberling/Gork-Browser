@@ -1,10 +1,14 @@
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, TextOutW, PAINTSTRUCT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, DrawTextW, EndPaint, DT_LEFT, DT_NOPREFIX, DT_WORDBREAK, PAINTSTRUCT,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, RegisterClassW,
-    SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, SW_SHOW, WM_CLOSE,
-    WM_DESTROY, WM_NCDESTROY, WM_PAINT, WNDCLASSW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    RegisterClassW, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, SW_SHOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_KILLFOCUS, WM_NCDESTROY,
+    WM_PAINT, WNDCLASSW, WS_POPUP, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
@@ -95,14 +99,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     2 => "Aggressive",
                     _ => "Standard",
                 };
+                let domains = if state.domains.trim().is_empty() {
+                    "No blocked domains yet".to_string()
+                } else {
+                    state.domains.replace('\n', "\r\n")
+                };
                 let text = format!(
-                    "Shield {mode} · {} blocked\n{}\n{}",
-                    state.blocked, state.host, state.domains
+                    "Shield {mode} · {} blocked\r\n{}\r\n{}",
+                    state.blocked, state.host, domains
                 );
-                let wide: Vec<u16> = text.encode_utf16().collect();
-                let _ = TextOutW(hdc, 16, 16, &wide);
+                let mut wide: Vec<u16> = text.encode_utf16().collect();
+                let mut rect = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                rect.left += 16;
+                rect.top += 16;
+                rect.right -= 16;
+                rect.bottom -= 16;
+                let _ = DrawTextW(
+                    hdc,
+                    &mut wide,
+                    &mut rect,
+                    DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+                );
             }
             let _ = EndPaint(hwnd, &paint);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_ACTIVATE if (wparam.0 as u32 & 0xFFFF) == WA_INACTIVE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_CLOSE => {

@@ -85,6 +85,10 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page);
 #    ifndef WKFrameInfoRef_h
 typedef const struct OpaqueWKFrameInfo* WKFrameInfoRef;
 #    endif
+#    if __has_include(<WebKit/WKArray.h>)
+#      include <WebKit/WKArray.h>
+#      define GORK_HAS_WK_ARRAY 1
+#    endif
 #    if __has_include(<WebKit/WKUserScriptRef.h>)
 #      include <WebKit/WKUserScriptRef.h>
 #      define GORK_HAS_WK_USER_SCRIPT 1
@@ -420,8 +424,19 @@ void decide_navigation_policy(WKPageRef page,
             WKURLRef request_url = WKURLRequestCopyURL(request);
             url = copy_wk_url(request_url);
             if (!url.empty()) {
-                const std::string rewritten = eng->adblock_runtime.rewrite_url(url.c_str());
-                if (rewritten != url && navigation_action_is_main_frame(action) && page && listener) {
+                GorkHwnd hwnd = nullptr;
+                {
+                    std::lock_guard<std::mutex> lock(eng->stub_mu);
+                    EngineView* item = find_view_by_page(eng, page);
+                    if (item)
+                        hwnd = item->hwnd;
+                }
+                const bool shield_on = eng->adblock_runtime.view_enabled(hwnd);
+                const std::string rewritten = shield_on
+                    ? eng->adblock_runtime.rewrite_url_for_view(hwnd, url.c_str())
+                    : url;
+                if (shield_on && rewritten != url && navigation_action_is_main_frame(action) && page
+                    && listener) {
                     WKFramePolicyListenerIgnore(listener);
                     WKURLRef parsed = WKURLCreateWithUTF8CString(rewritten.c_str());
                     WKPageLoadURL(page, parsed);
@@ -433,17 +448,9 @@ void decide_navigation_policy(WKPageRef page,
                     return;
                 }
                 url = rewritten;
-                blocked = eng->adblock.url_is_blocked(url.c_str());
-                if (blocked) {
-                    GorkHwnd hwnd = nullptr;
-                    {
-                        std::lock_guard<std::mutex> lock(eng->stub_mu);
-                        EngineView* item = find_view_by_page(eng, page);
-                        if (item)
-                            hwnd = item->hwnd;
-                    }
+                blocked = shield_on && eng->adblock.url_is_blocked(url.c_str());
+                if (blocked)
                     eng->adblock_runtime.note_blocked(hwnd, url.c_str());
-                }
             }
             if (request_url)
                 WKRelease(request_url);
@@ -1582,10 +1589,11 @@ GorkHwnd engine_create_native_view_ex(
     view.private_mode = private_mode != 0 || (engine && engine->private_mode);
     std::string requested_owned = url ? url : "about:blank";
     requested_owned = engine_upgrade_http_url(engine, requested_owned);
-    if (engine)
+    if (engine && engine->adblock_runtime.shield_mode() != 0)
         requested_owned = engine->adblock_runtime.rewrite_url(requested_owned.c_str());
     const char* requested = requested_owned.c_str();
-    if (engine && engine->adblock.url_is_blocked(requested))
+    if (engine && engine->adblock_runtime.shield_mode() != 0
+        && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
     view.title = view.url;
@@ -1804,9 +1812,10 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 {
     std::string requested_owned = url ? url : "about:blank";
     requested_owned = engine_upgrade_http_url(engine, requested_owned);
-    requested_owned = engine->adblock_runtime.rewrite_url(requested_owned.c_str());
+    if (engine->adblock_runtime.view_enabled(view))
+        requested_owned = engine->adblock_runtime.rewrite_url_for_view(view, requested_owned.c_str());
     const char* requested = requested_owned.c_str();
-    if (engine->adblock.url_is_blocked(requested)) {
+    if (engine->adblock_runtime.view_enabled(view) && engine->adblock.url_is_blocked(requested)) {
         engine->adblock_runtime.note_blocked(view, requested);
         return 0;
     }
@@ -1864,7 +1873,8 @@ void engine_reload_native_view(GorkEngine* engine, GorkHwnd view, int bypass_cac
         auto it = engine->views.find(view);
         if (it == engine->views.end() || it->second.destroying)
             return;
-        if (engine->adblock.url_is_blocked(it->second.url.c_str()))
+        if (engine->adblock_runtime.view_enabled(view)
+            && engine->adblock.url_is_blocked(it->second.url.c_str()))
             return;
         it->second.last_reload_bypass_cache = bypass_cache != 0 ? 1 : 0;
         it->second.loading = true;
@@ -2080,6 +2090,10 @@ void engine_prepare_destroy(GorkEngine* engine)
         engine->login_capture_enabled = 0;
         engine->js_result_cb = nullptr;
         engine->js_result_user = nullptr;
+        if (engine->content_compile_alive)
+            engine->content_compile_alive->store(false);
+        engine->content_compile_inflight = 0;
+        engine->content_compile_pending = 0;
     }
     mark_webkit_destroying(engine);
     drain_memory_cache_removals(engine);
@@ -3341,12 +3355,59 @@ typedef enum {
     kWKUserScriptInjectionTimeAtDocumentEnd = 1
 } WKUserScriptInjectionTime;
 #endif
+#if !defined(GORK_HAS_WK_ARRAY)
+typedef const struct OpaqueWKArray* WKArrayRef;
+#endif
 #endif
 
 #if defined(_WIN32) && defined(GORK_HAS_WK_USER_CONTENT)
+static void compile_content_blocker(GorkEngine* engine);
+
 struct ContentCompileCtx {
     GorkEngine* engine = nullptr;
+    std::shared_ptr<std::atomic<bool>> alive;
+    std::string json;
+    uint64_t generation = 0;
 };
+
+static std::mutex g_shared_filter_mu;
+static void* g_shared_filter = nullptr;
+static std::string g_shared_filter_json;
+
+static void publish_shared_filter(WKUserContentFilterRef filter, const std::string& json)
+{
+    if (!filter || json.empty() || json == "[]")
+        return;
+    std::lock_guard<std::mutex> lock(g_shared_filter_mu);
+    if (g_shared_filter)
+        WKRelease(static_cast<WKTypeRef>(g_shared_filter));
+    WKRetain(filter);
+    g_shared_filter = const_cast<void*>(static_cast<const void*>(filter));
+    g_shared_filter_json = json;
+}
+
+static WKUserContentFilterRef retain_shared_filter(const std::string& json)
+{
+    std::lock_guard<std::mutex> lock(g_shared_filter_mu);
+    if (!g_shared_filter || g_shared_filter_json != json)
+        return nullptr;
+    WKRetain(static_cast<WKTypeRef>(g_shared_filter));
+    return static_cast<WKUserContentFilterRef>(g_shared_filter);
+}
+
+static void adopt_compiled_filter(GorkEngine* engine, WKUserContentFilterRef filter, const std::string& json)
+{
+    if (!engine)
+        return;
+    if (engine->compiled_filter)
+        WKRelease(static_cast<WKTypeRef>(engine->compiled_filter));
+    engine->compiled_filter = nullptr;
+    if (filter) {
+        WKRetain(filter);
+        engine->compiled_filter = const_cast<void*>(static_cast<const void*>(filter));
+    }
+    engine->compiled_blocker_json = json;
+}
 
 static void on_content_extension_compiled(
     WKUserContentFilterRef filter,
@@ -3357,27 +3418,51 @@ static void on_content_extension_compiled(
     if (!ctx)
         return;
     GorkEngine* engine = ctx->engine;
+    const bool alive = ctx->alive && ctx->alive->load();
+    const std::string compiled_json = ctx->json;
+    const uint64_t generation = ctx->generation;
     delete ctx;
-    if (engine)
-        engine->content_compile_inflight = 0;
-    if (!engine || result != 0 || !filter)
+    if (!alive || !engine)
         return;
-    if (engine->compiled_filter)
-        WKRelease(static_cast<WKTypeRef>(engine->compiled_filter));
-    WKRetain(filter);
-    engine->compiled_filter = const_cast<void*>(static_cast<const void*>(filter));
-    engine->compiled_blocker_json = engine->adblock_runtime.content_blocker_json();
+    engine->content_compile_inflight = 0;
+    const std::string current = engine->adblock_runtime.content_blocker_json();
+    const bool stale = current != compiled_json || engine->content_compile_generation != generation
+        || engine->content_compile_pending;
+    engine->content_compile_pending = 0;
+    if (result != 0 || !filter) {
+        if (stale)
+            compile_content_blocker(engine);
+        return;
+    }
+    adopt_compiled_filter(engine, filter, compiled_json);
+    if (!engine->private_mode)
+        publish_shared_filter(filter, compiled_json);
     engine_apply_adblock_all_views(engine);
+    if (stale || engine->adblock_runtime.content_blocker_json() != compiled_json)
+        compile_content_blocker(engine);
 }
 
 static void compile_content_blocker(GorkEngine* engine)
 {
     if (!engine)
         return;
+    if (!engine->content_compile_alive)
+        engine->content_compile_alive = std::make_shared<std::atomic<bool>>(true);
+    if (!engine->content_compile_alive->load())
+        return;
     const std::string json = engine->adblock_runtime.content_blocker_json();
     HMODULE webkit = webkit_module();
     if (!webkit)
         return;
+    if (engine->compiled_filter && engine->compiled_blocker_json == json)
+        return;
+    if (engine->private_mode) {
+        if (WKUserContentFilterRef shared = retain_shared_filter(json)) {
+            adopt_compiled_filter(engine, shared, json);
+            WKRelease(shared);
+            return;
+        }
+    }
 #if defined(GORK_HAS_WK_CONTENT_EXTENSIONS)
     using StoreCreateFn = WKUserContentExtensionStoreRef (*)(WKStringRef);
     using StoreCompileFn = void (*)(
@@ -3402,13 +3487,19 @@ static void compile_content_blocker(GorkEngine* engine)
                 WKRelease(wk_path);
             engine->content_store = const_cast<void*>(static_cast<const void*>(store));
         }
-        if (engine->compiled_filter && engine->compiled_blocker_json == json)
-            return;
-        if (engine->content_store && !engine->private_mode && json != "[]"
-            && !engine->content_compile_inflight) {
+        if (engine->content_store && !engine->private_mode && json != "[]") {
+            if (engine->content_compile_inflight) {
+                engine->content_compile_pending = 1;
+                return;
+            }
             WKStringRef ident = WKStringCreateWithUTF8CString("gork-shield");
             WKStringRef rules = WKStringCreateWithUTF8CString(json.c_str());
-            auto* ctx = new ContentCompileCtx { engine };
+            auto* ctx = new ContentCompileCtx {
+                engine,
+                engine->content_compile_alive,
+                json,
+                ++engine->content_compile_generation};
+            engine->compiling_blocker_json = json;
             engine->content_compile_inflight = 1;
             store_compile(
                 static_cast<WKUserContentExtensionStoreRef>(engine->content_store),
@@ -3432,10 +3523,11 @@ static void compile_content_blocker(GorkEngine* engine)
     WKStringRef name = WKStringCreateWithUTF8CString("gork-shield");
     WKStringRef rules = WKStringCreateWithUTF8CString(json.c_str());
     WKUserContentFilterRef filter = filter_create(name, rules);
-    if (engine->compiled_filter)
-        WKRelease(static_cast<WKTypeRef>(engine->compiled_filter));
-    engine->compiled_filter = const_cast<void*>(static_cast<const void*>(filter));
-    engine->compiled_blocker_json = json;
+    adopt_compiled_filter(engine, filter, json);
+    if (!engine->private_mode && filter)
+        publish_shared_filter(filter, json);
+    if (filter)
+        WKRelease(filter);
     if (name)
         WKRelease(name);
     if (rules)
@@ -3457,28 +3549,39 @@ static void apply_user_content_filter(GorkEngine* engine, EngineView* view)
 
 static void apply_cosmetic_script(EngineView* view, const std::string& script)
 {
-    if (!view || !view->wk_ucc || script.empty())
+    if (!view || !view->wk_ucc)
         return;
     auto ucc = static_cast<WKUserContentControllerRef>(view->wk_ucc);
     using RemoveFn = void (*)(WKUserContentControllerRef);
-    using CreateFn = WKUserScriptRef (*)(WKStringRef, int, bool);
     using AddFn = void (*)(WKUserContentControllerRef, WKUserScriptRef);
     HMODULE webkit = webkit_module();
     if (!webkit)
         return;
     auto remove_all =
         reinterpret_cast<RemoveFn>(GetProcAddress(webkit, "WKUserContentControllerRemoveAllUserScripts"));
-    auto create_script = reinterpret_cast<CreateFn>(GetProcAddress(webkit, "WKUserScriptCreateWithSource"));
-    if (!create_script)
-        create_script = reinterpret_cast<CreateFn>(GetProcAddress(webkit, "WKUserScriptCreate"));
-    auto add_script =
-        reinterpret_cast<AddFn>(GetProcAddress(webkit, "WKUserContentControllerAddUserScript"));
-    if (!create_script || !add_script)
-        return;
     if (remove_all)
         remove_all(ucc);
+    if (script.empty())
+        return;
+    auto add_script =
+        reinterpret_cast<AddFn>(GetProcAddress(webkit, "WKUserContentControllerAddUserScript"));
+    if (!add_script)
+        return;
     WKStringRef source = WKStringCreateWithUTF8CString(script.c_str());
-    WKUserScriptRef user_script = create_script(source, 0, false);
+    WKUserScriptRef user_script = nullptr;
+#if defined(GORK_HAS_WK_USER_SCRIPT)
+    user_script = WKUserScriptCreateWithSource(
+        source, nullptr, nullptr, kWKUserScriptInjectionTimeAtDocumentStart, false);
+#else
+    using CreateFn = WKUserScriptRef (*)(
+        WKStringRef, WKArrayRef, WKArrayRef, WKUserScriptInjectionTime, bool);
+    auto create_script =
+        reinterpret_cast<CreateFn>(GetProcAddress(webkit, "WKUserScriptCreateWithSource"));
+    if (create_script) {
+        user_script = create_script(
+            source, nullptr, nullptr, kWKUserScriptInjectionTimeAtDocumentStart, false);
+    }
+#endif
     if (user_script) {
         add_script(ucc, user_script);
         WKRelease(user_script);

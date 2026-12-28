@@ -205,6 +205,65 @@ extern "C" void GorkEngineSetFindCountCallback(
     engine_set_find_count_callback(engine, callback, user);
 }
 
+extern "C" void GorkEngineSetGlanceCallback(
+    GorkEngine* engine,
+    GorkEngineGlanceFn callback,
+    void* user)
+{
+    engine_set_glance_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetDownloadCallback(
+    GorkEngine* engine,
+    GorkEngineDownloadFn callback,
+    void* user)
+{
+    engine_set_download_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetMediaCallback(
+    GorkEngine* engine,
+    GorkEngineMediaFn callback,
+    void* user)
+{
+    engine_set_media_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetQaMode(GorkEngine* engine, int qa_mode)
+{
+    engine_set_qa_mode(engine, qa_mode);
+}
+
+extern "C" int GorkEngineCancelDownload(GorkEngine* engine, uint64_t download_id)
+{
+    return engine_cancel_download(engine, download_id);
+}
+
+extern "C" int GorkEngineSetViewMuted(GorkEngine* engine, GorkHwnd view, int muted)
+{
+    return engine_set_view_muted(engine, view, muted);
+}
+
+extern "C" int GorkEngineViewIsMuted(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_view_is_muted(engine, view);
+}
+
+extern "C" int GorkEngineViewIsAudible(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_view_is_audible(engine, view);
+}
+
+extern "C" int GorkEngineMediaPlayPause(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_media_play_pause(engine, view);
+}
+
+extern "C" int GorkEngineRefreshMediaState(GorkEngine* engine, GorkHwnd view)
+{
+    return engine_refresh_media_state(engine, view);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

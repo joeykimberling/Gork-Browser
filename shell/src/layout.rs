@@ -1,7 +1,7 @@
 use gork_backend_sys::GorkViewRect;
 use gork_core_types::layout::{
-    glance_layout, split_layout, ChromeLayout, ContentRect, GlanceLayout, SplitLayout,
-    WindowMetrics,
+    glance_layout, multi_split_layout, split_layout, ChromeLayout, ContentRect, GlanceLayout,
+    MultiSplitLayout, SplitLayout, WindowMetrics,
 };
 use gork_core_types::tabs::SplitPair;
 
@@ -12,6 +12,7 @@ use crate::titlebar::scale;
 pub struct ViewPlacement {
     pub content: ContentRect,
     pub split: Option<SplitLayout>,
+    pub multi: Option<MultiSplitLayout>,
     pub glance: Option<GlanceLayout>,
 }
 
@@ -22,11 +23,21 @@ pub fn compute_view_placement(
     glance_open: bool,
 ) -> ViewPlacement {
     let content = chrome.web_content_rect(metrics);
+    let multi = split.map(|pair| {
+        multi_split_layout(
+            content,
+            pair.layout,
+            pair.pane_count(),
+            pair.ratio,
+            pair.ratio_y,
+        )
+    });
     let split = split.map(|pair| split_layout(content, pair.ratio));
     let glance = glance_open.then(|| glance_layout(content));
     ViewPlacement {
         content,
         split,
+        multi,
         glance,
     }
 }

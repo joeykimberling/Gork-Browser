@@ -9,8 +9,10 @@ pub mod autocomplete;
 pub mod bookmarks;
 pub mod chrome_events;
 pub mod cli;
+pub mod command_palette;
 pub mod compact;
 pub mod crash_meta;
+pub mod downloads;
 pub mod feedback;
 pub mod history;
 pub mod layout;
@@ -44,6 +46,9 @@ pub use chrome_events::{
     tab_index_for_vertical_click, tick_visible_awake_tab, ViewVisibilityAction,
 };
 pub use cli::{parse_cli, CliArgs, CliError};
+pub use command_palette::{
+    fuzzy_score, palette_items, CommandPaletteState, PaletteAction, PaletteItem, PaletteKind,
+};
 pub use compact::{
     clamp_edge_zone_dip, CompactEscape, CompactEvent, CompactHolds, CompactReveal, CompactState,
     COMPACT_EDGE_ZONE_DEFAULT_DIP, COMPACT_HIDE_ANIM_MS, COMPACT_HIDE_GRACE_MS,
@@ -53,6 +58,10 @@ pub use crash_meta::{
     read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,
     write_crash_metadata, CrashMetadata,
 };
+pub use downloads::{
+    sanitize_download_filename, unique_download_path, DownloadRecord, DownloadState, DownloadStore,
+    DOWNLOADS_CAP, DOWNLOADS_FILE,
+};
 pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
@@ -61,8 +70,9 @@ pub use history::{
     load_history, save_history, should_record_history, HistoryEntry, HistoryStore, HISTORY_CAP,
 };
 pub use layout::{
-    clamp_split_ratio, glance_layout, rect_contains, split_layout, ChromeLayout, ContentRect,
-    GlanceLayout, SidebarMode, SplitLayout, TabLayout, WindowMetrics,
+    clamp_split_ratio, glance_layout, multi_split_layout, rect_contains, split_layout,
+    ChromeLayout, ContentRect, GlanceLayout, MultiSplitLayout, SidebarMode, SplitDivider,
+    SplitLayout, TabLayout, WindowMetrics,
 };
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
 pub use passwords::{
@@ -90,8 +100,9 @@ pub use sidebar::{
 pub use tab_sleep::{TabSleepEvent, TabSleepPolicy, TabSleepState};
 pub use tabs::{
     clamp_zoom, should_sync_omnibar, BrowserSession, DropTarget, Essential, GlancePreview,
-    LiveNavUpdate, SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace, ESSENTIALS_CAP,
-    FOLDER_DEPTH_CAP, GLANCE_CALLBACK_TAB_ID, WORKSPACE_ICONS, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
+    LiveNavUpdate, SplitLayoutKind, SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace,
+    ESSENTIALS_CAP, FOLDER_DEPTH_CAP, GLANCE_CALLBACK_TAB_ID, WORKSPACE_ICONS, ZOOM_MAX, ZOOM_MIN,
+    ZOOM_STEP,
 };
 pub use uia::{control_id, AutomationId};
 pub use visual::{

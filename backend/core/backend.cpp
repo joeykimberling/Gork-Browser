@@ -121,6 +121,9 @@ GorkBackend* gork_backend_create(const GorkBackendConfig* config)
     }
     if (backend->loader.vtable()->set_adblock_enabled)
         backend->loader.vtable()->set_adblock_enabled(backend->engine, 1);
+    using SetQaFn = void (*)(GorkEngine*, int);
+    if (auto* set_qa = reinterpret_cast<SetQaFn>(backend->loader.symbol("GorkEngineSetQaMode")))
+        set_qa(backend->engine, backend->qa_mode ? 1 : 0);
     return backend.release();
 }
 
@@ -514,6 +517,99 @@ void gork_backend_set_find_count_callback(
     auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetFindCountCallback"));
     if (fn)
         fn(backend->engine, callback, user);
+}
+
+void gork_backend_set_glance_callback(
+    GorkBackend* backend,
+    GorkGlanceRequestFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkGlanceRequestFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetGlanceCallback"));
+    if (fn)
+        fn(backend->engine, callback, user);
+}
+
+void gork_backend_set_download_callback(
+    GorkBackend* backend,
+    GorkDownloadEventFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkDownloadEventFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetDownloadCallback"));
+    if (fn)
+        fn(backend->engine, callback, user);
+}
+
+void gork_backend_set_media_callback(
+    GorkBackend* backend,
+    GorkMediaEventFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkMediaEventFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetMediaCallback"));
+    if (fn)
+        fn(backend->engine, callback, user);
+}
+
+int gork_backend_cancel_download(GorkBackend* backend, uint64_t download_id)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, uint64_t);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineCancelDownload"));
+    return fn ? fn(backend->engine, download_id) : 0;
+}
+
+int gork_backend_set_view_muted(GorkBackend* backend, GorkHwnd view, int muted)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetViewMuted"));
+    return fn ? fn(backend->engine, backend->resolve(view), muted) : 0;
+}
+
+int gork_backend_view_is_muted(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineViewIsMuted"));
+    return fn ? fn(backend->engine, backend->resolve(view)) : 0;
+}
+
+int gork_backend_view_is_audible(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineViewIsAudible"));
+    return fn ? fn(backend->engine, backend->resolve(view)) : 0;
+}
+
+int gork_backend_media_play_pause(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineMediaPlayPause"));
+    return fn ? fn(backend->engine, backend->resolve(view)) : 0;
+}
+
+int gork_backend_refresh_media_state(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineRefreshMediaState"));
+    return fn ? fn(backend->engine, backend->resolve(view)) : 0;
 }
 
 }  // extern "C"

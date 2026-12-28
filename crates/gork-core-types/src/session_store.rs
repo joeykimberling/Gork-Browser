@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_fs::{atomic_write, read_to_string};
 use crate::compact::CompactState;
 use crate::tabs::{
-    BrowserSession, Essential, SplitPair, SplitPane, Tab, TabFolder, TabId, Workspace,
+    BrowserSession, Essential, SplitLayoutKind, SplitPair, SplitPane, Tab, TabFolder, TabId,
+    Workspace,
 };
 
 pub const SESSION_VERSION: u32 = 2;
@@ -39,6 +40,14 @@ pub struct SessionSplitRecord {
     pub ratio: f32,
     #[serde(default)]
     pub focus_right: bool,
+    #[serde(default)]
+    pub extra: Vec<usize>,
+    #[serde(default = "default_ratio")]
+    pub ratio_y: f32,
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default)]
+    pub focus_index: usize,
 }
 
 fn default_ratio() -> f32 {
@@ -245,11 +254,20 @@ fn split_record(session: &BrowserSession) -> Option<SessionSplitRecord> {
 fn split_from_tabs(pair: &SplitPair, tabs: &[Tab]) -> Option<SessionSplitRecord> {
     let left = tabs.iter().position(|t| t.id == pair.left_tab_id)?;
     let right = tabs.iter().position(|t| t.id == pair.right_tab_id)?;
+    let extra = pair
+        .extra_tab_ids
+        .iter()
+        .filter_map(|id| tabs.iter().position(|t| t.id == *id))
+        .collect();
     Some(SessionSplitRecord {
         left,
         right,
         ratio: pair.ratio,
         focus_right: pair.focus == SplitPane::Right,
+        extra,
+        ratio_y: pair.ratio_y,
+        layout: pair.layout.as_str().to_string(),
+        focus_index: pair.focus.index(),
     })
 }
 
@@ -314,11 +332,24 @@ fn restore_split(record: &SessionSplitRecord, tabs: &[Tab]) -> Option<SplitPair>
     let right = tabs.get(record.right)?;
     let mut pair = SplitPair::new(left.id, right.id)?;
     pair.set_ratio(record.ratio);
-    pair.focus = if record.focus_right {
+    pair.ratio_y = SplitPair::clamp_ratio(record.ratio_y);
+    pair.layout = SplitLayoutKind::parse(&record.layout);
+    for index in &record.extra {
+        if let Some(tab) = tabs.get(*index) {
+            pair.add_pane(tab.id);
+        }
+    }
+    pair.layout = SplitLayoutKind::parse(&record.layout);
+    pair.focus = if record.focus_index > 0 {
+        SplitPane::from_index(record.focus_index)
+    } else if record.focus_right {
         SplitPane::Right
     } else {
         SplitPane::Left
     };
+    if pair.focus.index() >= pair.pane_count() {
+        pair.focus = SplitPane::Left;
+    }
     Some(pair)
 }
 

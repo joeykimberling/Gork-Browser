@@ -86,3 +86,25 @@ pub type FnAutofillCredentials = unsafe extern "C" fn(
     *const c_char,
     *const c_char,
 ) -> c_int;
+
+pub type GorkGlanceRequestFn = unsafe extern "C" fn(*mut c_void, GorkHwnd, *const c_char);
+pub type GorkDownloadEventFn = unsafe extern "C" fn(
+    *mut c_void,
+    u64,
+    c_int,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    u64,
+    u64,
+);
+pub type GorkMediaEventFn = unsafe extern "C" fn(*mut c_void, GorkHwnd, c_int, c_int);
+pub type FnSetGlanceCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkGlanceRequestFn>, *mut c_void);
+pub type FnSetDownloadCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkDownloadEventFn>, *mut c_void);
+pub type FnSetMediaCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkMediaEventFn>, *mut c_void);
+pub type FnCancelDownload = unsafe extern "C" fn(*mut GorkBackend, u64) -> c_int;
+pub type FnSetViewMuted = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int) -> c_int;
+pub type FnViewMediaFlag = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> c_int;

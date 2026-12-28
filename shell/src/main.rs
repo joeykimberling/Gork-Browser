@@ -28,6 +28,8 @@ mod backend_ffi;
 #[cfg(windows)]
 mod chrome;
 #[cfg(windows)]
+mod command_palette_modal;
+#[cfg(windows)]
 mod compact_overlay;
 #[cfg(windows)]
 mod crash_handler;
@@ -35,6 +37,10 @@ mod crash_handler;
 mod crash_ui;
 #[cfg(windows)]
 mod credentials;
+#[cfg(windows)]
+mod downloads_popup;
+#[cfg(windows)]
+mod downloads_store;
 #[cfg(windows)]
 mod feedback_ui;
 #[cfg(windows)]
@@ -59,6 +65,8 @@ mod optical_glass;
 mod passwords_ui;
 #[cfg(windows)]
 mod pill_button;
+#[cfg(windows)]
+mod pip_window;
 #[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]

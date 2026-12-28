@@ -21,6 +21,7 @@ use crate::titlebar::scale;
 const GLANCE_CLASS: windows::core::PCWSTR = w!("GorkGlanceHeader");
 pub const WM_GLANCE_EXPAND: u32 = 0x8009;
 pub const WM_GLANCE_CLOSE: u32 = 0x800A;
+pub const WM_GLANCE_SPLIT: u32 = 0x801F;
 
 pub struct GlanceChrome {
     pub header: HWND,
@@ -114,6 +115,8 @@ pub fn glance_header_hit(
         Some(GlanceHeaderHit::Close)
     } else if dip_rect_contains_px(glance.expand_button, x_px, y_px, dpi) {
         Some(GlanceHeaderHit::Expand)
+    } else if dip_rect_contains_px(glance.split_button, x_px, y_px, dpi) {
+        Some(GlanceHeaderHit::Split)
     } else if dip_rect_contains_px(glance.header, x_px, y_px, dpi) {
         Some(GlanceHeaderHit::Header)
     } else {
@@ -124,6 +127,7 @@ pub fn glance_header_hit(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlanceHeaderHit {
     Expand,
+    Split,
     Close,
     Header,
 }
@@ -249,10 +253,13 @@ unsafe extern "system" fn glance_proc(
             let _ = GetClientRect(hwnd, &mut client);
             let dpi = GetDpiForWindow(hwnd);
             let (close_zone, expand_zone) = header_zones(client, dpi);
+            let split_zone = expand_zone + scale(148, dpi);
             let message = if x >= client.right - close_zone {
                 WM_GLANCE_CLOSE
             } else if x >= client.right - expand_zone {
                 WM_GLANCE_EXPAND
+            } else if x >= client.right - split_zone {
+                WM_GLANCE_SPLIT
             } else {
                 0
             };

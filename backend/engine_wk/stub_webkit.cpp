@@ -1,6 +1,7 @@
 #include "engine_internal.h"
 #include "js_escape.h"
 #include "page_context.h"
+#include "pane_host.h"
 #include "secure_zero.h"
 
 #include <algorithm>
@@ -290,14 +291,15 @@ GorkHwnd engine_create_native_view(
 
 #if defined(_WIN32)
     ensure_class();
-    const DWORD style = parent ? (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) : WS_POPUP;
+    HWND host = gork_create_pane_host(parent); // GorkPaneHost isolates each stub view
+    const DWORD style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     int width = 640;
     int height = 480;
-    if (parent) {
-        RECT parent_client {};
-        if (GetClientRect(parent, &parent_client) && parent_client.right > 0 && parent_client.bottom > 0) {
-            width = parent_client.right;
-            height = parent_client.bottom;
+    if (host) {
+        RECT host_client {};
+        if (GetClientRect(host, &host_client) && host_client.right > 0 && host_client.bottom > 0) {
+            width = host_client.right;
+            height = host_client.bottom;
         }
     }
     HWND hwnd = CreateWindowExW(
@@ -309,12 +311,16 @@ GorkHwnd engine_create_native_view(
         0,
         width,
         height,
-        parent,
+        host ? host : parent,
         nullptr,
         GetModuleHandleW(nullptr),
         nullptr);
-    view.hwnd = hwnd;
+    view.web_hwnd = hwnd;
+    view.hwnd = host ? host : hwnd;
     if (hwnd) {
+        gork_apply_clip_styles(hwnd);
+        if (host)
+            gork_fill_host(host, hwnd);
         ShowWindow(hwnd, SW_SHOW);
         InvalidateRect(hwnd, nullptr, TRUE);
         UpdateWindow(hwnd);
@@ -386,7 +392,7 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
     if (it == engine->views.end() || it->second.sleeping)
         return;
 #if defined(_WIN32)
-    SetWindowRgn(it->second.hwnd, nullptr, TRUE);
+    gork_resize_pane_host(it->second.hwnd, it->second.web_hwnd, rect);
     SetWindowPos(
         it->second.hwnd,
         nullptr,
@@ -395,15 +401,7 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         rect.width,
         rect.height,
         SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-    ShowWindow(it->second.hwnd, SW_SHOW);
-    SendMessageW(it->second.hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
-    InvalidateRect(it->second.hwnd, nullptr, TRUE);
     UpdateWindow(it->second.hwnd);
-    RedrawWindow(
-        it->second.hwnd,
-        nullptr,
-        nullptr,
-        RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
 #else
     (void)rect;
 #endif
@@ -765,9 +763,7 @@ void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
     auto it = engine->views.find(view);
     if (it == engine->views.end() || !it->second.hwnd)
         return;
-    ShowWindow(it->second.hwnd, SW_SHOW);
-    InvalidateRect(it->second.hwnd, nullptr, TRUE);
-    UpdateWindow(it->second.hwnd);
+    gork_present_pane_host(it->second.hwnd, it->second.web_hwnd);
 #else
     (void)engine;
     (void)view;
@@ -854,4 +850,107 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
     ++engine->find_generation;
     if (engine->find_generation == 0)
         engine->find_generation = 1;
+}
+
+void engine_set_glance_callback(GorkEngine* engine, GorkEngineGlanceFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->glance_cb = callback;
+    engine->glance_user = user;
+}
+
+void engine_set_download_callback(GorkEngine* engine, GorkEngineDownloadFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->download_cb = callback;
+    engine->download_user = user;
+}
+
+void engine_set_media_callback(GorkEngine* engine, GorkEngineMediaFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->media_cb = callback;
+    engine->media_user = user;
+}
+
+void engine_set_qa_mode(GorkEngine* engine, int qa_mode)
+{
+    if (engine)
+        engine->qa_mode = qa_mode;
+}
+
+int engine_cancel_download(GorkEngine*, uint64_t)
+{
+    return 1;
+}
+
+int engine_set_view_muted(GorkEngine* engine, GorkHwnd view, int muted)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    it->second.muted = muted != 0;
+    return 1;
+}
+
+int engine_view_is_muted(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.muted ? 1 : 0;
+}
+
+int engine_view_is_audible(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.audible ? 1 : 0;
+}
+
+int engine_media_play_pause(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    it->second.audible = !it->second.audible;
+    return 1;
+}
+
+int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    bool audible = false;
+    bool muted = false;
+    GorkEngineMediaFn cb = nullptr;
+    void* user = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        audible = it->second.audible;
+        muted = it->second.muted;
+        cb = engine->media_cb;
+        user = engine->media_user;
+    }
+    if (cb)
+        cb(user, view, audible ? 1 : 0, muted ? 1 : 0);
+    return audible ? 1 : 0;
 }

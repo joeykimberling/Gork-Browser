@@ -9,6 +9,7 @@
 #include "js_escape.h"
 #include "memory_config.h"
 #include "page_context.h"
+#include "pane_host.h"
 #include "secure_zero.h"
 
 #if defined(_WIN32)
@@ -37,6 +38,20 @@
 #  include <WebKit/WKWebsiteDataStoreRef.h>
 #  include <WebKit/WebKit2_C.h>
 #  if defined(__has_include)
+#    if __has_include(<WebKit/WKContextDownloadClient.h>)
+#      include <WebKit/WKContextDownloadClient.h>
+#      define GORK_HAS_WK_DOWNLOAD_CLIENT 1
+#    endif
+#    if __has_include(<WebKit/WKDownload.h>)
+#      include <WebKit/WKDownload.h>
+#      define GORK_HAS_WK_DOWNLOAD 1
+#    endif
+#    if __has_include(<WebKit/WKNavigationActionRef.h>)
+#      define GORK_HAS_WK_NAVIGATION_ACTION 1
+#    endif
+#  endif
+#  include <shlobj.h>
+#  if defined(__has_include)
 #    if __has_include(<WebKit/WKSerializedScriptValue.h>)
 #      include <WebKit/WKSerializedScriptValue.h>
 #      define GORK_HAS_WK_SERIALIZED_SCRIPT_VALUE 1
@@ -55,6 +70,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #if defined(_WIN32)
@@ -167,6 +183,8 @@ void emit_title_changed(GorkEngine* engine, WKPageRef page, const std::string& t
         callbacks.on_title_changed(callbacks.user, committed.c_str());
 }
 
+void install_download_client(GorkEngine* engine);
+
 void emit_loading_changed(GorkEngine* engine, WKPageRef page, int loading, double progress)
 {
     if (!engine)
@@ -219,10 +237,49 @@ void decide_navigation_policy(WKPageRef page,
             emit_url_changed(eng, page, url);
         return;
     }
-    if (blocked)
+    if (blocked) {
         WKFramePolicyListenerIgnore(listener);
-    else
-        WKFramePolicyListenerUse(listener);
+        return;
+    }
+
+    bool glance = false;
+    if (eng && action) {
+        WKNavigationType type = WKNavigationActionGetNavigationType(action);
+        if (type == kWKNavigationTypeLinkClicked) {
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            using GetModifiersFn = unsigned (*)(WKNavigationActionRef);
+            HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+            if (!webkit)
+                webkit = GetModuleHandleW(L"WebKit2.dll");
+            if (webkit) {
+                auto get_modifiers = reinterpret_cast<GetModifiersFn>(
+                    GetProcAddress(webkit, "WKNavigationActionGetModifiers"));
+                if (get_modifiers) {
+                    constexpr unsigned kShift = 1u << 1;
+                    shift = shift || ((get_modifiers(action) & kShift) != 0);
+                }
+            }
+            glance = shift;
+        }
+    }
+    if (glance) {
+        WKFramePolicyListenerIgnore(listener);
+        GorkHwnd view = nullptr;
+        GorkEngineGlanceFn cb = nullptr;
+        void* user = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            EngineView* item = find_view_by_page(eng, page);
+            if (item)
+                view = item->hwnd;
+            cb = eng->glance_cb;
+            user = eng->glance_user;
+        }
+        if (cb && !url.empty())
+            cb(user, view, url.c_str());
+        return;
+    }
+    WKFramePolicyListenerUse(listener);
 }
 
 void decide_navigation_response(WKPageRef,
@@ -552,6 +609,7 @@ bool ensure_shared_webkit(GorkEngine* engine)
     engine->webkit.preferences = const_cast<void*>(static_cast<const void*>(prefs));
     if (!engine->webkit.cache_gate)
         engine->webkit.cache_gate = std::make_shared<MemoryCacheGate>();
+    install_download_client(engine);
     return context && store && prefs;
 }
 
@@ -756,17 +814,26 @@ GorkHwnd engine_create_native_view(
     WKPageConfigurationSetWebsiteDataStore(page_conf, shared_store(engine));
     WKPageConfigurationSetPreferences(page_conf, shared_preferences(engine));
 
+    // Isolate every WKView in its own GorkPaneHost. Two WKView HWNDs that share
+    // the browser's main HWND collide in DirectComposition / ANGLE EGL on
+    // PORT=Win, which leaves the left Split View pane blank even after load.
+    HWND host = gork_create_pane_host(parent);
     RECT rect { 0, 0, 640, 480 };
-    if (parent) {
+    if (host) {
+        RECT host_client {};
+        if (GetClientRect(host, &host_client) && host_client.right > 0 && host_client.bottom > 0)
+            rect = host_client;
+    } else if (parent) {
         RECT parent_client {};
         if (GetClientRect(parent, &parent_client) && parent_client.right > 0 && parent_client.bottom > 0)
             rect = parent_client;
     }
-    WKViewRef wk_view = WKViewCreate(rect, page_conf, parent);
+    WKViewRef wk_view = WKViewCreate(rect, page_conf, host ? host : parent);
     page = WKViewGetPage(wk_view);
     view.wk_view = const_cast<void*>(static_cast<const void*>(wk_view));
     view.wk_page = const_cast<void*>(static_cast<const void*>(page));
-    view.hwnd = WKViewGetWindow(wk_view);
+    view.web_hwnd = WKViewGetWindow(wk_view);
+    view.hwnd = host ? host : view.web_hwnd;
     view.loading = true;
     install_page_clients(engine, page);
     WKRelease(page_conf);
@@ -774,6 +841,19 @@ GorkHwnd engine_create_native_view(
     // m_isInWindow flag is false, and a later resize discards the backing
     // store; without this the sibling split pane stays an unpainted gray HWND.
     WKViewSetIsInWindow(wk_view, true);
+    if (view.web_hwnd) {
+        gork_apply_clip_styles(view.web_hwnd);
+        LONG_PTR clip = GetWindowLongPtrW(view.web_hwnd, GWL_STYLE);
+        SetWindowLongPtrW(
+            view.web_hwnd,
+            GWL_STYLE,
+            clip | WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+        if (host)
+            gork_fill_host(host, view.web_hwnd);
+        ShowWindow(view.web_hwnd, SW_SHOW);
+        InvalidateRect(view.web_hwnd, nullptr, TRUE);
+        UpdateWindow(view.web_hwnd);
+    }
     if (view.hwnd) {
         ShowWindow(view.hwnd, SW_SHOW);
         InvalidateRect(view.hwnd, nullptr, TRUE);
@@ -806,6 +886,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
     void* page = nullptr;
     void* wk_view = nullptr;
     GorkHwnd hwnd = nullptr;
+    GorkHwnd web_hwnd = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
@@ -817,6 +898,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
         page = it->second.wk_page;
         wk_view = it->second.wk_view;
         hwnd = it->second.hwnd;
+        web_hwnd = it->second.web_hwnd;
         it->second.wk_page = nullptr;
         it->second.wk_view = nullptr;
 #endif
@@ -830,7 +912,9 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
     }
     // WebView owns the child HWND. Destroy it only while it is still alive,
     // then release the WKView so WebKit can finish teardown.
-    if (hwnd && IsWindow(hwnd))
+    if (web_hwnd && IsWindow(web_hwnd))
+        DestroyWindow(web_hwnd);
+    if (hwnd && hwnd != web_hwnd && IsWindow(hwnd))
         DestroyWindow(hwnd);
     if (wk_view)
         WKRelease(static_cast<WKViewRef>(wk_view));
@@ -844,6 +928,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect rect)
 {
     GorkHwnd hwnd = nullptr;
+    GorkHwnd web_hwnd = nullptr;
     void* wk_view = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
@@ -851,6 +936,7 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
         if (it == engine->views.end() || it->second.sleeping)
             return;
         hwnd = it->second.hwnd;
+        web_hwnd = it->second.web_hwnd;
 #if defined(_WIN32)
         wk_view = it->second.wk_view;
 #endif
@@ -859,7 +945,13 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
     if (hwnd) {
         // Clear a stale rounded region before the split-pane resize. Leaving the
         // previous full-width region in place produces an unpainted #D3D3D3 HWND.
-        SetWindowRgn(hwnd, nullptr, TRUE);
+        if (wk_view) {
+            // Keep the view in-window across Split View resizes. Toggling
+            // WKViewSetIsInWindow(false) drops the compositor surface; the
+            // previously visible left pane then never presents again.
+            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
+        }
+        gork_resize_pane_host(hwnd, web_hwnd ? web_hwnd : hwnd, rect);
         SetWindowPos(
             hwnd,
             nullptr,
@@ -868,17 +960,6 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
             rect.width,
             rect.height,
             SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-        ShowWindow(hwnd, SW_SHOW);
-        if (wk_view) {
-            // Keep the view in-window across Split View resizes. Toggling
-            // WKViewSetIsInWindow(false) drops the compositor surface; the
-            // previously visible left pane then never presents again.
-            WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
-        }
-        SendMessageW(hwnd, WM_SIZE, 0, MAKELPARAM(rect.width, rect.height));
-        InvalidateRect(hwnd, nullptr, TRUE);
-        UpdateWindow(hwnd);
-        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME | RDW_ALLCHILDREN);
         // Keep the sibling split pane presenting after a full-width -> half-width resize.
         SetWindowRgn(hwnd, nullptr, TRUE);
     }
@@ -1337,6 +1418,7 @@ void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
     if (!engine || !view)
         return;
     GorkHwnd hwnd = nullptr;
+    GorkHwnd web_hwnd = nullptr;
     void* wk_view = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
@@ -1344,6 +1426,7 @@ void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
         if (it == engine->views.end() || it->second.sleeping || it->second.destroying)
             return;
         hwnd = it->second.hwnd;
+        web_hwnd = it->second.web_hwnd;
 #if defined(_WIN32)
         wk_view = it->second.wk_view;
 #endif
@@ -1351,7 +1434,8 @@ void engine_present_native_view(GorkEngine* engine, GorkHwnd view)
 #if defined(_WIN32)
     if (wk_view)
         WKViewSetIsInWindow(static_cast<WKViewRef>(wk_view), true);
-    if (hwnd && IsWindow(hwnd)) {
+    gork_present_pane_host(hwnd, web_hwnd);
+    if (hwnd && IsWindow(hwnd) && !web_hwnd) {
         SetWindowRgn(hwnd, nullptr, TRUE);
         ShowWindow(hwnd, SW_SHOW);
         RECT client {};
@@ -1480,8 +1564,337 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
     };
     WKPageSetPageFindClient(page, &client.base);
 }
+
+std::wstring utf8_to_wide(const std::string& utf8)
+{
+    if (utf8.empty())
+        return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    std::wstring out(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1)
+        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), n);
+    return out;
+}
+
+std::string wide_to_utf8(const std::wstring& wide)
+{
+    if (wide.empty())
+        return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string out(n > 0 ? n - 1 : 0, '\0');
+    if (n > 1)
+        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+std::string sanitize_filename(const std::string& name)
+{
+    std::string trimmed = name;
+    while (!trimmed.empty() && (trimmed.back() == '.' || trimmed.back() == ' '))
+        trimmed.pop_back();
+    if (trimmed.empty() || trimmed == "." || trimmed == "..")
+        return "download";
+    std::string out;
+    for (unsigned char ch : trimmed) {
+        switch (ch) {
+        case '<':
+        case '>':
+        case ':':
+        case '"':
+        case '/':
+        case '\\':
+        case '|':
+        case '?':
+        case '*':
+            out.push_back('_');
+            break;
+        default:
+            out.push_back(ch < 32 ? '_' : static_cast<char>(ch));
+            break;
+        }
+    }
+    return out.empty() ? "download" : out;
+}
+
+std::wstring downloads_directory(GorkEngine* engine)
+{
+    if (engine && engine->qa_mode && !engine->user_data_dir.empty()) {
+        std::wstring dir = utf8_to_wide(engine->user_data_dir) + L"\\Downloads";
+        CreateDirectoryW(utf8_to_wide(engine->user_data_dir).c_str(), nullptr);
+        CreateDirectoryW(dir.c_str(), nullptr);
+        return dir;
+    }
+    PWSTR known = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &known)) && known) {
+        std::wstring dir = known;
+        CoTaskMemFree(known);
+        return dir;
+    }
+    wchar_t profile[MAX_PATH] {};
+    GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    return std::wstring(profile) + L"\\Downloads";
+}
+
+std::wstring unique_download_path(const std::wstring& dir, const std::string& filename)
+{
+    const std::string safe = sanitize_filename(filename);
+    std::wstring candidate = dir + L"\\" + utf8_to_wide(safe);
+    if (GetFileAttributesW(candidate.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return candidate;
+    std::string stem = safe;
+    std::string ext;
+    const auto dot = safe.find_last_of('.');
+    if (dot != std::string::npos && dot != 0) {
+        stem = safe.substr(0, dot);
+        ext = safe.substr(dot);
+    }
+    for (int n = 1; n < 10000; ++n) {
+        std::wstring next = dir + L"\\" + utf8_to_wide(stem + " (" + std::to_string(n) + ")" + ext);
+        if (GetFileAttributesW(next.c_str()) == INVALID_FILE_ATTRIBUTES)
+            return next;
+    }
+    return candidate + L".download";
+}
+
+void emit_download(
+    GorkEngine* engine,
+    uint64_t id,
+    int state,
+    const std::string& url,
+    const std::string& filename,
+    const std::string& path,
+    uint64_t received,
+    uint64_t total)
+{
+    if (!engine || !engine->download_cb)
+        return;
+    engine->download_cb(
+        engine->download_user,
+        id,
+        state,
+        url.c_str(),
+        filename.c_str(),
+        path.c_str(),
+        received,
+        total);
+}
+
+#if defined(GORK_HAS_WK_DOWNLOAD_CLIENT) && defined(GORK_HAS_WK_DOWNLOAD)
+struct DownloadTrack {
+    uint64_t id = 0;
+    std::string url;
+    std::string filename;
+    std::string path;
+    uint64_t received = 0;
+};
+
+std::mutex g_download_mu;
+std::unordered_map<void*, DownloadTrack> g_downloads;
+
+void download_did_start(WKContextRef, WKDownloadRef download, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    if (!eng || !download)
+        return;
+    DownloadTrack track;
+    track.id = eng->next_download_id++;
+    if (WKURLRequestRef request = WKDownloadCopyRequest(download)) {
+        if (WKURLRef url = WKURLRequestCopyURL(request)) {
+            track.url = copy_wk_url(url);
+            WKRelease(url);
+        }
+        WKRelease(request);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_download_mu);
+        g_downloads[download] = track;
+    }
+    emit_download(eng, track.id, 0, track.url, track.filename, track.path, 0, 0);
+}
+
+WKStringRef download_decide_destination(
+    WKContextRef,
+    WKDownloadRef download,
+    WKStringRef suggested,
+    bool* allow_overwrite,
+    const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    if (allow_overwrite)
+        *allow_overwrite = false;
+    std::string name = from_wk(suggested);
+    const std::wstring path = unique_download_path(downloads_directory(eng), name);
+    const std::string utf8 = wide_to_utf8(path);
+    {
+        std::lock_guard<std::mutex> lock(g_download_mu);
+        auto it = g_downloads.find(download);
+        if (it != g_downloads.end()) {
+            it->second.filename = sanitize_filename(name);
+            it->second.path = utf8;
+            emit_download(
+                eng,
+                it->second.id,
+                0,
+                it->second.url,
+                it->second.filename,
+                it->second.path,
+                it->second.received,
+                0);
+        }
+    }
+    return WKStringCreateWithUTF8CString(utf8.c_str());
+}
+
+void download_did_create_destination(WKContextRef, WKDownloadRef download, WKStringRef path, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    std::lock_guard<std::mutex> lock(g_download_mu);
+    auto it = g_downloads.find(download);
+    if (it == g_downloads.end())
+        return;
+    it->second.path = from_wk(path);
+    emit_download(
+        eng,
+        it->second.id,
+        0,
+        it->second.url,
+        it->second.filename,
+        it->second.path,
+        it->second.received,
+        0);
+}
+
+void download_did_receive_data(WKContextRef, WKDownloadRef download, uint64_t length, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    std::lock_guard<std::mutex> lock(g_download_mu);
+    auto it = g_downloads.find(download);
+    if (it == g_downloads.end())
+        return;
+    it->second.received += length;
+    emit_download(
+        eng,
+        it->second.id,
+        0,
+        it->second.url,
+        it->second.filename,
+        it->second.path,
+        it->second.received,
+        0);
+}
+
+void download_did_finish(WKContextRef, WKDownloadRef download, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    DownloadTrack track;
+    {
+        std::lock_guard<std::mutex> lock(g_download_mu);
+        auto it = g_downloads.find(download);
+        if (it == g_downloads.end())
+            return;
+        track = it->second;
+        g_downloads.erase(it);
+    }
+    emit_download(eng, track.id, 1, track.url, track.filename, track.path, track.received, track.received);
+}
+
+void download_did_fail(WKContextRef, WKDownloadRef download, WKErrorRef, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    DownloadTrack track;
+    {
+        std::lock_guard<std::mutex> lock(g_download_mu);
+        auto it = g_downloads.find(download);
+        if (it == g_downloads.end())
+            return;
+        track = it->second;
+        g_downloads.erase(it);
+    }
+    emit_download(eng, track.id, 2, track.url, track.filename, track.path, track.received, 0);
+}
+
+void download_did_cancel(WKContextRef, WKDownloadRef download, const void* info)
+{
+    auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+    DownloadTrack track;
+    {
+        std::lock_guard<std::mutex> lock(g_download_mu);
+        auto it = g_downloads.find(download);
+        if (it == g_downloads.end())
+            return;
+        track = it->second;
+        g_downloads.erase(it);
+    }
+    emit_download(eng, track.id, 3, track.url, track.filename, track.path, track.received, 0);
+}
+#endif
+
+int cancel_tracked_download(uint64_t download_id)
+{
+#if defined(GORK_HAS_WK_DOWNLOAD)
+    std::lock_guard<std::mutex> lock(g_download_mu);
+    for (auto& [download, track] : g_downloads) {
+        if (track.id == download_id) {
+            WKDownloadCancel(static_cast<WKDownloadRef>(download));
+            return 1;
+        }
+    }
+#else
+    (void)download_id;
+#endif
+    return 0;
+}
+
+std::string run_js_sync(WKPageRef page, const std::string& script)
+{
+    if (!page)
+        return {};
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return {};
+    auto state = std::make_shared<JsExtractWait>();
+    WKStringRef wk_script = WKStringCreateWithUTF8CString(script.c_str());
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    if (!eval_js) {
+        WKRelease(wk_script);
+        return {};
+    }
+    auto* ctx = new JsExtractHolder(state);
+    eval_js(page, wk_script, ctx, &on_evaluate_javascript);
+    const bool ok = wait_for_js(state.get(), 800);
+    WKRelease(wk_script);
+    std::lock_guard<std::mutex> lock(state->mu);
+    return ok ? state->text : std::string();
+}
+
+void install_download_client(GorkEngine* engine)
+{
+#if defined(GORK_HAS_WK_DOWNLOAD_CLIENT) && defined(GORK_HAS_WK_DOWNLOAD)
+    WKContextRef context = shared_context(engine);
+    if (!context)
+        return;
+    WKContextDownloadClientV0 client {};
+    client.base.version = 0;
+    client.base.clientInfo = engine;
+    client.didStart = &download_did_start;
+    client.decideDestinationWithSuggestedFilename = &download_decide_destination;
+    client.didCreateDestination = &download_did_create_destination;
+    client.didReceiveData = &download_did_receive_data;
+    client.didFinish = &download_did_finish;
+    client.didFail = &download_did_fail;
+    client.didCancel = &download_did_cancel;
+    WKContextSetDownloadClient(context, &client.base);
+#else
+    (void)engine;
+#endif
+}
+
 }  // namespace
 #endif
+
 
 int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, int forward, int match_case)
 {
@@ -1561,5 +1974,189 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
 #if defined(_WIN32)
     if (page)
         WKPageHideFindUI(page);
+#endif
+}
+
+void engine_set_glance_callback(GorkEngine* engine, GorkEngineGlanceFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->glance_cb = callback;
+    engine->glance_user = user;
+}
+
+void engine_set_download_callback(GorkEngine* engine, GorkEngineDownloadFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->download_cb = callback;
+    engine->download_user = user;
+}
+
+void engine_set_media_callback(GorkEngine* engine, GorkEngineMediaFn callback, void* user)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->media_cb = callback;
+    engine->media_user = user;
+}
+
+void engine_set_qa_mode(GorkEngine* engine, int qa_mode)
+{
+    if (engine)
+        engine->qa_mode = qa_mode;
+}
+
+int engine_cancel_download(GorkEngine* engine, uint64_t download_id)
+{
+    (void)engine;
+#if defined(_WIN32)
+    return cancel_tracked_download(download_id);
+#else
+    (void)download_id;
+    return 0;
+#endif
+}
+
+namespace {
+void run_page_javascript(WKPageRef page, const std::string& script)
+{
+#if defined(_WIN32)
+    if (!page)
+        return;
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return;
+    WKStringRef wk_script = WKStringCreateWithUTF8CString(script.c_str());
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    if (eval_js)
+        eval_js(page, wk_script, nullptr, nullptr);
+    WKRelease(wk_script);
+#else
+    (void)page;
+    (void)script;
+#endif
+}
+}  // namespace
+
+int engine_set_view_muted(GorkEngine* engine, GorkHwnd view, int muted)
+{
+    if (!engine || !view)
+        return 0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+#endif
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        it->second.muted = muted != 0;
+#if defined(_WIN32)
+        page = static_cast<WKPageRef>(it->second.wk_page);
+#endif
+    }
+#if defined(_WIN32)
+    if (page) {
+        HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+        if (!webkit)
+            webkit = GetModuleHandleW(L"WebKit2.dll");
+        using SetMutedFn = void (*)(WKPageRef, bool);
+        auto set_muted = webkit ? reinterpret_cast<SetMutedFn>(GetProcAddress(webkit, "WKPageSetMuted")) : nullptr;
+        if (set_muted)
+            set_muted(page, muted != 0);
+        else
+            run_page_javascript(
+                page,
+                muted ? "document.querySelectorAll('video,audio').forEach(m=>m.muted=true)"
+                      : "document.querySelectorAll('video,audio').forEach(m=>m.muted=false)");
+    }
+#endif
+    return 1;
+}
+
+int engine_view_is_muted(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.muted ? 1 : 0;
+}
+
+int engine_view_is_audible(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    return it != engine->views.end() && it->second.audible ? 1 : 0;
+}
+
+int engine_media_play_pause(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+    }
+    run_page_javascript(
+        page,
+        "(function(){var m=document.querySelector('video,audio');if(!m)return;"
+        "if(m.paused)m.play();else m.pause();})()");
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view)
+{
+    if (!engine || !view)
+        return 0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+    bool muted = false;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+        muted = it->second.muted;
+    }
+    const std::string flag = page
+        ? run_js_sync(
+              page,
+              "(function(){try{var m=document.querySelectorAll('video,audio');"
+              "for(var i=0;i<m.length;i++){if(!m[i].paused)return '1';}return '0';}"
+              "catch(e){return '0';}})()")
+        : std::string();
+    const bool audible = flag == "1";
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end())
+            return 0;
+        it->second.audible = audible;
+        muted = it->second.muted;
+        if (engine->media_cb)
+            engine->media_cb(engine->media_user, view, audible ? 1 : 0, muted ? 1 : 0);
+    }
+    return audible ? 1 : 0;
+#else
+    return 0;
 #endif
 }

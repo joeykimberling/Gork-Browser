@@ -88,7 +88,7 @@ else()
     target_include_directories(gork_engine_wk PRIVATE ${GORK_WEBKIT_SDK_DIR}/include)
     if(WIN32)
         target_link_directories(gork_engine_wk PRIVATE ${GORK_WEBKIT_SDK_DIR}/lib)
-        target_link_libraries(gork_engine_wk PRIVATE WebKit2)
+        target_link_libraries(gork_engine_wk PRIVATE WebKit2 shell32 ole32)
         if(EXISTS "${GORK_WEBKIT_SDK_DIR}/lib/JavaScriptCore.lib")
             target_link_libraries(gork_engine_wk PRIVATE JavaScriptCore)
             target_compile_definitions(gork_engine_wk PRIVATE GORK_HAS_JAVASCRIPTCORE_LIB=1)
@@ -190,6 +190,11 @@ set_target_properties(gork_engine_stub PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests/stub_engine
     ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
 )
+
+if(WIN32)
+    target_link_libraries(gork_engine_wk PRIVATE shell32 ole32)
+    target_link_libraries(gork_engine_stub PRIVATE shell32 ole32)
+endif()
 
 if(UNIX)
     target_link_libraries(gork_engine_wk PRIVATE pthread)

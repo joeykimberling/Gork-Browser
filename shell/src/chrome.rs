@@ -1018,6 +1018,7 @@ impl ChromePainter {
             let focused = match split.focus {
                 SplitPane::Left => panes.left,
                 SplitPane::Right => panes.right,
+                SplitPane::Third | SplitPane::Fourth => panes.left,
             };
             if let Ok(brush) = target.CreateSolidColorBrush(&colorref(theme.accent, 0.95), None) {
                 target.FillRectangle(

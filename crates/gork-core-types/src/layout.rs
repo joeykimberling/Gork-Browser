@@ -71,8 +71,9 @@ pub const COMPACT_HOVER_EDGE_DIP: i32 = 4;
 pub const SPLIT_DIVIDER_DIP: i32 = 6;
 pub const SPLIT_RATIO_MIN: f32 = 0.2;
 pub const SPLIT_RATIO_MAX: f32 = 0.8;
-pub const GLANCE_WIDTH_RATIO: f32 = 0.80;
-pub const GLANCE_HEIGHT_RATIO: f32 = 0.82;
+pub const SPLIT_PANE_MIN_DIP: i32 = 160;
+pub const GLANCE_WIDTH_RATIO: f32 = 0.85;
+pub const GLANCE_HEIGHT_RATIO: f32 = 0.85;
 pub const GLANCE_HEADER_DIP: i32 = 36;
 pub const GLANCE_CARD_RADIUS_DIP: i32 = 14;
 pub const SIDEBAR_FOLDER_INDENT_DIP: i32 = 14;
@@ -499,31 +500,204 @@ pub struct SplitLayout {
 
 /// Side-by-side panes inside the web content rect, with a crisp vertical divider.
 pub fn split_layout(content: ContentRect, ratio: f32) -> SplitLayout {
-    let ratio = clamp_split_ratio(ratio);
-    let divider_w = SPLIT_DIVIDER_DIP.min(content.width.max(0));
-    let usable = (content.width - divider_w).max(0);
-    let mut left_w = ((usable as f32) * ratio).round() as i32;
-    left_w = left_w.clamp(0, usable);
-    let right_w = usable - left_w;
+    let multi = multi_split_layout(
+        content,
+        crate::tabs::SplitLayoutKind::Vertical,
+        2,
+        ratio,
+        0.5,
+    );
     SplitLayout {
-        left: ContentRect {
-            x: content.x,
-            y: content.y,
-            width: left_w,
-            height: content.height,
-        },
-        divider: ContentRect {
-            x: content.x + left_w,
-            y: content.y,
-            width: divider_w,
-            height: content.height,
-        },
-        right: ContentRect {
-            x: content.x + left_w + divider_w,
-            y: content.y,
-            width: right_w,
-            height: content.height,
-        },
+        left: multi.panes[0],
+        divider: multi
+            .dividers
+            .first()
+            .map(|d| d.rect)
+            .unwrap_or(ContentRect {
+                x: content.x,
+                y: content.y,
+                width: 0,
+                height: content.height,
+            }),
+        right: multi.panes[1],
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitDivider {
+    pub rect: ContentRect,
+    pub vertical: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MultiSplitLayout {
+    pub panes: [ContentRect; 4],
+    pub pane_count: usize,
+    pub dividers: [SplitDivider; 4],
+    pub divider_count: usize,
+}
+
+impl MultiSplitLayout {
+    pub fn divider_slice(&self) -> &[SplitDivider] {
+        &self.dividers[..self.divider_count]
+    }
+}
+
+fn empty_rect() -> ContentRect {
+    ContentRect {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    }
+}
+
+fn clamp_pane_span(total: i32, divider: i32, ratio: f32) -> (i32, i32) {
+    let usable = (total - divider).max(0);
+    if usable <= 0 {
+        return (0, 0);
+    }
+    let min = SPLIT_PANE_MIN_DIP.min(usable / 2).max(0);
+    let mut first = ((usable as f32) * clamp_split_ratio(ratio)).round() as i32;
+    first = first.clamp(min, (usable - min).max(min));
+    (first, usable - first)
+}
+
+/// Lay out 1–4 Split View panes with draggable dividers.
+pub fn multi_split_layout(
+    content: ContentRect,
+    kind: crate::tabs::SplitLayoutKind,
+    pane_count: usize,
+    ratio_x: f32,
+    ratio_y: f32,
+) -> MultiSplitLayout {
+    let count = pane_count.clamp(1, 4);
+    let mut panes = [empty_rect(); 4];
+    let mut dividers = [SplitDivider {
+        rect: empty_rect(),
+        vertical: true,
+    }; 4];
+    let mut divider_count = 0usize;
+    let divider = SPLIT_DIVIDER_DIP;
+
+    match kind {
+        crate::tabs::SplitLayoutKind::Horizontal if count >= 2 => {
+            let (top_h, bot_h) = clamp_pane_span(content.height, divider, ratio_y);
+            panes[0] = ContentRect {
+                x: content.x,
+                y: content.y,
+                width: content.width,
+                height: top_h,
+            };
+            dividers[0] = SplitDivider {
+                rect: ContentRect {
+                    x: content.x,
+                    y: content.y + top_h,
+                    width: content.width,
+                    height: divider.min(content.height.max(0)),
+                },
+                vertical: false,
+            };
+            divider_count = 1;
+            panes[1] = ContentRect {
+                x: content.x,
+                y: content.y + top_h + divider,
+                width: content.width,
+                height: bot_h,
+            };
+        }
+        crate::tabs::SplitLayoutKind::Grid if count >= 3 => {
+            let (left_w, right_w) = clamp_pane_span(content.width, divider, ratio_x);
+            let (top_h, bot_h) = clamp_pane_span(content.height, divider, ratio_y);
+            dividers[0] = SplitDivider {
+                rect: ContentRect {
+                    x: content.x + left_w,
+                    y: content.y,
+                    width: divider.min(content.width.max(0)),
+                    height: content.height,
+                },
+                vertical: true,
+            };
+            dividers[1] = SplitDivider {
+                rect: ContentRect {
+                    x: content.x,
+                    y: content.y + top_h,
+                    width: content.width,
+                    height: divider.min(content.height.max(0)),
+                },
+                vertical: false,
+            };
+            divider_count = 2;
+            panes[0] = ContentRect {
+                x: content.x,
+                y: content.y,
+                width: left_w,
+                height: top_h,
+            };
+            panes[1] = ContentRect {
+                x: content.x + left_w + divider,
+                y: content.y,
+                width: right_w,
+                height: top_h,
+            };
+            if count == 3 {
+                panes[2] = ContentRect {
+                    x: content.x,
+                    y: content.y + top_h + divider,
+                    width: content.width,
+                    height: bot_h,
+                };
+            } else {
+                panes[2] = ContentRect {
+                    x: content.x,
+                    y: content.y + top_h + divider,
+                    width: left_w,
+                    height: bot_h,
+                };
+                panes[3] = ContentRect {
+                    x: content.x + left_w + divider,
+                    y: content.y + top_h + divider,
+                    width: right_w,
+                    height: bot_h,
+                };
+            }
+        }
+        _ => {
+            if count == 1 {
+                panes[0] = content;
+            } else {
+                let (left_w, right_w) = clamp_pane_span(content.width, divider, ratio_x);
+                panes[0] = ContentRect {
+                    x: content.x,
+                    y: content.y,
+                    width: left_w,
+                    height: content.height,
+                };
+                dividers[0] = SplitDivider {
+                    rect: ContentRect {
+                        x: content.x + left_w,
+                        y: content.y,
+                        width: divider.min(content.width.max(0)),
+                        height: content.height,
+                    },
+                    vertical: true,
+                };
+                divider_count = 1;
+                panes[1] = ContentRect {
+                    x: content.x + left_w + divider,
+                    y: content.y,
+                    width: right_w,
+                    height: content.height,
+                };
+            }
+        }
+    }
+
+    MultiSplitLayout {
+        panes,
+        pane_count: count,
+        dividers,
+        divider_count,
     }
 }
 
@@ -533,6 +707,7 @@ pub struct GlanceLayout {
     pub header: ContentRect,
     pub body: ContentRect,
     pub expand_button: ContentRect,
+    pub split_button: ContentRect,
     pub close_button: ContentRect,
 }
 
@@ -567,8 +742,14 @@ pub fn glance_layout(viewport: ContentRect) -> GlanceLayout {
         width: 24,
         height: 24,
     };
+    let split_button = ContentRect {
+        x: close_button.x - 148,
+        y: card.y + 6,
+        width: 140,
+        height: 24,
+    };
     let expand_button = ContentRect {
-        x: close_button.x - 108,
+        x: split_button.x - 108,
         y: card.y + 6,
         width: 100,
         height: 24,
@@ -578,6 +759,7 @@ pub fn glance_layout(viewport: ContentRect) -> GlanceLayout {
         header,
         body,
         expand_button,
+        split_button,
         close_button,
     }
 }

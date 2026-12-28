@@ -4,6 +4,8 @@ members = [
     "crates/gork-core-types",
     "crates/gork-adblock",
     "crates/gork-passwords",
+    "crates/gork-security",
+    "crates/gork-certs",
     "ffi/gork-backend-sys",
     "ffi/gork-backend",
     "shell",
@@ -20,6 +22,8 @@ rust-version = "1.83"
 gork-core-types = { path = "crates/gork-core-types" }
 gork-adblock = { path = "crates/gork-adblock" }
 gork-passwords = { path = "crates/gork-passwords" }
+gork-security = { path = "crates/gork-security" }
+gork-certs = { path = "crates/gork-certs" }
 gork-backend-sys = { path = "ffi/gork-backend-sys" }
 gork-backend = { path = "ffi/gork-backend" }
 serde = { version = "1", features = ["derive"] }

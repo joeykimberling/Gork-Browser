@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline' 'self'; img-src data: 'self'; connect-src 'none'">
   <title>Library</title>
   <link rel="stylesheet" href="glass.css">
   <style>
@@ -174,10 +175,10 @@
       downloads.innerHTML = '';
       (state.downloads || []).forEach((row) => {
         const el = item('<span></span><span></span>');
-        el.children[0].textContent = (row.filename || row.url) + ' · ' + (row.state || '');
+        el.children[0].textContent = (row.filename || row.url) + ' · ' + (row.state || '') + (row.risky ? ' · ⚠ Risky' : '');
         const open = document.createElement('button');
         open.textContent = 'Open';
-        open.onclick = () => go('download-open?id=' + enc(String(row.id)));
+        open.onclick = () => go('download-open?id=' + enc(String(row.id)) + (row.risky ? '&confirm=0' : ''));
         el.children[1].append(open);
         downloads.append(el);
       });

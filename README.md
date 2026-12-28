@@ -46,6 +46,7 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 | `shell/` | `gork-browser` Win32 binary |
 | `backend/` | CMake C++20 backend + WebKit engine plugin |
 | `docs/CI_CONTRACT.md` | Exact build/test commands for Browser Ops |
+| `docs/SECURITY_HARDENING.md` | Phase 1 security controls and WebKit SDK gaps |
 
 ## Build (Windows)
 

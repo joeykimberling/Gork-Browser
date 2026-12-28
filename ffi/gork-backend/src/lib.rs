@@ -95,6 +95,12 @@ struct Api {
     set_script_message_callback: Option<FnSetScriptMessageCallback>,
     set_login_capture_enabled: Option<FnSetLoginCapture>,
     autofill_totp: Option<FnAutofillTotp>,
+    set_security_callback: Option<FnSetSecurityCallback>,
+    set_security_flags: Option<FnSetSecurityFlags>,
+    security_respond: Option<FnSecurityRespond>,
+    load_html: Option<FnLoadHtml>,
+    allow_http_host: Option<FnAllowHttpHost>,
+    clear_http_hosts: Option<FnClearHttpHosts>,
 }
 
 pub struct Backend {
@@ -289,6 +295,27 @@ impl Api {
                 .get(b"gork_backend_autofill_totp\0")
                 .ok()
                 .map(|sym| *sym),
+            set_security_callback: lib
+                .get(b"gork_backend_set_security_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_security_flags: lib
+                .get(b"gork_backend_set_security_flags\0")
+                .ok()
+                .map(|sym| *sym),
+            security_respond: lib
+                .get(b"gork_backend_security_respond\0")
+                .ok()
+                .map(|sym| *sym),
+            load_html: lib.get(b"gork_backend_load_html\0").ok().map(|sym| *sym),
+            allow_http_host: lib
+                .get(b"gork_backend_allow_http_host\0")
+                .ok()
+                .map(|sym| *sym),
+            clear_http_hosts: lib
+                .get(b"gork_backend_clear_http_hosts\0")
+                .ok()
+                .map(|sym| *sym),
         })
     }
 }
@@ -413,6 +440,75 @@ impl Backend {
             return false;
         };
         unsafe { fill(self.raw, view.0, code.as_ptr(), origin.as_ptr()) != 0 }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_security_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkSecurityEventFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_security_callback {
+            set(self.raw, callback, user);
+        }
+    }
+
+    pub fn set_security_flags(
+        &self,
+        https_first: bool,
+        block_third_party_cookies: bool,
+        block_popups: bool,
+    ) {
+        if let Some(set) = self.api().set_security_flags {
+            unsafe {
+                set(
+                    self.raw,
+                    i32::from(https_first),
+                    i32::from(block_third_party_cookies),
+                    i32::from(block_popups),
+                )
+            }
+        }
+    }
+
+    pub fn security_respond(&self, request_id: u64, decision: i32, extra: &str) -> bool {
+        let Some(respond) = self.api().security_respond else {
+            return false;
+        };
+        let Ok(extra) = CString::new(extra) else {
+            return false;
+        };
+        unsafe { respond(self.raw, request_id, decision, extra.as_ptr()) != 0 }
+    }
+
+    pub fn load_html(&self, view: ViewHandle, html: &str, base_url: &str) -> bool {
+        let Some(load) = self.api().load_html else {
+            return false;
+        };
+        let Ok(html) = CString::new(html) else {
+            return false;
+        };
+        let Ok(base) = CString::new(base_url) else {
+            return false;
+        };
+        unsafe { load(self.raw, view.0, html.as_ptr(), base.as_ptr()) != 0 }
+    }
+
+    pub fn allow_http_host(&self, host: &str) {
+        let Some(allow) = self.api().allow_http_host else {
+            return;
+        };
+        let Ok(host) = CString::new(host) else {
+            return;
+        };
+        unsafe { allow(self.raw, host.as_ptr()) }
+    }
+
+    pub fn clear_http_hosts(&self) {
+        if let Some(clear) = self.api().clear_http_hosts {
+            unsafe { clear(self.raw) }
+        }
     }
 
     pub fn destroy_view(&self, view: ViewHandle) {

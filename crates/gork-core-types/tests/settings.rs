@@ -8,6 +8,9 @@ fn webhook_fields_are_empty_by_default() {
     assert!(settings.feedback_webhook_token.is_empty());
     assert!(settings.privacy_defaults_hold());
     assert_eq!(settings.glass_backdrop, GlassBackdrop::Acrylic);
+    assert!(settings.block_third_party_cookies);
+    assert!(settings.https_first);
+    assert!(settings.block_popups);
 }
 
 #[test]

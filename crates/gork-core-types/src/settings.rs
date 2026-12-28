@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::atomic_fs::atomic_write;
 use crate::layout::{SidebarMode, TabLayout, SIDEBAR_EXPANDED_DIP};
 use crate::omnibar::KAGI_SEARCH_TEMPLATE;
 
@@ -104,6 +105,18 @@ pub struct BrowserSettings {
     /// Optional Ask Gork HTTP endpoint. Empty by default; contacted only after Submit.
     #[serde(default)]
     pub ask_gork_endpoint: String,
+    /// Block third-party cookies by default. Exceptions stay on this device.
+    #[serde(default = "default_true")]
+    pub block_third_party_cookies: bool,
+    /// Per-site third-party cookie exceptions (`https://host` or host).
+    #[serde(default)]
+    pub third_party_cookie_exceptions: Vec<String>,
+    /// Upgrade `http://` navigations to `https://` except local/LAN hosts.
+    #[serde(default = "default_true")]
+    pub https_first: bool,
+    /// Block `window.open()` popups that have no user gesture.
+    #[serde(default = "default_true")]
+    pub block_popups: bool,
 }
 
 fn default_true() -> bool {
@@ -205,6 +218,10 @@ impl Default for BrowserSettings {
             compact_hide_top_toolbar: true,
             compact_edge_zone_dip: default_compact_edge_zone(),
             ask_gork_endpoint: String::new(),
+            block_third_party_cookies: true,
+            third_party_cookie_exceptions: Vec::new(),
+            https_first: true,
+            block_popups: true,
         }
     }
 }
@@ -245,7 +262,7 @@ impl BrowserSettings {
             fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
-        fs::write(path, json)
+        atomic_write(path, &json)
     }
 
     pub fn settings_path(user_data_dir: &Path) -> std::path::PathBuf {

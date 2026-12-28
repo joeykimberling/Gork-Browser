@@ -245,6 +245,8 @@ struct App {
     find_generation: u32,
     find_tab: Option<TabId>,
     persistence: gork_core_types::PersistencePolicy,
+    security: crate::security_runtime::SecurityRuntime,
+    https_first_upgrades: HashMap<TabId, String>,
     containers: gork_core_types::ContainerStore,
     never_save: gork_core_types::NeverSaveStore,
     save_login_ui: Option<crate::save_login_ui::SaveLoginPopup>,
@@ -254,6 +256,7 @@ struct App {
     ask_stream_generation: u64,
     ask_stream_tab: Option<TabId>,
     phase10_ctx: *mut Phase10Ctx,
+    security_ctx: *mut Phase10Ctx,
     library: LibraryState,
     library_ui: Option<LibraryWindow>,
     library_view: Option<ViewHandleWrap>,
@@ -287,6 +290,7 @@ struct Phase9Ctx {
 
 const WM_GLANCE_REQUEST: u32 = 0x8018;
 const WM_DOWNLOAD_EVENT: u32 = 0x8019;
+const WM_SECURITY_EVENT: u32 = 0x8075;
 const WM_MEDIA_EVENT: u32 = 0x8020;
 
 struct GlanceRequestPayload {
@@ -507,6 +511,12 @@ impl Drop for App {
             }
             self.phase10_ctx = ptr::null_mut();
         }
+        if !self.security_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.security_ctx));
+            }
+            self.security_ctx = ptr::null_mut();
+        }
     }
 }
 
@@ -629,6 +639,11 @@ impl App {
             find_cb_ctx: ptr::null_mut(),
             find_generation: 0,
             find_tab: None,
+            security: crate::security_runtime::SecurityRuntime::load(
+                &user_data_dir,
+                private_window,
+            ),
+            https_first_upgrades: HashMap::new(),
             persistence: if private_window {
                 gork_core_types::PersistencePolicy::private()
             } else {
@@ -643,6 +658,7 @@ impl App {
             ask_stream_generation: 0,
             ask_stream_tab: None,
             phase10_ctx: ptr::null_mut(),
+            security_ctx: ptr::null_mut(),
             library: LibraryState::default(),
             library_ui: None,
             library_view: None,
@@ -869,10 +885,16 @@ impl App {
                             backend.set_login_capture_enabled(
                                 self.persistence.may_prompt_save_login(),
                             );
+                            backend.set_security_flags(
+                                self.settings.https_first,
+                                self.settings.block_third_party_cookies,
+                                self.settings.block_popups,
+                            );
                         }
                         self.install_find_callback();
                         self.install_phase9_callbacks();
                         self.install_phase10_callbacks();
+                        self.install_security_callback();
                         self.sync_adblock();
                         if let Some(id) = self.session.active {
                             if let Err(err) = self.ensure_tab_view(id, &url) {
@@ -1697,6 +1719,34 @@ impl App {
 
     fn navigate_to(&mut self, url: &str) {
         self.dismiss_passwords();
+        let host = gork_core_types::site_origin(url)
+            .map(|origin| origin.host)
+            .unwrap_or_default();
+        let hsts = self
+            .security
+            .hsts
+            .requires_https(&host, gork_security::hsts::now_unix());
+        let decided = gork_security::upgrade_http_url(
+            url,
+            self.settings.https_first,
+            &self.security.https_session,
+            hsts,
+        );
+        let decided_url = match &decided {
+            gork_security::HttpsFirstDecision::Navigate(next)
+            | gork_security::HttpsFirstDecision::Upgrade { to: next, .. } => next.clone(),
+        };
+        if let Some(id) = self.session.active {
+            match &decided {
+                gork_security::HttpsFirstDecision::Upgrade { from, .. } => {
+                    self.https_first_upgrades.insert(id, from.clone());
+                }
+                gork_security::HttpsFirstDecision::Navigate(_) => {
+                    self.https_first_upgrades.remove(&id);
+                }
+            }
+        }
+        let url = decided_url.as_str();
         if let Some(tab) = self.session.active_tab_mut() {
             tab.url = url.to_string();
             tab.title = url.to_string();
@@ -1879,8 +1929,12 @@ impl App {
     fn open_settings(&mut self) {
         self.reload_settings();
         self.close_settings_view();
-        self.settings_ui =
-            SettingsWindow::open(self.hwnd, self.user_data_dir.clone(), self.settings.clone());
+        self.settings_ui = SettingsWindow::open(
+            self.hwnd,
+            self.user_data_dir.clone(),
+            self.settings.clone(),
+            self.persistence.private_window,
+        );
         self.attach_settings_view();
     }
 
@@ -1892,8 +1946,12 @@ impl App {
             return;
         }
         let _ = write_bundled_ui(&self.user_data_dir);
-        let boot =
-            crate::settings_ui::boot_script(&self.user_data_dir, &self.settings, self.theme.dark);
+        let boot = crate::settings_ui::boot_script(
+            &self.user_data_dir,
+            &self.settings,
+            self.theme.dark,
+            &self.security.permissions,
+        );
         let url = settings_page_url(&self.user_data_dir, &boot);
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
@@ -1989,6 +2047,27 @@ impl App {
         let Some((host, action, pairs)) = parse_gork_ui(url) else {
             return;
         };
+        if host == "interstitial" || host == "permission" || host == "certs" {
+            if !gork_core_types::gork_ui_sender_allowed(&host, self.gork_ui_sender(view)) {
+                return;
+            }
+            match (host.as_str(), &self.security.pending) {
+                (
+                    "interstitial",
+                    crate::security_runtime::PendingSecurityUi::Interstitial { .. },
+                ) => {
+                    self.handle_interstitial_action(&action);
+                }
+                ("permission", crate::security_runtime::PendingSecurityUi::Permission { .. }) => {
+                    self.handle_permission_action(&action);
+                }
+                ("certs", crate::security_runtime::PendingSecurityUi::Certs { .. }) => {
+                    self.handle_cert_action(&action, &pairs);
+                }
+                _ => {}
+            }
+            return;
+        }
         if !gork_core_types::gork_ui_sender_allowed(&host, self.gork_ui_sender(view)) {
             return;
         }
@@ -2011,6 +2090,7 @@ impl App {
                                 &self.user_data_dir,
                                 &self.settings,
                                 self.theme.dark,
+                                &self.security.permissions,
                             );
                             let next = settings_page_url(&self.user_data_dir, &boot);
                             if let Some(backend) = &self.backend {
@@ -2051,6 +2131,118 @@ impl App {
                 _ => {}
             },
             _ => {}
+        }
+    }
+
+    fn handle_interstitial_action(&mut self, action: &str) {
+        match action {
+            "back" => {
+                if let Some(id) = self.session.active {
+                    if let Some(backend) = &self.backend {
+                        if let Some(view) = self.views.get(&id).copied() {
+                            backend.go_back(view.0);
+                        }
+                    }
+                }
+            }
+            "continue-http" => {
+                let crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http,
+                    http_url,
+                } = self.security.pending.clone()
+                else {
+                    return;
+                };
+                if !allow_http {
+                    return;
+                }
+                let host = gork_core_types::site_origin(&http_url)
+                    .map(|origin| origin.host)
+                    .unwrap_or_default();
+                if self
+                    .security
+                    .hsts
+                    .requires_https(&host, gork_security::hsts::now_unix())
+                {
+                    return;
+                }
+                self.security
+                    .https_session
+                    .allow_http_this_session(&http_url);
+                if let Some(backend) = &self.backend {
+                    backend.allow_http_host(&host);
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::None;
+                self.navigate_to(&http_url);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_permission_action(&mut self, action: &str) {
+        let crate::security_runtime::PendingSecurityUi::Permission {
+            origin,
+            kind,
+            request_id,
+        } = self.security.pending.clone()
+        else {
+            return;
+        };
+        let decision = if action == "allow" {
+            gork_security::PermissionDecision::Allow
+        } else {
+            gork_security::PermissionDecision::Deny
+        };
+        self.finish_permission_decision(&origin, kind, request_id, decision);
+    }
+
+    fn finish_permission_decision(
+        &mut self,
+        origin: &str,
+        kind: gork_security::PermissionKind,
+        request_id: u64,
+        decision: gork_security::PermissionDecision,
+    ) {
+        self.security.permissions.remember(origin, kind, decision);
+        let _ = self
+            .security
+            .permissions
+            .save(&self.user_data_dir, self.persistence.private_window);
+        if let Some(backend) = &self.backend {
+            let allow = i32::from(decision == gork_security::PermissionDecision::Allow);
+            let _ = backend.security_respond(request_id, allow, "");
+        }
+        self.security.pending = crate::security_runtime::PendingSecurityUi::None;
+    }
+
+    fn handle_cert_action(&mut self, action: &str, pairs: &[(String, String)]) {
+        if action == "cancel" {
+            self.security.pending = crate::security_runtime::PendingSecurityUi::None;
+            return;
+        }
+        if action == "select" {
+            let thumb = crate::ui_assets::query_get(pairs, "thumb");
+            let crate::security_runtime::PendingSecurityUi::Certs { origin, certs } =
+                self.security.pending.clone()
+            else {
+                return;
+            };
+            if let Some(cert) = gork_security::cert_by_thumbprint(&certs, thumb) {
+                self.security.cert_cache.remember(
+                    &origin,
+                    &cert.sha1,
+                    self.persistence.private_window,
+                );
+            }
+            self.security.pending = crate::security_runtime::PendingSecurityUi::None;
+        }
+    }
+
+    fn show_security_interstitial(&mut self, html: String, base_url: &str) {
+        if let Some(id) = self.session.active {
+            if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                let _ = backend.load_html(view.0, &html, base_url);
+            }
         }
     }
 
@@ -2155,6 +2347,13 @@ impl App {
         self.settings = settings;
         self.painter.discard();
         self.sync_adblock();
+        if let Some(backend) = &self.backend {
+            backend.set_security_flags(
+                self.settings.https_first,
+                self.settings.block_third_party_cookies,
+                self.settings.block_popups,
+            );
+        }
         self.layout_children();
         self.sync_compact_overlay();
     }
@@ -2545,6 +2744,169 @@ impl App {
             unsafe {
                 backend.set_script_message_callback(Some(on_script_message), ctx as *mut _);
             }
+        }
+    }
+
+    fn install_security_callback(&mut self) {
+        let ctx = Box::into_raw(Box::new(Phase10Ctx { hwnd: self.hwnd }));
+        self.security_ctx = ctx;
+        if let Some(backend) = &self.backend {
+            unsafe {
+                backend.set_security_callback(Some(on_security_event), ctx as *mut _);
+            }
+        }
+    }
+
+    fn handle_security_event(&mut self, kind: i32, payload: &str) {
+        match kind {
+            1 => {
+                let certs = gork_security::filter_client_certificates(
+                    &gork_certs::enumerate_personal_client_certificates(),
+                    &gork_security::ClientCertFilter {
+                        now_unix: gork_security::hsts::now_unix() as i64,
+                        issuer_dn: None,
+                        subject_dn: None,
+                    },
+                );
+                let rows: Vec<_> = certs
+                    .iter()
+                    .map(|cert| {
+                        (
+                            cert.sha1.clone(),
+                            cert.subject_cn.clone(),
+                            cert.issuer_cn.clone(),
+                            cert.not_after_unix.to_string(),
+                            cert.hardware_backed,
+                        )
+                    })
+                    .collect();
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Certs {
+                    origin: payload.to_string(),
+                    certs,
+                };
+                self.show_security_interstitial(
+                    gork_security::cert_picker_html(payload, &rows),
+                    "gork-ui://certs/",
+                );
+            }
+            2 => {
+                let Some((kind, origin, request_id)) =
+                    gork_security::parse_permission_event(payload)
+                else {
+                    return;
+                };
+                if let Some(decision) = self.security.permissions.decision(&origin, kind) {
+                    self.finish_permission_decision(&origin, kind, request_id, decision);
+                    if payload.starts_with("user-media\n") {
+                        self.security.permissions.remember(
+                            &origin,
+                            gork_security::PermissionKind::Microphone,
+                            decision,
+                        );
+                    }
+                    return;
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Permission {
+                    origin: origin.clone(),
+                    kind,
+                    request_id,
+                };
+                let allow = if self.args.qa_mode {
+                    false
+                } else {
+                    prompt_site_permission(self.hwnd, &origin, kind.as_str())
+                };
+                let decision = if allow {
+                    gork_security::PermissionDecision::Allow
+                } else {
+                    gork_security::PermissionDecision::Deny
+                };
+                self.finish_permission_decision(&origin, kind, request_id, decision);
+                if payload.starts_with("user-media\n") {
+                    self.security.permissions.remember(
+                        &origin,
+                        gork_security::PermissionKind::Microphone,
+                        decision,
+                    );
+                    let _ = self
+                        .security
+                        .permissions
+                        .save(&self.user_data_dir, self.persistence.private_window);
+                }
+            }
+            3 => {
+                if let Some(id) = self.session.active {
+                    self.https_first_upgrades.remove(&id);
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http: false,
+                    http_url: String::new(),
+                };
+                self.show_security_interstitial(
+                    gork_security::tls_interstitial_html(
+                        payload,
+                        "The certificate could not be validated.",
+                        "",
+                        "",
+                        "",
+                    ),
+                    "gork-ui://interstitial/",
+                );
+            }
+            4 => {
+                if matches!(
+                    self.security.pending,
+                    crate::security_runtime::PendingSecurityUi::Interstitial {
+                        allow_http: false,
+                        ..
+                    }
+                ) {
+                    return;
+                }
+                let http = payload.replacen("https://", "http://", 1);
+                let host = gork_core_types::site_origin(payload)
+                    .map(|origin| origin.host)
+                    .unwrap_or_default();
+                let hsts = self
+                    .security
+                    .hsts
+                    .requires_https(&host, gork_security::hsts::now_unix());
+                let upgraded = self
+                    .session
+                    .active
+                    .is_some_and(|id| self.https_first_upgrades.contains_key(&id));
+                let allow_http = gork_security::https_http_fallback_allowed(hsts, upgraded, false);
+                self.security.pending = crate::security_runtime::PendingSecurityUi::Interstitial {
+                    allow_http,
+                    http_url: http.clone(),
+                };
+                self.show_security_interstitial(
+                    gork_security::https_fallback_html_with_http(&http, allow_http),
+                    "gork-ui://interstitial/",
+                );
+            }
+            5 => {
+                let current = self
+                    .session
+                    .active_tab()
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
+                if gork_security::navigation_decision(&gork_security::NavigationRequest {
+                    current_url: &current,
+                    target_url: payload,
+                    is_main_frame: true,
+                    is_popup: true,
+                }) == gork_security::NavigationDecision::BlockInternal
+                {
+                    return;
+                }
+                if gork_security::is_gork_ui(payload) || gork_security::is_file_url(payload) {
+                    return;
+                }
+                self.session.open_tab(payload);
+                self.activate_current_tab();
+            }
+            _ => {}
         }
     }
 
@@ -2973,7 +3335,15 @@ impl App {
             (payload.total > 0).then_some(payload.total),
         );
         match payload.state {
-            1 => record.finish(),
+            1 => {
+                record.finish();
+                crate::security_runtime::write_motw(
+                    &record.path,
+                    &record.url,
+                    &record.url,
+                    self.persistence.private_window,
+                );
+            }
             2 => record.fail("download failed"),
             3 => record.cancel(),
             _ => record.state = DownloadState::InProgress,
@@ -3006,7 +3376,7 @@ impl App {
                 }
             }
             crate::downloads_popup::DownloadUiAction::Open(path) => {
-                open_download_path(&path, false);
+                open_download_path_checked(&path, false);
             }
             crate::downloads_popup::DownloadUiAction::Reveal(path) => {
                 open_download_path(&path, true);
@@ -4875,6 +5245,13 @@ impl App {
         if !self.persistence.private_window {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
+        self.security.cert_cache.clear_all();
+        self.security.https_session.clear();
+        if let Some(backend) = &self.backend {
+            backend.clear_http_hosts();
+        }
+        self.security
+            .persist(&self.user_data_dir, self.persistence.private_window);
         self.close_pip();
         if let Some(rename) = self.workspace_rename.take() {
             rename.close();
@@ -6356,6 +6733,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_SECURITY_EVENT => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut SecurityEventPayload);
+                app.handle_security_event(payload.kind, &payload.text);
+            }
+            LRESULT(0)
+        }
         WM_MEDIA_EVENT => {
             if lparam.0 != 0 {
                 let payload = Box::from_raw(lparam.0 as *mut MediaEventPayload);
@@ -6702,6 +7086,37 @@ unsafe extern "C" fn on_glance_request(
     );
 }
 
+struct SecurityEventPayload {
+    kind: i32,
+    text: String,
+}
+
+unsafe extern "C" fn on_security_event(
+    user: *mut std::ffi::c_void,
+    _view: *mut std::ffi::c_void,
+    kind: i32,
+    payload: *const std::ffi::c_char,
+) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase10Ctx);
+    let text = if payload.is_null() {
+        String::new()
+    } else {
+        std::ffi::CStr::from_ptr(payload)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let boxed = Box::into_raw(Box::new(SecurityEventPayload { kind, text }));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_SECURITY_EVENT,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+}
+
 unsafe extern "C" fn on_download_event(
     user: *mut std::ffi::c_void,
     download_id: u64,
@@ -6761,6 +7176,54 @@ unsafe extern "C" fn on_media_event(
         WPARAM(0),
         LPARAM(boxed as isize),
     );
+}
+
+fn prompt_site_permission(owner: HWND, origin: &str, kind: &str) -> bool {
+    let text: Vec<u16> = format!("{origin} wants to use {kind}.\n\nAllow this site?")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let caption: Vec<u16> = "Site permission"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let answer = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            owner,
+            windows::core::PCWSTR(text.as_ptr()),
+            windows::core::PCWSTR(caption.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::MB_YESNO
+                | windows::Win32::UI::WindowsAndMessaging::MB_ICONQUESTION,
+        )
+    };
+    answer == windows::Win32::UI::WindowsAndMessaging::IDYES
+}
+
+fn open_download_path_checked(path: &str, reveal: bool) {
+    if !reveal && gork_core_types::is_risky_download(path) {
+        let text: Vec<u16> =
+            format!("This file can run code on your PC:\n{path}\n\nOpen it anyway?")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+        let caption: Vec<u16> = "Risky download"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let answer = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                HWND::default(),
+                windows::core::PCWSTR(text.as_ptr()),
+                windows::core::PCWSTR(caption.as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_YESNO
+                    | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+            )
+        };
+        if answer != windows::Win32::UI::WindowsAndMessaging::IDYES {
+            return;
+        }
+    }
+    open_download_path(path, reveal);
 }
 
 fn open_download_path(path: &str, reveal: bool) {
@@ -7226,7 +7689,7 @@ impl App {
             "download-open" => {
                 let id = query_get(pairs, "id").parse().unwrap_or(0);
                 if let Some(entry) = self.downloads.entries.iter().find(|item| item.id == id) {
-                    open_download_path(&entry.path, false);
+                    open_download_path_checked(&entry.path, false);
                 }
             }
             "import-netscape" => self.import_bookmarks_file(true),

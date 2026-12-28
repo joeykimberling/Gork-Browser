@@ -1,0 +1,17 @@
+[package]
+name = "gork-certs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Windows Personal (MY) store client-certificate enumeration for Gork Browser mTLS"
+
+[dependencies]
+gork-security.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }

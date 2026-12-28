@@ -132,3 +132,13 @@ pub type FnSetScriptMessageCallback =
 pub type FnSetLoginCapture = unsafe extern "C" fn(*mut GorkBackend, c_int);
 pub type FnAutofillTotp =
     unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, *const c_char) -> c_int;
+pub type GorkSecurityEventFn = unsafe extern "C" fn(*mut c_void, GorkHwnd, c_int, *const c_char);
+pub type FnSetSecurityCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkSecurityEventFn>, *mut c_void);
+pub type FnSetSecurityFlags = unsafe extern "C" fn(*mut GorkBackend, c_int, c_int, c_int);
+pub type FnSecurityRespond =
+    unsafe extern "C" fn(*mut GorkBackend, u64, c_int, *const c_char) -> c_int;
+pub type FnLoadHtml =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, *const c_char) -> c_int;
+pub type FnAllowHttpHost = unsafe extern "C" fn(*mut GorkBackend, *const c_char);
+pub type FnClearHttpHosts = unsafe extern "C" fn(*mut GorkBackend);

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' 'self'; script-src 'unsafe-inline' 'self'; img-src data: 'self'; connect-src 'none'">
   <title>Settings</title>
   <link rel="stylesheet" href="glass.css">
   <style>
@@ -25,6 +26,22 @@
       <span>Compact Mode</span>
       <div class="toggle" id="compact" role="switch"><i></i></div>
     </div>
+    <div class="row">
+      <span>HTTPS-First Mode</span>
+      <div class="toggle" id="httpsfirst" role="switch"><i></i></div>
+    </div>
+    <div class="row">
+      <span>Block Third-Party Cookies</span>
+      <div class="toggle" id="blockcookies" role="switch"><i></i></div>
+    </div>
+    <div class="muted">Third-party cookie exceptions (one host per line)</div>
+    <textarea id="cookieex" rows="2"></textarea>
+    <div class="row">
+      <span>Block Unsolicited Popups</span>
+      <div class="toggle" id="blockpopups" role="switch"><i></i></div>
+    </div>
+    <div class="muted">Site Permissions</div>
+    <div class="list" id="perm-list"></div>
     <div class="muted">Glass Clarity · Clear ↔ Frosted</div>
     <input type="range" id="clarity" min="0" max="100" value="70">
     <div class="muted">Theme</div>
@@ -63,6 +80,10 @@
     if (state.dark) html.classList.add('dark');
     const adblock = document.getElementById('adblock');
     const compact = document.getElementById('compact');
+    const httpsfirst = document.getElementById('httpsfirst');
+    const blockcookies = document.getElementById('blockcookies');
+    const blockpopups = document.getElementById('blockpopups');
+    const cookieex = document.getElementById('cookieex');
     const clarity = document.getElementById('clarity');
     const webhook = document.getElementById('webhook');
     const token = document.getElementById('token');
@@ -73,6 +94,22 @@
     function setCompact(on) { compact.classList.toggle('on', !!on); compact.setAttribute('aria-checked', on ? 'true' : 'false'); }
     setCompact(!!state.compact);
     compact.onclick = () => setCompact(!compact.classList.contains('on'));
+    function bindToggle(el, on) {
+      const apply = (value) => { el.classList.toggle('on', !!value); el.setAttribute('aria-checked', value ? 'true' : 'false'); };
+      apply(on);
+      el.onclick = () => apply(!el.classList.contains('on'));
+    }
+    bindToggle(httpsfirst, state.httpsFirst !== false);
+    bindToggle(blockcookies, state.blockCookies !== false);
+    bindToggle(blockpopups, state.blockPopups !== false);
+    cookieex.value = state.cookieExceptions || '';
+    const permList = document.getElementById('perm-list');
+    (state.permissions || []).forEach((row) => {
+      const el = document.createElement('div');
+      el.className = 'row';
+      el.textContent = (row.origin || '') + ' · ' + (row.kind || '') + ' · ' + (row.decision || '');
+      permList.append(el);
+    });
     clarity.value = state.clarity ?? 70;
     webhook.value = state.webhook || '';
     token.value = state.token || '';
@@ -103,6 +140,10 @@
       const q = new URLSearchParams({
         adblock: adblock.classList.contains('on') ? '1' : '0',
         compact: compact.classList.contains('on') ? '1' : '0',
+        httpsfirst: httpsfirst.classList.contains('on') ? '1' : '0',
+        blockcookies: blockcookies.classList.contains('on') ? '1' : '0',
+        blockpopups: blockpopups.classList.contains('on') ? '1' : '0',
+        cookieex: cookieex.value,
         clarity: String(clarity.value),
         theme,
         webhook: webhook.value,

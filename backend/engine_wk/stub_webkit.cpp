@@ -3,6 +3,7 @@
 #include "page_context.h"
 #include "pane_host.h"
 #include "secure_zero.h"
+#include "security_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -246,6 +247,14 @@ void apply_stub_redirect(GorkEngine* engine, GorkHwnd view)
 
 }  // namespace
 
+std::string engine_upgrade_http_url(GorkEngine* engine, const std::string& url)
+{
+    const std::string host = gork::http_url_host(url);
+    if (engine && !host.empty() && engine->http_bypass_hosts.count(host))
+        return gork::trim_ascii(url);
+    return gork::upgrade_http_url(url, !engine || engine->https_first != 0, false);
+}
+
 namespace {
 std::atomic<int> g_stub_trim_count{0};
 }
@@ -292,7 +301,9 @@ GorkHwnd engine_create_native_view_ex(
     view.parent = parent;
     view.container_id = container_id && container_id[0] ? container_id : "personal";
     view.private_mode = private_mode != 0 || (engine && engine->private_mode);
-    const char* requested = url ? url : "about:blank";
+    std::string requested_owned = url ? url : "about:blank";
+    requested_owned = engine_upgrade_http_url(engine, requested_owned);
+    const char* requested = requested_owned.c_str();
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
@@ -443,7 +454,10 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         auto it = engine->views.find(view);
         if (it == engine->views.end() || it->second.destroying)
             return 0;
-        const std::string next = url ? url : "about:blank";
+        std::string next = url ? url : "about:blank";
+        if (gork::blocks_web_to_internal(it->second.url, next))
+            return 0;
+        next = engine_upgrade_http_url(engine, next);
         if (engine->adblock.url_is_blocked(next.c_str()))
             return 0;
         if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
@@ -1020,4 +1034,74 @@ int engine_autofill_totp(
     (void)code_utf8;
     (void)expected_origin_utf8;
     return 1;
+}
+
+void engine_set_security_callback(GorkEngine* engine, GorkEngineSecurityFn callback, void* user)
+{
+    if (!engine)
+        return;
+    engine->security_cb = callback;
+    engine->security_user = user;
+}
+
+void engine_set_security_flags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    if (!engine)
+        return;
+    engine->https_first = https_first;
+    engine->block_third_party_cookies = block_third_party_cookies;
+    engine->block_popups = block_popups;
+}
+
+int engine_security_respond(GorkEngine*, uint64_t, int, const char*)
+{
+    return 1;
+}
+
+int engine_load_native_html(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    if (!engine || !view || !html_utf8)
+        return 0;
+    (void)html_utf8;
+    std::string loaded = base_url_utf8 && base_url_utf8[0] ? base_url_utf8 : "gork-ui://interstitial/";
+    GorkViewCallbacks callbacks {};
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        it->second.url = loaded;
+        it->second.title = loaded;
+        callbacks = it->second.callbacks;
+    }
+    if (callbacks.on_url_changed)
+        callbacks.on_url_changed(callbacks.user, loaded.c_str());
+    return 1;
+}
+
+void engine_allow_http_host(GorkEngine* engine, const char* host_utf8)
+{
+    if (!engine || !host_utf8 || !host_utf8[0])
+        return;
+    std::string host = gork::http_url_host(std::string("http://") + host_utf8);
+    if (host.empty())
+        host = host_utf8;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->http_bypass_hosts.insert(host);
+}
+
+void engine_clear_http_hosts(GorkEngine* engine)
+{
+    if (!engine)
+        return;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    engine->http_bypass_hosts.clear();
 }

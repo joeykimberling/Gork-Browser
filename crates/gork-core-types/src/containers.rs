@@ -222,6 +222,18 @@ impl PersistencePolicy {
     pub fn may_write_live_folders(self) -> bool {
         !self.private_window
     }
+
+    pub fn may_write_hsts(self) -> bool {
+        !self.private_window
+    }
+
+    pub fn may_write_permissions(self) -> bool {
+        !self.private_window
+    }
+
+    pub fn may_write_settings(self) -> bool {
+        !self.private_window
+    }
 }
 
 #[cfg(test)]

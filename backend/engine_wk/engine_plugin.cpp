@@ -312,6 +312,51 @@ extern "C" int GorkEngineAutofillTotp(
     return engine_autofill_totp(engine, view, code_utf8, expected_origin_utf8);
 }
 
+extern "C" void GorkEngineSetSecurityCallback(
+    GorkEngine* engine,
+    GorkEngineSecurityFn callback,
+    void* user)
+{
+    engine_set_security_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetSecurityFlags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    engine_set_security_flags(engine, https_first, block_third_party_cookies, block_popups);
+}
+
+extern "C" int GorkEngineSecurityRespond(
+    GorkEngine* engine,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8)
+{
+    return engine_security_respond(engine, request_id, decision, extra_utf8);
+}
+
+extern "C" int GorkEngineLoadHtml(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    return engine_load_native_html(engine, view, html_utf8, base_url_utf8);
+}
+
+extern "C" void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8)
+{
+    engine_allow_http_host(engine, host_utf8);
+}
+
+extern "C" void GorkEngineClearHttpHosts(GorkEngine* engine)
+{
+    engine_clear_http_hosts(engine);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

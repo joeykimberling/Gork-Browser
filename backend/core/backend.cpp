@@ -712,4 +712,82 @@ int gork_backend_autofill_totp(
     return fn(backend->engine, backend->resolve(view), code_utf8, expected_origin_utf8);
 }
 
+void gork_backend_set_security_callback(
+    GorkBackend* backend,
+    GorkSecurityEventFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkEngineSecurityFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetSecurityCallback"));
+    if (fn)
+        fn(backend->engine, reinterpret_cast<GorkEngineSecurityFn>(callback), user);
+}
+
+void gork_backend_set_security_flags(
+    GorkBackend* backend,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, int, int, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetSecurityFlags"));
+    if (fn)
+        fn(backend->engine, https_first, block_third_party_cookies, block_popups);
+}
+
+int gork_backend_security_respond(
+    GorkBackend* backend,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, uint64_t, int, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSecurityRespond"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, request_id, decision, extra_utf8);
+}
+
+int gork_backend_load_html(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8)
+{
+    if (!backend || !backend->engine || !html_utf8)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, const char*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineLoadHtml"));
+    if (!fn)
+        return 0;
+    note_user_activity(backend);
+    return fn(backend->engine, backend->resolve(view), html_utf8, base_url_utf8);
+}
+
+void gork_backend_allow_http_host(GorkBackend* backend, const char* host_utf8)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineAllowHttpHost"));
+    if (fn)
+        fn(backend->engine, host_utf8);
+}
+
+void gork_backend_clear_http_hosts(GorkBackend* backend)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineClearHttpHosts"));
+    if (fn)
+        fn(backend->engine);
+}
+
 }  // extern "C"

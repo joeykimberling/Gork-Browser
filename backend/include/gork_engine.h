@@ -127,6 +127,34 @@ GORK_ENGINE_API int GorkEngineAutofillTotp(
     const char* code_utf8,
     const char* expected_origin_utf8);
 
+typedef void (*GorkEngineSecurityFn)(
+    void* user,
+    GorkHwnd view,
+    int kind,
+    const char* payload_utf8);
+
+GORK_ENGINE_API void GorkEngineSetSecurityCallback(
+    GorkEngine* engine,
+    GorkEngineSecurityFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetSecurityFlags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups);
+GORK_ENGINE_API int GorkEngineSecurityRespond(
+    GorkEngine* engine,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8);
+GORK_ENGINE_API int GorkEngineLoadHtml(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* html_utf8,
+    const char* base_url_utf8);
+GORK_ENGINE_API void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8);
+GORK_ENGINE_API void GorkEngineClearHttpHosts(GorkEngine* engine);
+
 #ifdef __cplusplus
 }
 #endif

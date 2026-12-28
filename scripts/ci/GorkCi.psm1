@@ -207,6 +207,12 @@ function Get-GorkWebKitSdkKey {
     # upstream builds hash nothing under ports/). Include the content-extensions
     # flag so ENABLE_CONTENT_EXTENSIONS=ON produces a distinct SDK key/tag.
     $contentExtensions = if (Get-GorkEnableContentExtensions) { 'true' } else { 'false' }
+    $pin = Get-GorkWebKitPin
+    $compileFix = ''
+    $compileFixProp = $pin.PSObject.Properties['windows_content_extensions_compile_fix']
+    if ($compileFixProp -and -not [string]::IsNullOrWhiteSpace([string]$compileFixProp.Value)) {
+        $compileFix = [string]$compileFixProp.Value
+    }
     $material = @(
         "webkit_ref=$WebKitRef"
         "msvc=$MsvcVersion"
@@ -216,6 +222,7 @@ function Get-GorkWebKitSdkKey {
         "triplet=x64-windows-webkit"
         "manifest=$portHash"
         "enable_content_extensions=$contentExtensions"
+        "windows_content_extensions_compile_fix=$compileFix"
     ) -join "`n"
     $digest = Get-GorkSha256Text $material
     $shortRef = if ($WebKitRef.Length -ge 12) { $WebKitRef.Substring(0, 12) } else { $WebKitRef }

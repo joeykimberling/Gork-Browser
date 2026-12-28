@@ -291,6 +291,31 @@ function Assert-GorkContentExtensionsSource {
     }
 }
 
+function Repair-GorkWindowsContentExtensionsCompile {
+    param([Parameter(Mandatory = $true)][string]$WebKitSrc)
+    # Windows PORT=Win uses USE(CURL), so NetworkCache::Data has both
+    # Data(Vector<uint8_t>&&) and Data(Variant<...>&&). After Latin1Character
+    # became distinct from uint8_t, Data(sourceJSON.span8()) is ambiguous.
+    # The 16-bit path already uses asBytes(); apply the same conversion.
+    $path = Join-Path $WebKitSrc 'Source\WebKit\UIProcess\API\APIContentRuleListStore.cpp'
+    if (-not (Test-GorkFsPath $path)) {
+        throw "Pinned WebKit source is missing $path; cannot apply the Windows CONTENT_EXTENSIONS compile fix."
+    }
+    $text = [System.IO.File]::ReadAllText($path)
+    $old = 'writeToFile(WebKit::NetworkCache::Data(sourceJSON.span8()));'
+    $new = 'writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span8())));'
+    if ($text.Contains($new)) {
+        Write-Host "Windows CONTENT_EXTENSIONS compile fix already present in $path"
+        return
+    }
+    if (-not $text.Contains($old)) {
+        throw "Expected Windows CONTENT_EXTENSIONS compile site not found in $path"
+    }
+    $text = $text.Replace($old, $new)
+    [System.IO.File]::WriteAllText($path, $text)
+    Write-Host "Applied Windows CONTENT_EXTENSIONS compile fix: Data(sourceJSON.span8()) -> Data(asBytes(sourceJSON.span8()))"
+}
+
 function Assert-GorkCMakeContentExtensionsEnabled {
     param([Parameter(Mandatory = $true)][string]$BuildRoot)
     $cachePath = Join-Path $BuildRoot 'CMakeCache.txt'
@@ -585,6 +610,7 @@ else {
     if ($LASTEXITCODE -ne 0) { throw "git checkout WebKit $ref failed" }
 
     Assert-GorkContentExtensionsSource -WebKitSrc $webkitSrc
+    Repair-GorkWindowsContentExtensionsCompile -WebKitSrc $webkitSrc
 
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir

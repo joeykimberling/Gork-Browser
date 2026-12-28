@@ -41,9 +41,12 @@
       <textarea id="question" placeholder="Ask Gork"></textarea>
       <div class="actions">
         <button id="summarize">Summarize Page</button>
+        <button id="stop">Stop</button>
+        <button id="clear">Clear Chat</button>
         <button class="primary" id="submit">Submit</button>
       </div>
       <p class="muted status" id="status"></p>
+      <pre class="muted" id="response"></pre>
     </div>
   </div>
   <script src="../liquidglass/liquid-glass.js"></script>
@@ -62,12 +65,16 @@
     document.getElementById('signed-in').hidden = !signedIn;
     if (state.question) document.getElementById('question').value = state.question;
     if (state.status) document.getElementById('status').textContent = state.status;
+    if (state.response) document.getElementById('response').textContent = state.response;
+    if (state.selection) document.getElementById('question').placeholder = state.selection;
     function go(path) { window.location.href = 'gork-ui://ask/' + path; }
     document.getElementById('close').onclick = () => go('close');
     thisPage.onclick = () => go('mode?value=this-page');
     general.onclick = () => go('mode?value=general');
     document.getElementById('sign-in').onclick = () => go('sign-in');
     document.getElementById('summarize').onclick = () => go('summarize');
+    document.getElementById('stop').onclick = () => go('stop');
+    document.getElementById('clear').onclick = () => go('clear');
     document.getElementById('submit').onclick = () => {
       go('submit?q=' + encodeURIComponent(document.getElementById('question').value || ''));
     };

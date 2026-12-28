@@ -31,6 +31,9 @@ pub struct Credential {
     pub notes: String,
     #[serde(default)]
     pub otp_auth: String,
+    /// Raw Base32 or `otpauth://` URI. Stored only inside the encrypted vault.
+    #[serde(default)]
+    pub totp_secret: String,
 }
 
 fn redact_secret(value: &str) -> &'static str {
@@ -50,6 +53,7 @@ impl fmt::Debug for Credential {
             .field("password", &"[REDACTED]")
             .field("notes", &redact_secret(&self.notes))
             .field("otp_auth", &redact_secret(&self.otp_auth))
+            .field("totp_secret", &redact_secret(&self.totp_secret))
             .finish()
     }
 }
@@ -59,6 +63,17 @@ impl Drop for Credential {
         zeroize_string(&mut self.password);
         zeroize_string(&mut self.notes);
         zeroize_string(&mut self.otp_auth);
+        zeroize_string(&mut self.totp_secret);
+    }
+}
+
+impl Credential {
+    pub fn totp_material(&self) -> &str {
+        if !self.totp_secret.trim().is_empty() {
+            self.totp_secret.as_str()
+        } else {
+            self.otp_auth.as_str()
+        }
     }
 }
 
@@ -154,6 +169,48 @@ impl PasswordVault {
 
     pub fn credential_at(&self, index: usize) -> Option<&Credential> {
         self.entries.get(index)
+    }
+
+    pub fn entries(&self) -> &[Credential] {
+        &self.entries
+    }
+
+    pub fn save_login(
+        &mut self,
+        origin: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<bool, VaultError> {
+        let mut updated = false;
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|saved| origins_match(&saved.url, origin) && saved.username == username)
+        {
+            existing.password = password.to_string();
+            existing.url = origin.to_string();
+            updated = true;
+        } else {
+            self.entries.push(Credential {
+                title: origin.to_string(),
+                url: origin.to_string(),
+                username: username.to_string(),
+                password: password.to_string(),
+                notes: String::new(),
+                otp_auth: String::new(),
+                totp_secret: String::new(),
+            });
+        }
+        self.persist()?;
+        Ok(updated)
+    }
+
+    pub fn set_totp_secret(&mut self, index: usize, secret: &str) -> Result<(), VaultError> {
+        let Some(entry) = self.entries.get_mut(index) else {
+            return Err(VaultError::InvalidPayload);
+        };
+        entry.totp_secret = secret.trim().to_string();
+        self.persist()
     }
 
     pub fn count(&self) -> usize {
@@ -337,6 +394,7 @@ mod tests {
             password: "super-secret-password".into(),
             notes: "private recovery note".into(),
             otp_auth: "otpauth://totp/Example:ada?secret=TOTPSECRET".into(),
+            totp_secret: "TOTPSECRETVALUE".into(),
         };
         let rendered = format!("{entry:?}");
         assert!(rendered.contains("[REDACTED]"));
@@ -344,6 +402,35 @@ mod tests {
         assert!(!rendered.contains("private recovery note"));
         assert!(!rendered.contains("TOTPSECRET"));
         assert!(!rendered.contains("otpauth://"));
+        assert!(!rendered.contains("TOTPSECRETVALUE"));
+    }
+
+    #[test]
+    fn save_login_and_totp_secret_round_trip_inside_vault() {
+        let dir = temp_dir();
+        let mut vault = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
+        vault
+            .save_login("https://example.com", "ada", "pw")
+            .unwrap();
+        vault
+            .set_totp_secret(0, "otpauth://totp/Example:ada?secret=GEZDGNBVGY3TQOJQ")
+            .unwrap();
+        let disk = fs::read(dir.join(VAULT_FILE_NAME)).unwrap();
+        let as_text = String::from_utf8_lossy(&disk);
+        assert!(!as_text.contains("GEZDGNBVGY3TQOJQ"));
+        assert!(!as_text.contains("totp_secret"));
+        let reopened = PasswordVault::open_with_cipher(&dir, Box::new(TestCipher)).unwrap();
+        let entry = reopened.credential_at(0).unwrap();
+        assert_eq!(entry.username, "ada");
+        assert!(entry.totp_secret.contains("GEZDGNBVGY3TQOJQ"));
+        let updated = {
+            let mut vault = reopened;
+            vault
+                .save_login("https://example.com", "ada", "pw2")
+                .unwrap()
+        };
+        assert!(updated);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

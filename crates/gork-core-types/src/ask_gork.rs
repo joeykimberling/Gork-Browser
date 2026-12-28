@@ -7,6 +7,8 @@
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashMap;
+
 use crate::layout::ContentRect;
 use crate::tabs::{BrowserSession, TabId};
 
@@ -18,6 +20,10 @@ pub const ASK_GORK_MAX_TITLE_CHARS: usize = 512;
 pub const ASK_GORK_MAX_URL_CHARS: usize = 2_048;
 /// Bound on the free-text question the user types.
 pub const ASK_GORK_MAX_QUESTION_CHARS: usize = 4_096;
+/// Bound on selected page text attached as quoted context.
+pub const ASK_GORK_MAX_SELECTION_CHARS: usize = 4_096;
+/// Last N conversation turns kept per tab, in memory only.
+pub const ASK_GORK_HISTORY_TURN_CAP: usize = 20;
 
 pub const GROK_SIGN_IN_URL: &str = "https://grok.com";
 pub const GROK_QUERY_URL_MAX_BYTES: usize = 1_800;
@@ -151,6 +157,9 @@ pub struct AskGorkState {
     pub page: Option<PageContext>,
     pub last_prompt: Option<String>,
     pub status: String,
+    pub selection: Option<String>,
+    pub streaming: bool,
+    pub response: String,
 }
 
 impl Default for AskGorkState {
@@ -163,6 +172,9 @@ impl Default for AskGorkState {
             page: None,
             last_prompt: None,
             status: signed_out_status(),
+            selection: None,
+            streaming: false,
+            response: String::new(),
         }
     }
 }
@@ -177,7 +189,18 @@ impl AskGorkState {
         self.open = false;
         self.question.clear();
         self.last_prompt = None;
+        self.selection = None;
+        self.streaming = false;
         self.refresh_status();
+    }
+
+    pub fn attach_selection(&mut self, selected: &str) {
+        let quoted = format_selection_context(selected);
+        if quoted.is_empty() {
+            self.selection = None;
+        } else {
+            self.selection = Some(quoted);
+        }
     }
 
     pub fn set_mode(&mut self, mode: AskGorkMode) {
@@ -237,7 +260,12 @@ impl AskGorkState {
                 if question.is_empty() {
                     return Err(AskGorkSubmitError::EmptyQuestion);
                 }
-                build_question_prompt(self.mode, question, self.page.as_ref())
+                build_question_prompt_with_selection(
+                    self.mode,
+                    question,
+                    self.page.as_ref(),
+                    self.selection.as_deref(),
+                )
             }
             AskGorkSubmitKind::SummarizePage => {
                 if self.mode != AskGorkMode::ThisPage {
@@ -290,6 +318,163 @@ pub fn build_question_prompt(
             )
         }
     }
+}
+
+/// Quote selected page text for Ask Gork. Empty selections produce no context.
+pub fn format_selection_context(selected: &str) -> String {
+    let trimmed = selected.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Selected text:\n\"{}\"",
+        truncate_chars(trimmed, ASK_GORK_MAX_SELECTION_CHARS)
+    )
+}
+
+pub fn build_question_prompt_with_selection(
+    mode: AskGorkMode,
+    question: &str,
+    page: Option<&PageContext>,
+    selection: Option<&str>,
+) -> String {
+    let mut prompt = build_question_prompt(mode, question, page);
+    if let Some(selection) = selection {
+        let quoted = if selection.starts_with("Selected text:") {
+            selection.to_string()
+        } else {
+            format_selection_context(selection)
+        };
+        if !quoted.is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&quoted);
+        }
+    }
+    prompt
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// In-memory Ask Gork history keyed by tab. Never written to disk.
+#[derive(Debug, Clone, Default)]
+pub struct AskGorkMemory {
+    by_tab: HashMap<u64, Vec<AskMessage>>,
+}
+
+impl AskGorkMemory {
+    pub fn history(&self, tab_id: TabId) -> &[AskMessage] {
+        self.by_tab.get(&tab_id.0).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn push_turn(&mut self, tab_id: TabId, user: &str, assistant: &str) {
+        let entry = self.by_tab.entry(tab_id.0).or_default();
+        entry.push(AskMessage {
+            role: "user".into(),
+            content: user.to_string(),
+        });
+        entry.push(AskMessage {
+            role: "assistant".into(),
+            content: assistant.to_string(),
+        });
+        let cap = ASK_GORK_HISTORY_TURN_CAP * 2;
+        if entry.len() > cap {
+            let drop = entry.len() - cap;
+            entry.drain(0..drop);
+        }
+    }
+
+    pub fn clear_tab(&mut self, tab_id: TabId) {
+        self.by_tab.remove(&tab_id.0);
+    }
+
+    pub fn clear_all(&mut self) {
+        self.by_tab.clear();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SseParser {
+    buffer: String,
+}
+
+impl SseParser {
+    pub fn push(&mut self, chunk: &str) -> Vec<String> {
+        self.buffer.push_str(chunk);
+        let mut deltas = Vec::new();
+        while let Some(index) = self.buffer.find('\n') {
+            let mut line = self.buffer[..index].to_string();
+            self.buffer.drain(..=index);
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            if let Some(delta) = sse_line_delta(&line) {
+                deltas.push(delta);
+            }
+        }
+        deltas
+    }
+
+    pub fn finish(&mut self) -> Vec<String> {
+        if self.buffer.is_empty() {
+            return Vec::new();
+        }
+        let line = std::mem::take(&mut self.buffer);
+        sse_line_delta(line.trim_end_matches('\r'))
+            .into_iter()
+            .collect()
+    }
+}
+
+pub fn sse_line_delta(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return None;
+    }
+    let payload = trimmed.strip_prefix("data:")?.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) {
+        if let Some(text) = value
+            .pointer("/choices/0/delta/content")
+            .and_then(|v| v.as_str())
+        {
+            return Some(text.to_string());
+        }
+        if let Some(text) = value.get("delta").and_then(|v| v.as_str()) {
+            return Some(text.to_string());
+        }
+        if let Some(text) = value.get("content").and_then(|v| v.as_str()) {
+            return Some(text.to_string());
+        }
+        if let Some(text) = value.get("text").and_then(|v| v.as_str()) {
+            return Some(text.to_string());
+        }
+    }
+    Some(payload.to_string())
+}
+
+/// Extract assistant text from a non-streaming JSON body.
+pub fn parse_non_streaming_response(body: &str) -> String {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(text) = value
+            .pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+        {
+            return text.to_string();
+        }
+        if let Some(text) = value.get("content").and_then(|v| v.as_str()) {
+            return text.to_string();
+        }
+        if let Some(text) = value.get("text").and_then(|v| v.as_str()) {
+            return text.to_string();
+        }
+    }
+    body.to_string()
 }
 
 /// Build the This Page "Summarize Page" prompt.
@@ -643,6 +828,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sse_parser_emits_incremental_deltas() {
+        let mut parser = SseParser::default();
+        let first = parser.push("data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n");
+        assert_eq!(first, vec!["Hel".to_string()]);
+        let second =
+            parser.push("data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n");
+        assert_eq!(second, vec!["lo".to_string()]);
+        assert!(parser.finish().is_empty());
+        assert_eq!(
+            parse_non_streaming_response(r#"{"choices":[{"message":{"content":"Hi"}}]}"#),
+            "Hi"
+        );
+    }
+
+    #[test]
+    fn per_tab_history_is_isolated_and_cleared() {
+        let mut memory = AskGorkMemory::default();
+        let a = TabId(1);
+        let b = TabId(2);
+        memory.push_turn(a, "one", "alpha");
+        memory.push_turn(b, "two", "beta");
+        assert_eq!(memory.history(a).len(), 2);
+        assert_eq!(memory.history(b)[1].content, "beta");
+        memory.clear_tab(a);
+        assert!(memory.history(a).is_empty());
+        assert_eq!(memory.history(b).len(), 2);
+        for i in 0..25 {
+            memory.push_turn(b, &format!("q{i}"), &format!("a{i}"));
+        }
+        assert_eq!(memory.history(b).len(), ASK_GORK_HISTORY_TURN_CAP * 2);
+        memory.clear_tab(b);
+        assert!(memory.history(b).is_empty());
+    }
+
+    #[test]
+    fn selection_context_is_quoted_and_bounded() {
+        let quoted = format_selection_context("  hello world  ");
+        assert_eq!(quoted, "Selected text:\n\"hello world\"");
+        assert!(format_selection_context("   ").is_empty());
+        let prompt = build_question_prompt_with_selection(
+            AskGorkMode::General,
+            "What is this?",
+            None,
+            Some("picked"),
+        );
+        assert!(prompt.contains("What is this?"));
+        assert!(prompt.contains("Selected text:"));
+        assert!(prompt.contains("picked"));
     }
 
     #[test]

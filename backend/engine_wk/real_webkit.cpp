@@ -29,6 +29,7 @@
 #  include <WebKit/WKPageConfigurationRef.h>
 #  include <WebKit/WKPageNavigationClient.h>
 #  include <WebKit/WKPage.h>
+void inject_login_capture(GorkEngine* engine, WKPageRef page);
 #  include <WebKit/WKPageStateClient.h>
 #  include <WebKit/WKPreferencesRef.h>
 #  include <WebKit/WKPreferencesRefPrivate.h>
@@ -40,6 +41,20 @@
 #  include <WebKit/WKWebsiteDataStoreConfigurationRef.h>
 #  include <WebKit/WKWebsiteDataStoreRef.h>
 #  include <WebKit/WebKit2_C.h>
+#  if defined(__has_include)
+#    if __has_include(<WebKit/WKUserContentControllerRef.h>)
+#      include <WebKit/WKUserContentControllerRef.h>
+#      define GORK_HAS_WK_USER_CONTENT 1
+#    endif
+#    if __has_include(<WebKit/WKScriptMessageRef.h>)
+#      include <WebKit/WKScriptMessageRef.h>
+#      define GORK_HAS_WK_SCRIPT_MESSAGE 1
+#    endif
+#    if __has_include(<WebKit/WKUserScriptRef.h>)
+#      include <WebKit/WKUserScriptRef.h>
+#      define GORK_HAS_WK_USER_SCRIPT 1
+#    endif
+#  endif
 #  if defined(__has_include)
 #    if __has_include(<WebKit/WKContextDownloadClient.h>)
 #      include <WebKit/WKContextDownloadClient.h>
@@ -74,6 +89,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -487,6 +503,7 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
             sync_navigation_state(eng, page_ref);
             emit_loading_changed(eng, page_ref, 0, 1.0);
+            inject_login_capture(eng, page_ref);
         };
     navigation.didFailNavigation =
         [](WKPageRef page_ref, WKNavigationRef, WKErrorRef, WKTypeRef, const void* info) {
@@ -696,6 +713,16 @@ void release_shared_webkit(GorkEngine* engine)
         WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
         engine->webkit.data_store = nullptr;
     }
+    if (engine->webkit.private_store) {
+        WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store));
+        engine->webkit.private_store = nullptr;
+    }
+    for (auto& [id, store] : engine->webkit.container_stores) {
+        (void)id;
+        if (store)
+            WKRelease(static_cast<WKWebsiteDataStoreRef>(store));
+    }
+    engine->webkit.container_stores.clear();
     if (engine->webkit.context) {
         WKRelease(static_cast<WKContextRef>(engine->webkit.context));
         engine->webkit.context = nullptr;
@@ -807,14 +834,171 @@ void trim_webkit_memory(GorkEngine* engine, bool clear_resource_caches)
 }  // namespace
 #endif
 
+#if defined(_WIN32)
+std::string sanitize_container_id_cpp(const char* raw)
+{
+    if (!raw || !raw[0])
+        return "personal";
+    std::string id(raw);
+    if (id.size() > 32)
+        return "personal";
+    for (char& ch : id) {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    if (id.find("..") != std::string::npos || id.find('/') != std::string::npos
+        || id.find('\\') != std::string::npos || id.find(':') != std::string::npos)
+        return "personal";
+    for (char ch : id) {
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        if (!ok)
+            return "personal";
+    }
+    if (id == "private")
+        return "personal";
+    return id;
+}
+
+WKWebsiteDataStoreRef container_store(GorkEngine* engine, const std::string& container_id)
+{
+    if (!engine)
+        return nullptr;
+    auto it = engine->webkit.container_stores.find(container_id);
+    if (it != engine->webkit.container_stores.end() && it->second)
+        return static_cast<WKWebsiteDataStoreRef>(it->second);
+
+    namespace fs = std::filesystem;
+    const fs::path root = fs::path(engine->user_data_dir) / "containers" / container_id;
+    std::error_code ec;
+    fs::create_directories(root / "network-cache", ec);
+    fs::create_directories(root / "local-storage", ec);
+    fs::create_directories(root / "indexeddb", ec);
+    fs::create_directories(root / "cache-storage", ec);
+    fs::create_directories(root / "general", ec);
+
+    WKWebsiteDataStoreConfigurationRef conf = WKWebsiteDataStoreConfigurationCreate();
+    auto set_dir = [&](void (*setter)(WKWebsiteDataStoreConfigurationRef, WKStringRef), const fs::path& path) {
+        WKStringRef value = WKStringCreateWithUTF8CString(path.string().c_str());
+        setter(conf, value);
+        if (value)
+            WKRelease(value);
+    };
+    set_dir(WKWebsiteDataStoreConfigurationSetNetworkCacheDirectory, root / "network-cache");
+    set_dir(WKWebsiteDataStoreConfigurationSetLocalStorageDirectory, root / "local-storage");
+    set_dir(WKWebsiteDataStoreConfigurationSetIndexedDBDatabaseDirectory, root / "indexeddb");
+    set_dir(WKWebsiteDataStoreConfigurationSetCacheStorageDirectory, root / "cache-storage");
+    set_dir(WKWebsiteDataStoreConfigurationSetGeneralStorageDirectory, root / "general");
+    WKStringRef cookie = WKStringCreateWithUTF8CString((root / "cookies.db").string().c_str());
+    WKWebsiteDataStoreConfigurationSetCookieStorageFile(conf, cookie);
+    if (cookie)
+        WKRelease(cookie);
+
+    WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateWithConfiguration(conf);
+    if (conf)
+        WKRelease(conf);
+    engine->webkit.container_stores[container_id] = const_cast<void*>(static_cast<const void*>(store));
+    return store;
+}
+
+WKWebsiteDataStoreRef store_for_profile(GorkEngine* engine, const char* container_id, int private_mode)
+{
+    if (!engine)
+        return nullptr;
+    if (private_mode || engine->private_mode) {
+        if (!engine->webkit.private_store) {
+            WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateNonPersistentDataStore();
+            engine->webkit.private_store = const_cast<void*>(static_cast<const void*>(store));
+        }
+        return static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store);
+    }
+    const std::string id = sanitize_container_id_cpp(container_id);
+    if (WKWebsiteDataStoreRef store = container_store(engine, id))
+        return store;
+    return shared_store(engine);
+}
+
+void inject_login_capture(GorkEngine* engine, WKPageRef page)
+{
+    if (!engine || !page || !engine->login_capture_enabled || engine->private_mode)
+        return;
+    EngineView* item = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        item = find_view_by_page(engine, page);
+        if (item && item->private_mode)
+            return;
+    }
+    const char* script =
+        "(function(){if(window.__gorkLoginHook)return;window.__gorkLoginHook=true;"
+        "document.addEventListener('submit',function(ev){try{var f=ev.target;if(!f||!f.querySelector)return;"
+        "var pw=f.querySelector('input[type=password]');if(!pw||!pw.value)return;"
+        "var u=f.querySelector('input[type=email],input[autocomplete=username],input[name*=user i],input[type=text]');"
+        "var username=u&&u.value?u.value:'';if(!username)return;"
+        "var payload=JSON.stringify({origin:location.origin,username:username,password:pw.value});"
+        "if(window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.gorkLogin)"
+        "window.webkit.messageHandlers.gorkLogin.postMessage(payload);}catch(e){}},true);})();";
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit)
+        return;
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    if (!eval_js)
+        return;
+    WKStringRef wk_script = WKStringCreateWithUTF8CString(script);
+    eval_js(page, wk_script, nullptr, [](WKTypeRef, WKErrorRef, void*) {});
+    if (wk_script)
+        WKRelease(wk_script);
+}
+
+#if defined(GORK_HAS_WK_SCRIPT_MESSAGE)
+void on_script_message(WKScriptMessageRef message, WKCompletionListenerRef, const void* context)
+{
+    auto* engine = static_cast<GorkEngine*>(const_cast<void*>(context));
+    if (!engine || !engine->script_message_cb || !message)
+        return;
+    WKTypeRef body = WKScriptMessageGetBody(message);
+    std::string text;
+    if (body && WKGetTypeID(body) == WKStringGetTypeID()) {
+        WKStringRef value = static_cast<WKStringRef>(const_cast<void*>(body));
+        const size_t max = WKStringGetMaximumUTF8CStringSize(value);
+        if (max > 0) {
+            text.assign(max, '\0');
+            const size_t n = WKStringGetUTF8CString(value, text.data(), max);
+            if (n > 0)
+                text.resize(n - 1);
+            else
+                text.clear();
+        }
+    }
+    engine->script_message_cb(engine->script_message_user, nullptr, "gorkLogin", text.c_str());
+}
+#endif
+#endif
+
 GorkHwnd engine_create_native_view(
     GorkEngine* engine,
     GorkHwnd parent,
     const char* url,
     const GorkViewCallbacks* callbacks)
 {
+    return engine_create_native_view_ex(
+        engine, parent, url, callbacks, "personal", engine ? engine->private_mode : 0);
+}
+
+GorkHwnd engine_create_native_view_ex(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode)
+{
     EngineView view;
     view.parent = parent;
+    view.container_id = container_id && container_id[0] ? container_id : "personal";
+    view.private_mode = private_mode != 0 || (engine && engine->private_mode);
     const char* requested = url ? url : "about:blank";
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
@@ -832,8 +1016,21 @@ GorkHwnd engine_create_native_view(
 
     WKPageConfigurationRef page_conf = WKPageConfigurationCreate();
     WKPageConfigurationSetContext(page_conf, shared_context(engine));
-    WKPageConfigurationSetWebsiteDataStore(page_conf, shared_store(engine));
+    WKPageConfigurationSetWebsiteDataStore(
+        page_conf, store_for_profile(engine, container_id, view.private_mode ? 1 : 0));
     WKPageConfigurationSetPreferences(page_conf, shared_preferences(engine));
+#if defined(GORK_HAS_WK_USER_CONTENT)
+    WKUserContentControllerRef ucc = WKUserContentControllerCreate();
+#if defined(GORK_HAS_WK_SCRIPT_MESSAGE)
+    WKStringRef handler_name = WKStringCreateWithUTF8CString("gorkLogin");
+    WKUserContentControllerAddScriptMessageHandler(ucc, handler_name, &on_script_message, engine);
+    if (handler_name)
+        WKRelease(handler_name);
+#endif
+    WKPageConfigurationSetUserContentController(page_conf, ucc);
+    if (ucc)
+        WKRelease(ucc);
+#endif
 
     // Isolate every WKView in its own GorkPaneHost. Two WKView HWNDs that share
     // the browser's main HWND collide in DirectComposition / ANGLE EGL on
@@ -2208,6 +2405,135 @@ int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view)
         return 0;
     (void)muted;
     return it->second.audible ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+void engine_set_private_mode(GorkEngine* engine, int private_mode)
+{
+    if (engine)
+        engine->private_mode = private_mode ? 1 : 0;
+}
+
+int engine_evaluate_javascript_async(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkEngineJsResultFn callback,
+    void* user)
+{
+    if (!engine || !view || !script_utf8 || !callback)
+        return 0;
+#if defined(_WIN32)
+    WKPageRef page = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        page = static_cast<WKPageRef>(it->second.wk_page);
+        if (page)
+            WKRetain(page);
+    }
+    if (!page)
+        return 0;
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (!webkit) {
+        WKRelease(page);
+        return 0;
+    }
+    struct AsyncJsCtx {
+        GorkEngine* engine;
+        GorkHwnd view;
+        GorkEngineJsResultFn callback;
+        void* user;
+        WKPageRef page;
+    };
+    auto* ctx = new AsyncJsCtx{engine, view, callback, user, page};
+    WKStringRef script = WKStringCreateWithUTF8CString(script_utf8);
+    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
+    if (!eval_js) {
+        delete ctx;
+        WKRelease(script);
+        WKRelease(page);
+        return 0;
+    }
+    eval_js(page, script, ctx, [](WKTypeRef result, WKErrorRef, void* context) {
+        std::unique_ptr<AsyncJsCtx> holder(static_cast<AsyncJsCtx*>(context));
+        std::string text;
+        if (result && WKGetTypeID(result) == WKStringGetTypeID()) {
+            WKStringRef value = static_cast<WKStringRef>(const_cast<void*>(result));
+            const size_t max = WKStringGetMaximumUTF8CStringSize(value);
+            if (max > 0) {
+                text.assign(max, '\0');
+                const size_t n = WKStringGetUTF8CString(value, text.data(), max);
+                if (n > 0)
+                    text.resize(n - 1);
+                else
+                    text.clear();
+            }
+        }
+        if (holder->callback)
+            holder->callback(holder->user, holder->view, text.c_str());
+        if (holder->page)
+            WKRelease(holder->page);
+    });
+    WKRelease(script);
+    return 1;
+#else
+    (void)engine;
+    (void)view;
+    (void)script_utf8;
+    callback(user, view, "");
+    return 1;
+#endif
+}
+
+void engine_set_script_message_callback(
+    GorkEngine* engine,
+    GorkEngineScriptMessageFn callback,
+    void* user)
+{
+    if (!engine)
+        return;
+    engine->script_message_cb = callback;
+    engine->script_message_user = user;
+}
+
+void engine_set_login_capture_enabled(GorkEngine* engine, int enabled)
+{
+    if (engine)
+        engine->login_capture_enabled = enabled ? 1 : 0;
+}
+
+int engine_autofill_totp(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8)
+{
+    if (!engine || !view || !code_utf8 || !expected_origin_utf8)
+        return 0;
+#if defined(_WIN32)
+    std::string digits;
+    for (const char* p = code_utf8; *p; ++p) {
+        if (*p >= '0' && *p <= '9')
+            digits.push_back(*p);
+    }
+    if (digits.empty())
+        return 0;
+    std::string origin = expected_origin_utf8;
+    std::string script = std::string("(function(){try{if(location.origin!==")
+        + gork_json_escape(origin)
+        + ")return;var code=" + gork_json_escape(digits)
+        + ";var sels=['input[autocomplete=\"one-time-code\"]','input[name*=\"otp\" i]','input[id*=\"otp\" i]','input[inputmode=\"numeric\"]'];"
+        + "for(var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);if(el){el.focus();el.value=code;el.dispatchEvent(new Event('input',{bubbles:true}));return;}}"
+        + "var a=document.activeElement;if(a){a.value=code;a.dispatchEvent(new Event('input',{bubbles:true}));}}catch(e){}})();";
+    return engine_evaluate_javascript_async(engine, view, script.c_str(), [](void*, GorkHwnd, const char*) {}, nullptr);
 #else
     return 0;
 #endif

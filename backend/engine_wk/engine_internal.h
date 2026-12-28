@@ -36,6 +36,8 @@ struct EngineView {
     double zoom = 1.0;
     unsigned find_matches = 0;
     unsigned find_active = 0;
+    std::string container_id = "personal";
+    bool private_mode = false;
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
@@ -52,6 +54,8 @@ struct EngineWebKitShared {
     void* context = nullptr;
     void* data_store = nullptr;
     void* preferences = nullptr;
+    void* private_store = nullptr;
+    std::unordered_map<std::string, void*> container_stores;
     std::shared_ptr<MemoryCacheGate> cache_gate;
 };
 #endif
@@ -75,6 +79,12 @@ struct GorkEngine {
     GorkFindCountFn find_count_cb = nullptr;
     void* find_count_user = nullptr;
     unsigned find_generation = 0;
+    int private_mode = 0;
+    int login_capture_enabled = 1;
+    GorkEngineJsResultFn js_result_cb = nullptr;
+    void* js_result_user = nullptr;
+    GorkEngineScriptMessageFn script_message_cb = nullptr;
+    void* script_message_user = nullptr;
     gork::DomainBlocker adblock;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;
@@ -123,3 +133,27 @@ int engine_view_is_muted(GorkEngine* engine, GorkHwnd view);
 int engine_view_is_audible(GorkEngine* engine, GorkHwnd view);
 int engine_media_play_pause(GorkEngine* engine, GorkHwnd view);
 int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view);
+GorkHwnd engine_create_native_view_ex(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode);
+void engine_set_private_mode(GorkEngine* engine, int private_mode);
+int engine_evaluate_javascript_async(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkEngineJsResultFn callback,
+    void* user);
+void engine_set_script_message_callback(
+    GorkEngine* engine,
+    GorkEngineScriptMessageFn callback,
+    void* user);
+void engine_set_login_capture_enabled(GorkEngine* engine, int enabled);
+int engine_autofill_totp(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8);

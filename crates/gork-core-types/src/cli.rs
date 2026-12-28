@@ -11,6 +11,7 @@ pub struct CliArgs {
     pub feedback_endpoint: Option<String>,
     pub qa_crash_ui: bool,
     pub qa_crash_web: bool,
+    pub private_window: bool,
     pub url: Option<String>,
 }
 
@@ -52,6 +53,7 @@ where
             let (name, inline) = split_flag(flag);
             match name {
                 "qa-mode" => parsed.qa_mode = true,
+                "private" => parsed.private_window = true,
                 "qa-crash-ui" => parsed.qa_crash_ui = true,
                 "qa-crash-web" => parsed.qa_crash_web = true,
                 "user-data-dir" => {

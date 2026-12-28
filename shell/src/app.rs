@@ -49,8 +49,8 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
     VIRTUAL_KEY, VK_A, VK_B, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_G, VK_H,
-    VK_J, VK_K, VK_L, VK_LEFT, VK_MENU, VK_P, VK_Q, VK_R, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT,
-    VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W,
+    VK_J, VK_K, VK_L, VK_LEFT, VK_MENU, VK_N, VK_P, VK_Q, VK_R, VK_RETURN, VK_RIGHT, VK_S,
+    VK_SHIFT, VK_T, VK_TAB, VK_U, VK_UP, VK_V, VK_W,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateAcceleratorTableW, CreateWindowExW, DefWindowProcW, DestroyAcceleratorTable,
@@ -93,7 +93,8 @@ use crate::layout::{
 use crate::omnibar_modal::{OmnibarModal, WM_OMNIBAR_CLOSED, WM_OMNIBAR_NAVIGATE};
 use crate::optical_glass::OpticalGlass;
 use crate::passwords_ui::{
-    PasswordsDropdown, WM_PASSWORDS_CLOSED, WM_PASSWORDS_MOVE, WM_PASSWORDS_SELECT,
+    PasswordsDropdown, WM_PASSWORDS_AUTOFILL_TOTP, WM_PASSWORDS_CLOSED, WM_PASSWORDS_COPY_TOTP,
+    WM_PASSWORDS_MOVE, WM_PASSWORDS_SELECT,
 };
 use crate::settings_ui::{
     SettingsWindow, WM_ADBLOCK_UPDATED, WM_PASSWORDS_VAULT_CLEARED, WM_SETTINGS_SAVED,
@@ -133,6 +134,8 @@ const WM_FIND_COUNT: u32 = 0x8052;
 const WM_LOADING_CHANGED: u32 = 0x8006;
 const WM_URL_CHANGED: u32 = 0x8016;
 const WM_TITLE_CHANGED: u32 = 0x8017;
+const WM_PHASE10_LOGIN: u32 = 0x8066;
+const WM_PHASE10_SELECTION: u32 = 0x8067;
 
 struct NavTextPayload {
     tab_id: u64,
@@ -212,6 +215,20 @@ struct App {
     find_cb_ctx: *mut FindCountCtx,
     find_generation: u32,
     find_tab: Option<TabId>,
+    persistence: gork_core_types::PersistencePolicy,
+    containers: gork_core_types::ContainerStore,
+    never_save: gork_core_types::NeverSaveStore,
+    save_login_ui: Option<crate::save_login_ui::SaveLoginPopup>,
+    pending_login: Option<gork_core_types::LoginSubmission>,
+    ask_memory: gork_core_types::ask_gork::AskGorkMemory,
+    ask_stream: Option<crate::ask_gork_http::AskGorkStream>,
+    ask_stream_generation: u64,
+    ask_stream_tab: Option<TabId>,
+    phase10_ctx: *mut Phase10Ctx,
+}
+
+struct Phase10Ctx {
+    hwnd: HWND,
 }
 
 struct FindCountCtx {
@@ -286,7 +303,11 @@ pub fn run() -> windows::core::Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASS,
-            w!("Gork Browser"),
+            if args.private_window {
+                w!("Gork Browser (Private)")
+            } else {
+                w!("Gork Browser")
+            },
             MAIN_WINDOW_STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -399,6 +420,7 @@ impl Drop for App {
 
 impl App {
     fn new(hwnd: HWND, args: CliArgs, user_data_dir: PathBuf) -> windows::core::Result<Self> {
+        let private_window = args.private_window;
         let mut settings =
             BrowserSettings::load_from_path(&BrowserSettings::settings_path(&user_data_dir));
         settings.feedback_webhook_token = load_token(&user_data_dir);
@@ -415,7 +437,9 @@ impl App {
             session.enable_compact_mode();
         }
         let crashed = previous_session_crashed(&user_data_dir);
-        if should_restore_session(args.qa_mode, args.url.as_deref(), &user_data_dir, crashed) {
+        if !private_window
+            && should_restore_session(args.qa_mode, args.url.as_deref(), &user_data_dir, crashed)
+        {
             if let Some(snapshot) = load_session(&user_data_dir) {
                 snapshot.apply_to(&mut session);
             }
@@ -510,6 +534,20 @@ impl App {
             find_cb_ctx: ptr::null_mut(),
             find_generation: 0,
             find_tab: None,
+            persistence: if private_window {
+                gork_core_types::PersistencePolicy::private()
+            } else {
+                gork_core_types::PersistencePolicy::normal()
+            },
+            containers: gork_core_types::load_containers(&user_data_dir),
+            never_save: gork_core_types::load_never_save(&user_data_dir),
+            save_login_ui: None,
+            pending_login: None,
+            ask_memory: gork_core_types::ask_gork::AskGorkMemory::default(),
+            ask_stream: None,
+            ask_stream_generation: 0,
+            ask_stream_tab: None,
+            phase10_ctx: ptr::null_mut(),
         })
     }
 
@@ -535,8 +573,11 @@ impl App {
             let _ = SetTimer(self.hwnd, SESSION_TIMER, 400, None);
         }
         self.autocomplete_ui = crate::autocomplete_ui::AutocompleteOverlay::create(self.hwnd);
-        write_crash_marker(&self.user_data_dir);
-        let _ = save_session(&self.user_data_dir, &self.session);
+        if self.persistence.may_write_session() {
+            write_crash_marker(&self.user_data_dir);
+            let _ = save_session(&self.user_data_dir, &self.session);
+        }
+        self.painter.private_window = self.persistence.private_window;
         if self.args.qa_crash_web {
             if let Some(lib) = &self.backend_lib {
                 let dump = self
@@ -705,8 +746,15 @@ impl App {
                             .map(|t| t.url.clone())
                             .unwrap_or_else(|| "about:blank".into());
                         self.backend = Some(backend);
+                        if let Some(backend) = &self.backend {
+                            backend.set_private_mode(self.persistence.private_window);
+                            backend.set_login_capture_enabled(
+                                self.persistence.may_prompt_save_login(),
+                            );
+                        }
                         self.install_find_callback();
                         self.install_phase9_callbacks();
+                        self.install_phase10_callbacks();
                         self.sync_adblock();
                         if let Some(id) = self.session.active {
                             if let Err(err) = self.ensure_tab_view(id, &url) {
@@ -1192,8 +1240,10 @@ impl App {
             .tab(id)
             .map(|tab| tab.title.clone())
             .unwrap_or_default();
-        self.history.record(url, &title);
-        let _ = save_history(&self.user_data_dir, &self.history);
+        if self.persistence.may_write_history() {
+            self.history.record(url, &title);
+            let _ = save_history(&self.user_data_dir, &self.history);
+        }
         self.mark_session_dirty();
         self.repaint_tab_strips();
     }
@@ -1212,8 +1262,13 @@ impl App {
     }
 
     fn persist_session(&self) -> bool {
+        if !self.persistence.may_write_session() {
+            return true;
+        }
         let session_ok = save_session(&self.user_data_dir, &self.session).is_ok();
-        let _ = save_history(&self.user_data_dir, &self.history);
+        if self.persistence.may_write_history() {
+            let _ = save_history(&self.user_data_dir, &self.history);
+        }
         let _ = save_bookmarks(&self.user_data_dir, &self.bookmarks);
         session_ok
     }
@@ -1334,7 +1389,20 @@ impl App {
         };
         let created = {
             let backend = self.backend.as_ref().expect("backend");
-            unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) }
+            let container = self
+                .session
+                .tab(id)
+                .map(|tab| tab.container_id.clone())
+                .unwrap_or_else(|| "personal".into());
+            unsafe {
+                backend.create_view_ex(
+                    self.hwnd.0 as *mut _,
+                    url,
+                    Some(&callbacks),
+                    &container,
+                    self.persistence.private_window,
+                )
+            }
         };
         match created {
             Ok(view) => {
@@ -1378,6 +1446,8 @@ impl App {
         } else {
             self.session.close_tab(id);
         }
+        self.ask_memory.clear_tab(id);
+        self.cancel_ask_stream();
         self.mark_session_dirty();
         self.activate_current_tab();
     }
@@ -1391,6 +1461,7 @@ impl App {
         }
         self.destroy_tab_view(id);
         self.session.unload_tab(id);
+        self.ask_memory.clear_tab(id);
         self.mark_session_dirty();
         self.layout_children();
         self.repaint_tab_strips();
@@ -1777,6 +1848,14 @@ impl App {
                     }
                     self.submit_ask_gork(false);
                 }
+                "stop" => self.cancel_ask_stream(),
+                "clear" => {
+                    if let Some(id) = self.session.active {
+                        self.ask_memory.clear_tab(id);
+                    }
+                    self.ask_gork.response.clear();
+                    self.refresh_ask_gork_ui();
+                }
                 _ => {}
             },
             _ => {}
@@ -2090,7 +2169,268 @@ impl App {
                 self.session.activate(TabId(tab_id));
                 self.activate_current_tab();
             }
+            NewPersonalTab => self.open_container_tab("personal"),
+            NewWorkTab => self.open_container_tab("work"),
+            NewShoppingTab => self.open_container_tab("shopping"),
+            NewPrivateWindow => self.open_private_window(),
+            AskGorkAboutSelection => self.ask_gork_about_selection(),
         }
+    }
+
+    fn show_container_picker(&mut self) {
+        unsafe {
+            let menu =
+                windows::Win32::UI::WindowsAndMessaging::CreatePopupMenu().unwrap_or_default();
+            if menu.0.is_null() {
+                return;
+            }
+            let append = |id: u32, label: windows::core::PCWSTR| {
+                let _ = windows::Win32::UI::WindowsAndMessaging::AppendMenuW(
+                    menu,
+                    windows::Win32::UI::WindowsAndMessaging::MF_STRING,
+                    id as usize,
+                    label,
+                );
+            };
+            append(5201, w!("New Personal Tab"));
+            append(5202, w!("New Work Tab"));
+            append(5203, w!("New Shopping Tab"));
+            append(5204, w!("New Private Window"));
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+            let cmd = windows::Win32::UI::WindowsAndMessaging::TrackPopupMenuEx(
+                menu,
+                (windows::Win32::UI::WindowsAndMessaging::TPM_RETURNCMD
+                    | windows::Win32::UI::WindowsAndMessaging::TPM_RIGHTBUTTON)
+                    .0,
+                pt.x,
+                pt.y,
+                self.hwnd,
+                None,
+            );
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyMenu(menu);
+            match cmd.0 as u32 {
+                5201 => self.open_container_tab("personal"),
+                5202 => self.open_container_tab("work"),
+                5203 => self.open_container_tab("shopping"),
+                5204 => self.open_private_window(),
+                _ => {}
+            }
+        }
+    }
+
+    fn copy_selected_totp(&mut self) {
+        let selected = self.passwords.selected;
+        let Some(row) = self.passwords.rows.get(selected) else {
+            return;
+        };
+        if row.totp_code.is_empty() {
+            return;
+        }
+        let _ = crate::http::copy_to_clipboard(self.hwnd, &row.totp_code);
+        self.show_toast("Copied TOTP");
+    }
+
+    fn autofill_selected_totp(&mut self) {
+        let selected = self.passwords.selected;
+        let Some(&vault_index) = self.password_match_indices.get(selected) else {
+            return;
+        };
+        let code = self.passwords_vault.as_ref().and_then(|vault| {
+            vault.credential_at(vault_index).and_then(|entry| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                gork_core_types::totp_now(entry.totp_material(), now).map(|item| item.code)
+            })
+        });
+        let Some(code) = code else {
+            return;
+        };
+        let active_url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let Some(expected_origin) = normalized_https_origin(&active_url) else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
+            let _ = backend.autofill_totp(view.0, &code, &expected_origin);
+        }
+        self.dismiss_passwords();
+    }
+
+    fn open_container_tab(&mut self, container_id: &str) {
+        self.blur_active_view();
+        self.session
+            .open_tab_in_container("about:blank", container_id);
+        let name = self.containers.display_name(container_id);
+        self.show_toast(&format!("New {name} tab"));
+        self.activate_current_tab();
+    }
+
+    fn reopen_in_container(&mut self, tab: Option<TabId>, container_id: &str) {
+        let Some(id) = tab.or(self.session.active) else {
+            return;
+        };
+        if let Some(created) = self.session.reopen_tab_in_container(id, container_id) {
+            let _ = created;
+            self.activate_current_tab();
+        }
+    }
+
+    fn open_private_window(&mut self) {
+        let Ok(exe) = env::current_exe() else {
+            return;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--private");
+        cmd.arg(format!("--user-data-dir={}", self.user_data_dir.display()));
+        if self.args.qa_mode {
+            cmd.arg("--qa-mode");
+        }
+        let _ = cmd.spawn();
+    }
+
+    fn cancel_ask_stream(&mut self) {
+        if let Some(mut stream) = self.ask_stream.take() {
+            stream.cancel();
+        }
+        self.ask_gork.streaming = false;
+        self.ask_stream_tab = None;
+    }
+
+    fn install_phase10_callbacks(&mut self) {
+        let ctx = Box::into_raw(Box::new(Phase10Ctx { hwnd: self.hwnd }));
+        self.phase10_ctx = ctx;
+        if let Some(backend) = &self.backend {
+            unsafe {
+                backend.set_script_message_callback(Some(on_script_message), ctx as *mut _);
+            }
+        }
+    }
+
+    fn handle_login_message(&mut self, body: &str) {
+        if !self.persistence.may_prompt_save_login() {
+            return;
+        }
+        let Some(submission) = gork_core_types::save_login::parse_login_message(body) else {
+            return;
+        };
+        let saved = self
+            .passwords_vault
+            .as_ref()
+            .map(|vault| {
+                vault
+                    .entries()
+                    .iter()
+                    .map(|entry| gork_core_types::SavedLogin {
+                        origin: entry.url.clone(),
+                        username: entry.username.clone(),
+                        password: entry.password.clone(),
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if self.passwords_vault.is_none() {
+            let _ = self.ensure_passwords_vault();
+        }
+        match gork_core_types::decide_save_login(
+            self.persistence,
+            &submission,
+            &saved,
+            &self.never_save,
+        ) {
+            gork_core_types::SaveLoginDecision::PromptSave
+            | gork_core_types::SaveLoginDecision::PromptUpdate => {
+                let update = matches!(
+                    gork_core_types::decide_save_login(
+                        self.persistence,
+                        &submission,
+                        &saved,
+                        &self.never_save
+                    ),
+                    gork_core_types::SaveLoginDecision::PromptUpdate
+                );
+                if let Some(ui) = self.save_login_ui.take() {
+                    ui.close();
+                }
+                self.save_login_ui = crate::save_login_ui::SaveLoginPopup::open(
+                    self.hwnd,
+                    &submission.origin,
+                    &submission.username,
+                    update,
+                );
+                self.pending_login = Some(submission);
+            }
+            _ => {}
+        }
+    }
+
+    fn accept_save_login(&mut self) {
+        let Some(pending) = self.pending_login.take() else {
+            return;
+        };
+        if self.ensure_passwords_vault() {
+            if let Some(vault) = self.passwords_vault.as_mut() {
+                let _ = vault.save_login(&pending.origin, &pending.username, &pending.password);
+            }
+        }
+        if let Some(ui) = self.save_login_ui.take() {
+            ui.close();
+        }
+    }
+
+    fn never_save_login(&mut self) {
+        if let Some(pending) = self.pending_login.take() {
+            gork_core_types::save_login::add_never_save_origin(
+                &mut self.never_save,
+                &pending.origin,
+            );
+            if self.persistence.may_write_session() {
+                let _ = gork_core_types::save_never_save(&self.user_data_dir, &self.never_save);
+            }
+        }
+        if let Some(ui) = self.save_login_ui.take() {
+            ui.close();
+        }
+    }
+
+    fn dismiss_save_login(&mut self) {
+        self.pending_login = None;
+        if let Some(ui) = self.save_login_ui.take() {
+            ui.close();
+        }
+    }
+
+    fn ask_gork_about_selection(&mut self) {
+        let Some(view) = self.active_view() else {
+            self.open_ask_gork();
+            return;
+        };
+        let ctx = Box::into_raw(Box::new(Phase10Ctx { hwnd: self.hwnd }));
+        if let Some(backend) = &self.backend {
+            unsafe {
+                let _ = backend.evaluate_javascript_async(
+                    view.0,
+                    "String(window.getSelection()||'')",
+                    Some(on_js_selection),
+                    ctx as *mut _,
+                );
+            }
+        }
+    }
+
+    fn apply_selection_context(&mut self, selected: String) {
+        self.open_ask_gork();
+        self.ask_gork.attach_selection(&selected);
+        if self.ask_gork.question.trim().is_empty() {
+            self.ask_gork
+                .set_question("Explain the selected text.".to_string());
+        }
+        self.refresh_ask_gork_ui();
     }
 
     fn toggle_split_view_refresh(&mut self) {
@@ -2388,7 +2728,7 @@ impl App {
         }
         let persist = !existed || payload.state != 0;
         self.downloads.upsert(record);
-        if persist {
+        if persist && self.persistence.may_write_downloads() {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
         if let Some(ui) = &self.downloads_ui {
@@ -2617,6 +2957,7 @@ impl App {
         }
         self.ask_gork.dismiss();
         self.grok_session_open = false;
+        self.cancel_ask_stream();
     }
 
     fn set_ask_gork_mode(&mut self, mode: AskGorkMode) {
@@ -2662,12 +3003,65 @@ impl App {
         };
         match result {
             Ok(prompt) => {
-                self.dispatch_ask_gork_prompt(&prompt);
+                if !self.settings.ask_gork_endpoint.trim().is_empty() {
+                    self.start_ask_gork_stream(&prompt);
+                } else {
+                    self.dispatch_ask_gork_prompt(&prompt);
+                }
             }
             Err(err) => {
                 self.ask_gork.status = err.message().to_string();
             }
         }
+        self.refresh_ask_gork_ui();
+    }
+
+    fn start_ask_gork_stream(&mut self, prompt: &str) {
+        self.cancel_ask_stream();
+        let Some(tab) = self.session.active else {
+            return;
+        };
+        self.ask_stream_generation = self.ask_stream_generation.saturating_add(1);
+        self.ask_stream_tab = Some(tab);
+        self.ask_gork.streaming = true;
+        self.ask_gork.response.clear();
+        self.ask_gork.status = "Streaming…".into();
+        let history = self.ask_memory.history(tab).to_vec();
+        self.ask_stream = Some(crate::ask_gork_http::AskGorkStream::start(
+            self.hwnd,
+            self.settings.ask_gork_endpoint.clone(),
+            prompt.to_string(),
+            history,
+            self.ask_stream_generation,
+        ));
+        self.refresh_ask_gork_ui();
+    }
+
+    fn apply_ask_delta(&mut self, generation: u64, delta: String) {
+        if generation != self.ask_stream_generation {
+            return;
+        }
+        if self.ask_stream_tab != self.session.active {
+            return;
+        }
+        self.ask_gork.response.push_str(&delta);
+        self.ask_gork.status = self.ask_gork.response.clone();
+        self.refresh_ask_gork_ui();
+    }
+
+    fn finish_ask_stream(&mut self, generation: u64) {
+        if generation != self.ask_stream_generation {
+            return;
+        }
+        self.ask_gork.streaming = false;
+        if let (Some(tab), Some(prompt)) = (self.ask_stream_tab, self.ask_gork.last_prompt.clone())
+        {
+            if self.session.active == Some(tab) {
+                self.ask_memory
+                    .push_turn(tab, &prompt, &self.ask_gork.response);
+            }
+        }
+        self.ask_stream_tab = None;
         self.refresh_ask_gork_ui();
     }
 
@@ -2741,10 +3135,23 @@ impl App {
                         ApplePasswordsStatus::NotInstalled
                         | ApplePasswordsStatus::UnsupportedPlatform => hit.source,
                     };
+                    let (totp_code, totp_remaining) = vault
+                        .credential_at(hit.index)
+                        .and_then(|entry| {
+                            let now = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            gork_core_types::totp_now(entry.totp_material(), now)
+                        })
+                        .map(|code| (code.code, code.remaining_secs))
+                        .unwrap_or_else(|| (String::new(), 0));
                     rows.push(PasswordDropdownRow {
                         username: hit.username,
                         site_label: hit.site_label,
                         source,
+                        totp_code,
+                        totp_remaining,
                     });
                 }
             }
@@ -3418,6 +3825,10 @@ impl App {
                     },
                 );
                 append(5114, w!("Add to Essentials"));
+                append(5120, w!("Reopen in Personal"));
+                append(5121, w!("Reopen in Work"));
+                append(5122, w!("Reopen in Shopping"));
+                append(5123, w!("Ask Gork about selection"));
                 append(5107, w!("Toggle Compact Mode"));
             } else {
                 append(5101, w!("New Tab"));
@@ -3522,6 +3933,10 @@ impl App {
                         self.mark_session_dirty();
                     }
                 }
+                5120 => self.reopen_in_container(tab, "personal"),
+                5121 => self.reopen_in_container(tab, "work"),
+                5122 => self.reopen_in_container(tab, "shopping"),
+                5123 => self.ask_gork_about_selection(),
                 5115 => {
                     if let Some(id) = tab {
                         self.close_tab_ui(id, true);
@@ -3561,6 +3976,10 @@ impl App {
             match vk {
                 VK_LEFT => {
                     self.go_back();
+                    return true;
+                }
+                VK_G => {
+                    self.ask_gork_about_selection();
                     return true;
                 }
                 VK_RIGHT => {
@@ -3773,6 +4192,10 @@ impl App {
             }
             VK_A if shift => {
                 self.open_ask_gork();
+                true
+            }
+            VK_N if shift => {
+                self.open_private_window();
                 true
             }
             VK_G if shift => {
@@ -4085,7 +4508,9 @@ impl App {
         if let Some(ui) = self.downloads_ui.take() {
             ui.close();
         }
-        crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+        if self.persistence.may_write_downloads() {
+            crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+        }
         self.close_pip();
         if let Some(rename) = self.workspace_rename.take() {
             rename.close();
@@ -4119,6 +4544,14 @@ impl App {
             }
             self.phase9_ctx = ptr::null_mut();
         }
+        self.cancel_ask_stream();
+        if !self.phase10_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.phase10_ctx));
+            }
+            self.phase10_ctx = ptr::null_mut();
+        }
+        self.dismiss_save_login();
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.begin_shutdown();
@@ -4876,6 +5309,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 metrics,
                 app.tab_scroll,
             );
+            if matches!(hit, Some(crate::sidebar::SidebarClick::NewTab)) {
+                app.show_container_picker();
+                return LRESULT(0);
+            }
             let tab = match hit {
                 Some(
                     crate::sidebar::SidebarClick::Tab(id)
@@ -5387,8 +5824,65 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             app.set_ask_gork_mode(AskGorkMode::General);
             LRESULT(0)
         }
+        crate::save_login_ui::WM_SAVE_LOGIN_SAVE => {
+            app.accept_save_login();
+            LRESULT(0)
+        }
+        crate::save_login_ui::WM_SAVE_LOGIN_NEVER => {
+            app.never_save_login();
+            LRESULT(0)
+        }
+        crate::save_login_ui::WM_SAVE_LOGIN_DISMISS => {
+            app.dismiss_save_login();
+            LRESULT(0)
+        }
+        crate::ask_gork_http::WM_ASK_GORK_DELTA => {
+            let generation = wparam.0 as u64;
+            if lparam.0 != 0 {
+                let delta = unsafe { *Box::from_raw(lparam.0 as *mut String) };
+                app.apply_ask_delta(generation, delta);
+            }
+            LRESULT(0)
+        }
+        crate::ask_gork_http::WM_ASK_GORK_DONE => {
+            app.finish_ask_stream(wparam.0 as u64);
+            LRESULT(0)
+        }
+        crate::ask_gork_http::WM_ASK_GORK_ERROR => {
+            if lparam.0 != 0 {
+                let err = unsafe { *Box::from_raw(lparam.0 as *mut String) };
+                app.ask_gork.status = err;
+                app.ask_gork.streaming = false;
+                app.refresh_ask_gork_ui();
+            }
+            LRESULT(0)
+        }
+        WM_PHASE10_LOGIN => {
+            if lparam.0 != 0 {
+                let body = unsafe { *Box::from_raw(lparam.0 as *mut String) };
+                app.handle_login_message(&body);
+            }
+            LRESULT(0)
+        }
+        WM_PHASE10_SELECTION => {
+            if lparam.0 != 0 {
+                let selected = unsafe { *Box::from_raw(lparam.0 as *mut String) };
+                app.apply_selection_context(selected);
+            }
+            LRESULT(0)
+        }
         WM_PASSWORDS_CLOSED => {
             app.dismiss_passwords();
+            LRESULT(0)
+        }
+        WM_PASSWORDS_COPY_TOTP => {
+            app.passwords.selected = wparam.0;
+            app.copy_selected_totp();
+            LRESULT(0)
+        }
+        WM_PASSWORDS_AUTOFILL_TOTP => {
+            app.passwords.selected = wparam.0;
+            app.autofill_selected_totp();
             LRESULT(0)
         }
         WM_PASSWORDS_SELECT => {
@@ -5501,6 +5995,53 @@ unsafe extern "C" fn on_url_changed(user: *mut std::ffi::c_void, url: *const std
 
 unsafe extern "C" fn on_title_changed(user: *mut std::ffi::c_void, title: *const std::ffi::c_char) {
     post_nav_text(user, title, WM_TITLE_CHANGED);
+}
+
+unsafe extern "C" fn on_script_message(
+    user: *mut std::ffi::c_void,
+    _view: *mut std::ffi::c_void,
+    _name: *const std::ffi::c_char,
+    body: *const std::ffi::c_char,
+) {
+    if user.is_null() || body.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase10Ctx);
+    let text = std::ffi::CStr::from_ptr(body)
+        .to_string_lossy()
+        .into_owned();
+    let boxed = Box::into_raw(Box::new(text));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_PHASE10_LOGIN,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
+}
+
+unsafe extern "C" fn on_js_selection(
+    user: *mut std::ffi::c_void,
+    _view: *mut std::ffi::c_void,
+    text: *const std::ffi::c_char,
+) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = Box::from_raw(user as *mut Phase10Ctx);
+    let selected = if text.is_null() {
+        String::new()
+    } else {
+        std::ffi::CStr::from_ptr(text)
+            .to_string_lossy()
+            .into_owned()
+    };
+    let boxed = Box::into_raw(Box::new(selected));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_PHASE10_SELECTION,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
 }
 
 unsafe extern "C" fn on_glance_request(

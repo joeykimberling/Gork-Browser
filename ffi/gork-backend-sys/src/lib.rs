@@ -108,3 +108,27 @@ pub type FnSetMediaCallback =
 pub type FnCancelDownload = unsafe extern "C" fn(*mut GorkBackend, u64) -> c_int;
 pub type FnSetViewMuted = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, c_int) -> c_int;
 pub type FnViewMediaFlag = unsafe extern "C" fn(*mut GorkBackend, GorkHwnd) -> c_int;
+pub type FnCreateViewEx = unsafe extern "C" fn(
+    *mut GorkBackend,
+    GorkHwnd,
+    *const c_char,
+    *const GorkViewCallbacks,
+    *const c_char,
+    c_int,
+) -> GorkHwnd;
+pub type FnSetPrivateMode = unsafe extern "C" fn(*mut GorkBackend, c_int);
+pub type GorkJsResultFn = unsafe extern "C" fn(*mut c_void, GorkHwnd, *const c_char);
+pub type FnEvaluateJavascriptAsync = unsafe extern "C" fn(
+    *mut GorkBackend,
+    GorkHwnd,
+    *const c_char,
+    Option<GorkJsResultFn>,
+    *mut c_void,
+) -> c_int;
+pub type GorkScriptMessageFn =
+    unsafe extern "C" fn(*mut c_void, GorkHwnd, *const c_char, *const c_char);
+pub type FnSetScriptMessageCallback =
+    unsafe extern "C" fn(*mut GorkBackend, Option<GorkScriptMessageFn>, *mut c_void);
+pub type FnSetLoginCapture = unsafe extern "C" fn(*mut GorkBackend, c_int);
+pub type FnAutofillTotp =
+    unsafe extern "C" fn(*mut GorkBackend, GorkHwnd, *const c_char, *const c_char) -> c_int;

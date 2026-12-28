@@ -156,6 +156,35 @@ GORK_API int gork_backend_view_is_audible(GorkBackend* backend, GorkHwnd view);
 GORK_API int gork_backend_media_play_pause(GorkBackend* backend, GorkHwnd view);
 GORK_API int gork_backend_refresh_media_state(GorkBackend* backend, GorkHwnd view);
 
+/* Optional Phase 10a exports. Loaded with GetProcAddress so ABI 2 stays stable. */
+typedef void (*GorkJsResultFn)(void* user, GorkHwnd view, const char* utf8);
+typedef void (*GorkScriptMessageFn)(void* user, GorkHwnd view, const char* name, const char* body_utf8);
+
+GORK_API GorkHwnd gork_backend_create_view_ex(
+    GorkBackend* backend,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode);
+GORK_API void gork_backend_set_private_mode(GorkBackend* backend, int private_mode);
+GORK_API int gork_backend_evaluate_javascript_async(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkJsResultFn callback,
+    void* user);
+GORK_API void gork_backend_set_script_message_callback(
+    GorkBackend* backend,
+    GorkScriptMessageFn callback,
+    void* user);
+GORK_API void gork_backend_set_login_capture_enabled(GorkBackend* backend, int enabled);
+GORK_API int gork_backend_autofill_totp(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8);
+
 #ifdef __cplusplus
 }
 #endif

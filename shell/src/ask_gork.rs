@@ -181,12 +181,14 @@ pub fn boot_script(state: &AskGorkState, dark: bool) -> String {
         AskGorkMode::ThisPage => "this-page",
     };
     format!(
-        "window.GORK_ASK={{dark:{dark},signedIn:{signed},mode:{mode},question:{question},status:{status}}};",
+        "window.GORK_ASK={{dark:{dark},signedIn:{signed},mode:{mode},question:{question},status:{status},response:{response},selection:{selection}}};",
         dark = if dark { "true" } else { "false" },
         signed = if state.auth.is_signed_in() { "true" } else { "false" },
         mode = js_string(mode),
         question = js_string(&state.question),
         status = js_string(&state.status),
+        response = js_string(&state.response),
+        selection = js_string(state.selection.as_deref().unwrap_or("")),
     )
 }
 

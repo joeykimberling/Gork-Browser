@@ -95,6 +95,38 @@ GORK_ENGINE_API int GorkEngineViewIsAudible(GorkEngine* engine, GorkHwnd view);
 GORK_ENGINE_API int GorkEngineMediaPlayPause(GorkEngine* engine, GorkHwnd view);
 GORK_ENGINE_API int GorkEngineRefreshMediaState(GorkEngine* engine, GorkHwnd view);
 
+typedef void (*GorkEngineJsResultFn)(void* user, GorkHwnd view, const char* utf8);
+typedef void (*GorkEngineScriptMessageFn)(
+    void* user,
+    GorkHwnd view,
+    const char* name,
+    const char* body_utf8);
+
+GORK_ENGINE_API GorkHwnd GorkEngineCreateViewEx(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode);
+GORK_ENGINE_API void GorkEngineSetPrivateMode(GorkEngine* engine, int private_mode);
+GORK_ENGINE_API int GorkEngineEvaluateJavaScriptAsync(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkEngineJsResultFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetScriptMessageCallback(
+    GorkEngine* engine,
+    GorkEngineScriptMessageFn callback,
+    void* user);
+GORK_ENGINE_API void GorkEngineSetLoginCaptureEnabled(GorkEngine* engine, int enabled);
+GORK_ENGINE_API int GorkEngineAutofillTotp(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8);
+
 #ifdef __cplusplus
 }
 #endif

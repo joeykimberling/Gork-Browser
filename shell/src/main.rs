@@ -22,6 +22,8 @@ mod app;
 #[cfg(windows)]
 mod ask_gork;
 #[cfg(windows)]
+mod ask_gork_http;
+#[cfg(windows)]
 mod autocomplete_ui;
 #[cfg(windows)]
 mod backend_ffi;
@@ -67,6 +69,8 @@ mod passwords_ui;
 mod pill_button;
 #[cfg(windows)]
 mod pip_window;
+#[cfg(windows)]
+mod save_login_ui;
 #[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]

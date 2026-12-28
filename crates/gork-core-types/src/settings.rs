@@ -101,6 +101,9 @@ pub struct BrowserSettings {
     /// Left-edge hover strip in DIP. Clamped to 2..=8; default matches the 4 DIP bezel.
     #[serde(default = "default_compact_edge_zone")]
     pub compact_edge_zone_dip: i32,
+    /// Optional Ask Gork HTTP endpoint. Empty by default; contacted only after Submit.
+    #[serde(default)]
+    pub ask_gork_endpoint: String,
 }
 
 fn default_true() -> bool {
@@ -201,6 +204,7 @@ impl Default for BrowserSettings {
             compact_hide_sidebar: true,
             compact_hide_top_toolbar: true,
             compact_edge_zone_dip: default_compact_edge_zone(),
+            ask_gork_endpoint: String::new(),
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod chrome_events;
 pub mod cli;
 pub mod command_palette;
 pub mod compact;
+pub mod containers;
 pub mod crash_meta;
 pub mod downloads;
 pub mod feedback;
@@ -18,6 +19,7 @@ pub mod history;
 pub mod layout;
 pub mod omnibar;
 pub mod passwords;
+pub mod save_login;
 pub mod session_store;
 pub mod settings;
 pub mod shutdown;
@@ -25,6 +27,7 @@ pub mod sidebar;
 pub mod tab_sleep;
 pub mod tabs;
 pub mod telemetry;
+pub mod totp;
 pub mod uia;
 pub mod visual;
 
@@ -54,6 +57,10 @@ pub use compact::{
     COMPACT_EDGE_ZONE_DEFAULT_DIP, COMPACT_HIDE_ANIM_MS, COMPACT_HIDE_GRACE_MS,
     COMPACT_REVEAL_ANIM_MS, COMPACT_SIDEBAR_EXIT_KEEP_DIP,
 };
+pub use containers::{
+    load_containers, sanitize_container_id, save_containers, ContainerDef, ContainerStore,
+    PersistencePolicy, CONTAINERS_FILE, DEFAULT_CONTAINER_ID,
+};
 pub use crash_meta::{
     read_crash_metadata, take_crash_metadata, utc_iso8601_from_unix, utc_iso8601_now,
     write_crash_metadata, CrashMetadata,
@@ -78,6 +85,10 @@ pub use layout::{
 pub use omnibar::{domain_emphasis, resolve_omnibar, OmnibarResolution, KAGI_SEARCH_TEMPLATE};
 pub use passwords::{
     redirect_origin_changed, url_is_https, PasswordDropdownRow, PasswordDropdownState,
+};
+pub use save_login::{
+    decide_save_login, load_never_save, save_never_save, LoginSubmission, NeverSaveStore,
+    SaveLoginDecision, SavedLogin,
 };
 pub use session_store::{
     clear_session, load_session, load_session_or_default, save_session, should_restore_session,
@@ -105,6 +116,7 @@ pub use tabs::{
     ESSENTIALS_CAP, FOLDER_DEPTH_CAP, GLANCE_CALLBACK_TAB_ID, WORKSPACE_ICONS, ZOOM_MAX, ZOOM_MIN,
     ZOOM_STEP,
 };
+pub use totp::{parse_otpauth_or_base32, totp_now, TotpCode, TotpParams};
 pub use uia::{control_id, AutomationId};
 pub use visual::{
     ask_gork_popover_rect, chevron_points_left, chevron_segments, clamp_rect_inside,

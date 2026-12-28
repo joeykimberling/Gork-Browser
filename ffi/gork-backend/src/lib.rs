@@ -88,6 +88,12 @@ struct Api {
     view_is_audible: Option<FnViewMediaFlag>,
     media_play_pause: Option<FnViewMediaFlag>,
     refresh_media_state: Option<FnViewMediaFlag>,
+    create_view_ex: Option<FnCreateViewEx>,
+    set_private_mode: Option<FnSetPrivateMode>,
+    evaluate_javascript_async: Option<FnEvaluateJavascriptAsync>,
+    set_script_message_callback: Option<FnSetScriptMessageCallback>,
+    set_login_capture_enabled: Option<FnSetLoginCapture>,
+    autofill_totp: Option<FnAutofillTotp>,
 }
 
 pub struct Backend {
@@ -258,6 +264,30 @@ impl Api {
                 .get(b"gork_backend_refresh_media_state\0")
                 .ok()
                 .map(|sym| *sym),
+            create_view_ex: lib
+                .get(b"gork_backend_create_view_ex\0")
+                .ok()
+                .map(|sym| *sym),
+            set_private_mode: lib
+                .get(b"gork_backend_set_private_mode\0")
+                .ok()
+                .map(|sym| *sym),
+            evaluate_javascript_async: lib
+                .get(b"gork_backend_evaluate_javascript_async\0")
+                .ok()
+                .map(|sym| *sym),
+            set_script_message_callback: lib
+                .get(b"gork_backend_set_script_message_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_login_capture_enabled: lib
+                .get(b"gork_backend_set_login_capture_enabled\0")
+                .ok()
+                .map(|sym| *sym),
+            autofill_totp: lib
+                .get(b"gork_backend_autofill_totp\0")
+                .ok()
+                .map(|sym| *sym),
         })
     }
 }
@@ -295,6 +325,93 @@ impl Backend {
             return Err(BackendError::CreateFailed);
         }
         Ok(ViewHandle(hwnd))
+    }
+
+    /// # Safety
+    /// `parent` must be a live parent window handle, or null on non-Windows hosts.
+    pub unsafe fn create_view_ex(
+        &self,
+        parent: GorkHwnd,
+        url: &str,
+        callbacks: Option<&GorkViewCallbacks>,
+        container_id: &str,
+        private_mode: bool,
+    ) -> Result<ViewHandle, BackendError> {
+        if let Some(create_ex) = self.api().create_view_ex {
+            let url = CString::new(url).map_err(|_| BackendError::InvalidString)?;
+            let container = CString::new(container_id).map_err(|_| BackendError::InvalidString)?;
+            let cb = callbacks
+                .map(|c| c as *const GorkViewCallbacks)
+                .unwrap_or(ptr::null());
+            let hwnd = create_ex(
+                self.raw,
+                parent,
+                url.as_ptr(),
+                cb,
+                container.as_ptr(),
+                i32::from(private_mode),
+            );
+            if hwnd.is_null() {
+                return Err(BackendError::CreateFailed);
+            }
+            return Ok(ViewHandle(hwnd));
+        }
+        unsafe { self.create_view(parent, url, callbacks) }
+    }
+
+    pub fn set_private_mode(&self, private_mode: bool) {
+        if let Some(set) = self.api().set_private_mode {
+            unsafe { set(self.raw, i32::from(private_mode)) }
+        }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback fires or the backend is destroyed.
+    pub unsafe fn evaluate_javascript_async(
+        &self,
+        view: ViewHandle,
+        script: &str,
+        callback: Option<gork_backend_sys::GorkJsResultFn>,
+        user: *mut std::ffi::c_void,
+    ) -> bool {
+        let Some(eval) = self.api().evaluate_javascript_async else {
+            return false;
+        };
+        let Ok(script) = CString::new(script) else {
+            return false;
+        };
+        eval(self.raw, view.0, script.as_ptr(), callback, user) != 0
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_script_message_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkScriptMessageFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_script_message_callback {
+            set(self.raw, callback, user);
+        }
+    }
+
+    pub fn set_login_capture_enabled(&self, enabled: bool) {
+        if let Some(set) = self.api().set_login_capture_enabled {
+            unsafe { set(self.raw, i32::from(enabled)) }
+        }
+    }
+
+    pub fn autofill_totp(&self, view: ViewHandle, code: &str, expected_origin: &str) -> bool {
+        let Some(fill) = self.api().autofill_totp else {
+            return false;
+        };
+        let Ok(code) = CString::new(code) else {
+            return false;
+        };
+        let Ok(origin) = CString::new(expected_origin) else {
+            return false;
+        };
+        unsafe { fill(self.raw, view.0, code.as_ptr(), origin.as_ptr()) != 0 }
     }
 
     pub fn destroy_view(&self, view: ViewHandle) {

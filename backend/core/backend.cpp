@@ -612,4 +612,104 @@ int gork_backend_refresh_media_state(GorkBackend* backend, GorkHwnd view)
     return fn ? fn(backend->engine, backend->resolve(view)) : 0;
 }
 
+GorkHwnd gork_backend_create_view_ex(
+    GorkBackend* backend,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode)
+{
+    if (!backend || !backend->engine)
+        return nullptr;
+    using Fn = GorkHwnd (*)(
+        GorkEngine*, GorkHwnd, const char*, const GorkViewCallbacks*, const char*, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineCreateViewEx"));
+    GorkHwnd view = nullptr;
+    if (fn) {
+        view = fn(backend->engine, parent, url, callbacks, container_id, private_mode);
+    } else if (backend->loader.vtable() && backend->loader.vtable()->create_view) {
+        view = backend->loader.vtable()->create_view(backend->engine, parent, url, callbacks);
+    }
+    if (view) {
+        const uint64_t tab_id = backend->next_tab++;
+        backend->view_tabs[view] = tab_id;
+        backend->live_views[view] = view;
+        backend->sleep.on_focus(tab_id);
+        if (!private_mode)
+            backend->profiles.record_visit(url ? url : "about:blank", url ? url : "New Tab");
+        note_user_activity(backend);
+    }
+    return view;
+}
+
+void gork_backend_set_private_mode(GorkBackend* backend, int private_mode)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetPrivateMode"));
+    if (fn)
+        fn(backend->engine, private_mode);
+}
+
+int gork_backend_evaluate_javascript_async(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkJsResultFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine || !script_utf8)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, const char*, GorkEngineJsResultFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineEvaluateJavaScriptAsync"));
+    if (!fn)
+        return 0;
+    return fn(
+        backend->engine,
+        backend->resolve(view),
+        script_utf8,
+        reinterpret_cast<GorkEngineJsResultFn>(callback),
+        user);
+}
+
+void gork_backend_set_script_message_callback(
+    GorkBackend* backend,
+    GorkScriptMessageFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkEngineScriptMessageFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetScriptMessageCallback"));
+    if (fn)
+        fn(backend->engine, reinterpret_cast<GorkEngineScriptMessageFn>(callback), user);
+}
+
+void gork_backend_set_login_capture_enabled(GorkBackend* backend, int enabled)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetLoginCaptureEnabled"));
+    if (fn)
+        fn(backend->engine, enabled);
+}
+
+int gork_backend_autofill_totp(
+    GorkBackend* backend,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8)
+{
+    if (!backend || !backend->engine || !code_utf8 || !expected_origin_utf8)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, const char*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineAutofillTotp"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, backend->resolve(view), code_utf8, expected_origin_utf8);
+}
+
 }  // extern "C"

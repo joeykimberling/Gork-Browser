@@ -8,6 +8,8 @@ pub struct PasswordDropdownRow {
     pub username: String,
     pub site_label: String,
     pub source: String,
+    pub totp_code: String,
+    pub totp_remaining: u64,
 }
 
 /// Keyboard-navigable dropdown state for saved passwords.
@@ -105,11 +107,15 @@ mod tests {
                 username: "ada".into(),
                 site_label: "Example".into(),
                 source: "Apple Passwords CSV".into(),
+                totp_code: String::new(),
+                totp_remaining: 0,
             },
             PasswordDropdownRow {
                 username: "bob".into(),
                 site_label: "Example".into(),
                 source: "Apple Passwords CSV".into(),
+                totp_code: String::new(),
+                totp_remaining: 0,
             },
         ]
     }

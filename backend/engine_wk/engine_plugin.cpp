@@ -264,6 +264,54 @@ extern "C" int GorkEngineRefreshMediaState(GorkEngine* engine, GorkHwnd view)
     return engine_refresh_media_state(engine, view);
 }
 
+extern "C" GorkHwnd GorkEngineCreateViewEx(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode)
+{
+    return engine_create_native_view_ex(engine, parent, url, callbacks, container_id, private_mode);
+}
+
+extern "C" void GorkEngineSetPrivateMode(GorkEngine* engine, int private_mode)
+{
+    engine_set_private_mode(engine, private_mode);
+}
+
+extern "C" int GorkEngineEvaluateJavaScriptAsync(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkEngineJsResultFn callback,
+    void* user)
+{
+    return engine_evaluate_javascript_async(engine, view, script_utf8, callback, user);
+}
+
+extern "C" void GorkEngineSetScriptMessageCallback(
+    GorkEngine* engine,
+    GorkEngineScriptMessageFn callback,
+    void* user)
+{
+    engine_set_script_message_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetLoginCaptureEnabled(GorkEngine* engine, int enabled)
+{
+    engine_set_login_capture_enabled(engine, enabled);
+}
+
+extern "C" int GorkEngineAutofillTotp(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8)
+{
+    return engine_autofill_totp(engine, view, code_utf8, expected_origin_utf8);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

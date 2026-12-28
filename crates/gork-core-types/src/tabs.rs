@@ -46,6 +46,7 @@ pub struct Tab {
     pub sleeping: bool,
     pub loading: bool,
     pub zoom: f64,
+    pub container_id: String,
 }
 
 impl Tab {
@@ -63,6 +64,7 @@ impl Tab {
             sleeping: false,
             loading: false,
             zoom: 1.0,
+            container_id: crate::containers::DEFAULT_CONTAINER_ID.to_string(),
         }
     }
 
@@ -496,12 +498,28 @@ impl Default for BrowserSession {
 
 impl BrowserSession {
     pub fn open_tab(&mut self, url: impl Into<String>) -> TabId {
+        let container = self
+            .active_tab()
+            .map(|tab| tab.container_id.clone())
+            .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string());
+        self.open_tab_in_container(url, &container)
+    }
+
+    pub fn open_tab_in_container(&mut self, url: impl Into<String>, container_id: &str) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
-        self.tabs.push(Tab::new(id, url));
+        let mut tab = Tab::new(id, url);
+        tab.container_id = crate::containers::sanitize_container_id(container_id)
+            .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string());
+        self.tabs.push(tab);
         self.active = Some(id);
         self.sync_split_with_active();
         id
+    }
+
+    pub fn reopen_tab_in_container(&mut self, id: TabId, container_id: &str) -> Option<TabId> {
+        let tab = self.tab(id)?.clone();
+        Some(self.open_tab_in_container(tab.url, container_id))
     }
 
     pub fn close_tab(&mut self, id: TabId) -> Option<Tab> {
@@ -720,6 +738,7 @@ impl BrowserSession {
             created.pinned = tab.pinned;
             created.pinned_url = tab.pinned_url.clone();
             created.zoom = tab.zoom;
+            created.container_id = tab.container_id;
         }
         Some(new_id)
     }

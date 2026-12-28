@@ -34,6 +34,23 @@ use crate::theme::{
 };
 use crate::titlebar::{dwm_composition_enabled, scale};
 
+/// Light compact overlay fill (`rgba(244, 246, 250, 0.92)`). Headless CI uses
+/// the same RGB at full opacity so labels stay crisp without DWM Acrylic.
+fn floating_sidebar_fill(theme: &Theme, opaque: bool) -> D2D1_COLOR_F {
+    let (r, g, b) = if theme.dark {
+        gork_core_types::DARK_GLASS_TINT_RGB
+    } else {
+        gork_core_types::LIGHT_GLASS_TINT_RGB
+    };
+    let alpha = if opaque { 1.0 } else { 0.92 };
+    D2D1_COLOR_F {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a: alpha,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HoverTarget {
     #[default]
@@ -107,7 +124,12 @@ impl ChromePainter {
             let _ = GetClientRect(hwnd, &mut client);
             let target = self.ensure_target(hwnd, client)?;
             target.BeginDraw();
-            target.Clear(Some(&rgb_u8(0, 0, 0, 0.0)));
+            let opaque = gork_core_types::opaque_fallback_allowed(dwm_composition_enabled());
+            // Compact overlay is WS_EX_NOACTIVATE, so DWM Acrylic stays in the
+            // inactive grey state. Paint the same frosted fill as the docked
+            // sidebar, stronger so text stays readable over page content.
+            let frost = floating_sidebar_fill(theme, opaque);
+            target.Clear(Some(&frost));
             let dpi = GetDpiForWindow(hwnd);
             let metrics = WindowMetrics {
                 width_dip: unscale(client.right, dpi).max(session.chrome.sidebar_width_dip),

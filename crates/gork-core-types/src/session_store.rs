@@ -462,11 +462,13 @@ pub fn should_restore_session(
     user_data_dir: &Path,
     crashed: bool,
 ) -> bool {
-    if crashed {
-        return session_path(user_data_dir).exists();
-    }
+    // QA relaunch cycles force-kill the process, which leaves session.crash.
+    // An explicit --qa-mode URL must still open that URL as a fresh first tab.
     if qa_mode && cli_url.is_some() {
         return false;
+    }
+    if crashed {
+        return session_path(user_data_dir).exists();
     }
     session_path(user_data_dir).exists()
 }

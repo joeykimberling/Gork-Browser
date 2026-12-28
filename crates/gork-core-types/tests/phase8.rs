@@ -110,6 +110,12 @@ fn qa_cli_url_skips_restore_on_clean_profile() {
         &dir,
         false
     ));
+    assert!(!should_restore_session(
+        true,
+        Some("http://127.0.0.1/smoke.html"),
+        &dir,
+        true
+    ));
     assert!(should_restore_session(false, None, &dir, false));
     assert!(should_restore_session(true, None, &dir, false));
 }
@@ -286,6 +292,14 @@ fn phase8_shell_wires_persistence_autocomplete_and_polish() {
     assert!(app.contains("apply_drop"));
     assert!(app.contains("if app.shutdown_done"));
     assert!(app.contains("autocomplete_ui.take()"));
+    assert!(app.contains("previous_session_crashed(&self.user_data_dir) && !self.args.qa_mode"));
+    assert!(app.contains("if self.args.qa_mode"));
+    let overlay = std::fs::read_to_string(root.join("shell/src/compact_overlay.rs")).unwrap();
+    let chrome = std::fs::read_to_string(root.join("shell/src/chrome.rs")).unwrap();
+    assert!(overlay.contains("apply_backdrop"));
+    assert!(overlay.contains("DWMWCP_ROUND"));
+    assert!(chrome.contains("rgba(244, 246, 250, 0.92)"));
+    assert!(chrome.contains("floating_sidebar_fill"));
     assert!(modal.contains("suggest("));
     assert!(backend.contains("gork_backend_set_find_count_callback"));
     assert!(webkit.contains("engine_notify_find_count"));

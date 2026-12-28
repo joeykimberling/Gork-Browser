@@ -460,7 +460,7 @@ impl App {
         self.create_ui_font();
         self.create_chrome_children()?;
         let _ = write_bundled_ui(&self.user_data_dir);
-        if previous_session_crashed(&self.user_data_dir) {
+        if previous_session_crashed(&self.user_data_dir) && !self.args.qa_mode {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
         self.load_backend();
@@ -1401,7 +1401,7 @@ impl App {
     }
 
     fn navigate_from_omnibar(&mut self) {
-        if self.autocomplete.open && self.activate_autocomplete() {
+        if !self.args.qa_mode && self.autocomplete.open && self.activate_autocomplete() {
             return;
         }
         let text = read_hwnd_text(self.omnibar);
@@ -2471,6 +2471,13 @@ impl App {
     }
 
     fn refresh_autocomplete(&mut self) {
+        if self.args.qa_mode {
+            self.autocomplete.dismiss();
+            if let Some(ui) = &self.autocomplete_ui {
+                ui.hide();
+            }
+            return;
+        }
         let query = read_hwnd_text(self.omnibar);
         self.autocomplete
             .refresh(&query, &self.session, &self.history, &self.bookmarks);

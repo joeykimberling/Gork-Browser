@@ -1694,7 +1694,7 @@ struct DownloadTrack {
 };
 
 std::mutex g_download_mu;
-std::unordered_map<void*, DownloadTrack> g_downloads;
+std::unordered_map<WKDownloadRef, DownloadTrack> g_downloads;
 
 void download_did_start(WKContextRef, WKDownloadRef download, const void* info)
 {
@@ -1840,7 +1840,7 @@ int cancel_tracked_download(uint64_t download_id)
     std::lock_guard<std::mutex> lock(g_download_mu);
     for (auto& [download, track] : g_downloads) {
         if (track.id == download_id) {
-            WKDownloadCancel(static_cast<WKDownloadRef>(download), nullptr, nullptr);
+            WKDownloadCancel(download, nullptr, nullptr);
             return 1;
         }
     }

@@ -193,6 +193,16 @@ function Get-GorkPortManifestHash {
     return (Get-GorkSha256Text ($parts -join "`n")).Substring(0, 16)
 }
 
+function Get-GorkSha256NormalizedFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    # Hash LF-normalized UTF-8 so Windows CRLF checkouts produce the same
+    # patches/webkit digest as Linux and as a raw LF blob.
+    $raw = [System.IO.File]::ReadAllBytes($Path)
+    $text = [System.Text.Encoding]::UTF8.GetString($raw)
+    $normalized = $text -replace "`r`n", "`n" -replace "`r", "`n"
+    return (Get-GorkSha256Text $normalized)
+}
+
 function Get-GorkWebKitPatchHash {
     $root = Get-GorkRepoRoot
     $patchDir = Join-Path $root 'patches\webkit'
@@ -206,7 +216,7 @@ function Get-GorkWebKitPatchHash {
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($file in $files) {
         $relFile = $file.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
-        $parts.Add("$relFile=$(Get-GorkSha256File $file.FullName)")
+        $parts.Add("$relFile=$(Get-GorkSha256NormalizedFile $file.FullName)")
     }
     return (Get-GorkSha256Text ($parts -join "`n")).Substring(0, 16)
 }
@@ -231,6 +241,11 @@ function Get-GorkWebKitSdkKey {
     if ($compileFixProp -and -not [string]::IsNullOrWhiteSpace([string]$compileFixProp.Value)) {
         $compileFix = [string]$compileFixProp.Value
     }
+    $cacCompileFix = ''
+    $cacCompileFixProp = $pin.PSObject.Properties['windows_cac_mtls_compile_fix']
+    if ($cacCompileFixProp -and -not [string]::IsNullOrWhiteSpace([string]$cacCompileFixProp.Value)) {
+        $cacCompileFix = [string]$cacCompileFixProp.Value
+    }
     # Hash patches/webkit so applying the Windows CAC/mTLS patch publishes a
     # new SDK instead of reusing the unpatched e95ddcc346e6 release.
     $patchHash = Get-GorkWebKitPatchHash
@@ -244,6 +259,7 @@ function Get-GorkWebKitSdkKey {
         "manifest=$portHash"
         "enable_content_extensions=$contentExtensions"
         "windows_content_extensions_compile_fix=$compileFix"
+        "windows_cac_mtls_compile_fix=$cacCompileFix"
         "webkit_patches=$patchHash"
     ) -join "`n"
     $digest = Get-GorkSha256Text $material
@@ -370,6 +386,7 @@ Export-ModuleMember -Function @(
     'Write-GorkOutput',
     'Test-GorkTruthy',
     'Get-GorkSha256File',
+    'Get-GorkSha256NormalizedFile',
     'Get-GorkSha256Text',
     'Get-GorkWebKitPin',
     'Resolve-GorkWebKitRef',

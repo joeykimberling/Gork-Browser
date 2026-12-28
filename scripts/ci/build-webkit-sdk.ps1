@@ -361,6 +361,160 @@ WTF::String ContentRuleListStore::defaultStorePath()
     }
 }
 
+function Repair-GorkWindowsCacMtlsCompile {
+    param([Parameter(Mandatory = $true)][string]$WebKitSrc)
+    # The checked-in CAC/mTLS patch targets older WTF/OpenSSL APIs. PORT=Win
+    # builds against this pinned WebKit revision and LibreSSL, so repair the
+    # applied CurlWindowsClientCertificate.cpp in the WebKit tree only.
+    $path = Join-Path $WebKitSrc 'Source\WebCore\platform\network\curl\CurlWindowsClientCertificate.cpp'
+    if (-not (Test-GorkFsPath $path)) {
+        throw "Patched WebKit source is missing $path; cannot apply the Windows CAC/mTLS compile fix."
+    }
+    $text = [System.IO.File]::ReadAllText($path)
+    $changed = $false
+
+    $undefMarker = '#undef X509_NAME'
+    if ($text.Contains($undefMarker)) {
+        Write-Host "Windows CAC/mTLS X509_NAME undef already present in $path"
+    }
+    else {
+        $includeNeedle = "#include <ncrypt.h>"
+        if (-not $text.Contains($includeNeedle)) {
+            throw "Expected ncrypt.h include not found in $path"
+        }
+        $undefBlock = @'
+#include <ncrypt.h>
+
+#ifdef X509_NAME
+#undef X509_NAME
+#endif
+#ifdef X509_EXTENSIONS
+#undef X509_EXTENSIONS
+#endif
+#ifdef X509_CERT_PAIR
+#undef X509_CERT_PAIR
+#endif
+#ifdef PKCS7_ISSUER_AND_SERIAL
+#undef PKCS7_ISSUER_AND_SERIAL
+#endif
+#ifdef OCSP_REQUEST
+#undef OCSP_REQUEST
+#endif
+#ifdef OCSP_RESPONSE
+#undef OCSP_RESPONSE
+#endif
+'@
+        $text = $text.Replace($includeNeedle, $undefBlock.TrimEnd())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: undef wincrypt.h macros that collide with LibreSSL"
+    }
+
+    $oldParse = @'
+    auto utf8 = normalized.utf8();
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 20; ++i) {
+        int hi = hex(utf8.data()[i * 2]);
+        int lo = hex(utf8.data()[i * 2 + 1]);
+'@
+    $newParse = @'
+    auto hex = [](char16_t c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 20; ++i) {
+        int hi = hex(normalized[i * 2]);
+        int lo = hex(normalized[i * 2 + 1]);
+'@
+    if ($text.Contains($newParse.Trim())) {
+        Write-Host "Windows CAC/mTLS thumbprint parse already uses WTF::String indexing in $path"
+    }
+    elseif ($text.Contains($oldParse.Trim())) {
+        $text = $text.Replace($oldParse.Trim(), $newParse.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: parse thumbprint without removed String::utf8()"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS thumbprint parse site not found in $path"
+    }
+
+    $vectorReplacements = @(
+        @{ Old = 'signature.data(), needed'; New = 'signature.mutableSpan().data(), needed' },
+        @{ Old = 'signature.data(), &sigLen'; New = 'signature.mutableSpan().data(), &sigLen' },
+        @{ Old = 'memcpy(sigret, signature.data(), signature.size());'; New = 'memcpy(sigret, signature.span().data(), signature.size());' },
+        @{ Old = 'BN_bin2bn(raw.data(), half, nullptr);'; New = 'BN_bin2bn(raw.span().data(), half, nullptr);' },
+        @{ Old = 'BN_bin2bn(raw.data() + half, half, nullptr);'; New = 'BN_bin2bn(raw.span().data() + half, half, nullptr);' },
+        @{ Old = 'memcpy(sig, signature.data(), signature.size());'; New = 'memcpy(sig, signature.span().data(), signature.size());' }
+    )
+    foreach ($replacement in $vectorReplacements) {
+        if ($text.Contains($replacement.New)) {
+            continue
+        }
+        if (-not $text.Contains($replacement.Old)) {
+            throw "Expected Windows CAC/mTLS Vector access site not found in ${path}: $($replacement.Old)"
+        }
+        $text = $text.Replace($replacement.Old, $replacement.New)
+        $changed = $true
+    }
+    if ($changed) {
+        Write-Host "Applied Windows CAC/mTLS compile fix: use Vector span()/mutableSpan() instead of private data()"
+    }
+
+    $oldInstall = @'
+static void installWindowsRSAPKeyMethod()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const EVP_PKEY_METHOD* original = EVP_PKEY_meth_find(EVP_PKEY_RSA);
+        if (!original)
+            return;
+        int (*signInit)(EVP_PKEY_CTX*) = nullptr;
+        EVP_PKEY_meth_get_sign(original, &signInit, &originalRSASign);
+        EVP_PKEY_METHOD* method = EVP_PKEY_meth_new(EVP_PKEY_RSA, 0);
+        if (!method)
+            return;
+        EVP_PKEY_meth_copy(method, original);
+        EVP_PKEY_meth_set_sign(method, signInit, windowsRSASign);
+        EVP_PKEY_meth_add0(method);
+    });
+}
+'@
+    $newInstall = @'
+static void installWindowsRSAPKeyMethod()
+{
+    // LibreSSL removed the public EVP_PKEY_METHOD override API. RSA signing
+    // stays on the RSA_METHOD sign/priv_enc hooks installed below.
+}
+'@
+    if ($text.Contains('LibreSSL removed the public EVP_PKEY_METHOD override API')) {
+        Write-Host "Windows CAC/mTLS LibreSSL EVP_PKEY_METHOD repair already present in $path"
+    }
+    elseif ($text.Contains($oldInstall.Trim())) {
+        $text = $text.Replace($oldInstall.Trim(), $newInstall.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: drop LibreSSL-removed EVP_PKEY_meth_* overrides"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS EVP_PKEY_METHOD install site not found in $path"
+    }
+
+    if ($text.Contains('normalized.utf8()') -or $text.Contains('EVP_PKEY_meth_find') -or $text.Contains('signature.data()') -or $text.Contains('raw.data()')) {
+        throw "Windows CAC/mTLS compile fix did not remove all incompatible APIs from $path"
+    }
+
+    if ($changed) {
+        [System.IO.File]::WriteAllText($path, $text)
+    }
+}
+
 function Assert-GorkCMakeContentExtensionsEnabled {
     param([Parameter(Mandatory = $true)][string]$BuildRoot)
     $cachePath = Join-Path $BuildRoot 'CMakeCache.txt'
@@ -690,6 +844,7 @@ else {
         throw "git apply failed for Windows CAC/mTLS patch $cacPatch (exit $LASTEXITCODE)"
     }
     Write-Host "Applied Windows CAC/mTLS WebKit patch"
+    Repair-GorkWindowsCacMtlsCompile -WebKitSrc $webkitSrc
 
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir

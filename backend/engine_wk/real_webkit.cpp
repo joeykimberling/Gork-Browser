@@ -133,6 +133,7 @@ typedef const struct OpaqueWKFrameInfo* WKFrameInfoRef;
 
 #if defined(_WIN32)
 void apply_store_privacy(GorkEngine* engine, WKWebsiteDataStoreRef store);
+std::string engine_upgrade_http_url(GorkEngine* engine, const std::string& url);
 
 namespace {
 
@@ -268,8 +269,6 @@ void sync_navigation_state(GorkEngine* engine, WKPageRef page)
     emit_title_changed(engine, page, copy_page_title(page));
 }
 
-std::string engine_upgrade_http_url(GorkEngine* engine, const std::string& url);
-
 bool navigation_action_is_main_frame(WKNavigationActionRef action)
 {
     if (!action)
@@ -341,14 +340,15 @@ void drop_pending_permissions_for_view(GorkEngine* engine, GorkHwnd view)
     }
 }
 
-uint64_t hold_permission_request(GorkEngine* engine, GorkHwnd view, int kind, void* request)
+uint64_t hold_permission_request(GorkEngine* engine, GorkHwnd view, int kind, const void* request)
 {
     if (!engine || !request)
         return 0;
-    WKRetain(static_cast<WKTypeRef>(request));
+    WKRetain(static_cast<WKTypeRef>(const_cast<void*>(request)));
     std::lock_guard<std::mutex> lock(engine->stub_mu);
     const uint64_t id = engine->next_security_id++;
-    engine->pending_permissions[id] = GorkEngine::PendingPermissionRequest{view, kind, request};
+    engine->pending_permissions[id] =
+        GorkEngine::PendingPermissionRequest{view, kind, const_cast<void*>(request)};
     return id;
 }
 

@@ -1172,9 +1172,13 @@ impl App {
         if url.is_empty() {
             return;
         }
+        let previous = self.session.tab(id).map(|tab| tab.url.clone());
         let Some(update) = self.session.apply_tab_url(id, url) else {
             return;
         };
+        if self.media_tab == Some(id) && previous.as_deref() != Some(url) {
+            self.clear_media_tab();
+        }
         if update.is_active {
             if self.passwords.open {
                 self.dismiss_passwords();
@@ -1365,6 +1369,9 @@ impl App {
         if self.pip_source == Some(id) {
             self.close_pip();
         }
+        if self.media_tab == Some(id) {
+            self.clear_media_tab();
+        }
         self.destroy_tab_view(id);
         if force {
             self.session.close_tab_force(id);
@@ -1378,6 +1385,9 @@ impl App {
     fn unload_tab_ui(&mut self, id: TabId) {
         if self.pip_source == Some(id) {
             self.close_pip();
+        }
+        if self.media_tab == Some(id) {
+            self.clear_media_tab();
         }
         self.destroy_tab_view(id);
         self.session.unload_tab(id);
@@ -2231,20 +2241,35 @@ impl App {
                 }
             }
         }
-        let mut audible = None;
+        let mut live = None;
         let mut muted = false;
+        let mut playing = false;
         if let Some(backend) = &self.backend {
             for (id, view) in &query {
                 let _ = backend.refresh_media_state(view.0);
                 if backend.view_is_audible(view.0) || backend.view_is_muted(view.0) {
-                    audible = Some(*id);
+                    live = Some(*id);
                     muted = backend.view_is_muted(view.0);
+                    playing = backend.view_is_audible(view.0);
                 }
             }
         }
-        self.media_tab = audible;
-        self.session.media_tab = audible;
-        self.session.media_muted = muted;
+        if let Some(id) = live {
+            self.media_tab = Some(id);
+            self.session.media_tab = Some(id);
+            self.session.media_muted = muted;
+            self.session.media_playing = playing;
+        } else if let Some(id) = self.media_tab {
+            if self.session.tab(id).is_some() {
+                self.session.media_tab = Some(id);
+                self.session.media_playing = false;
+                if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+                    self.session.media_muted = backend.view_is_muted(view.0);
+                }
+            } else {
+                self.clear_media_tab();
+            }
+        }
     }
 
     fn handle_media_event(&mut self, payload: MediaEventPayload) {
@@ -2257,13 +2282,36 @@ impl App {
                 self.media_tab = Some(id);
                 self.session.media_tab = Some(id);
                 self.session.media_muted = payload.muted != 0;
+                self.session.media_playing = payload.audible != 0;
             }
         } else if tab == self.media_tab {
-            self.media_tab = None;
-            self.session.media_tab = None;
-            self.session.media_muted = false;
+            self.session.media_playing = false;
+            self.session.media_muted = payload.muted != 0;
         }
+        self.invalidate_sidebar();
+    }
+
+    fn clear_media_tab(&mut self) {
+        self.media_tab = None;
+        self.session.media_tab = None;
+        self.session.media_muted = false;
+        self.session.media_playing = false;
+        self.invalidate_sidebar();
+    }
+
+    fn invalidate_sidebar(&mut self) {
         self.painter.discard();
+        let (dpi, metrics, _) = self.metrics();
+        let card = self.session.chrome.sidebar_card_rect(metrics);
+        let rect = RECT {
+            left: scale(card.x, dpi),
+            top: scale(card.y, dpi),
+            right: scale(card.right(), dpi),
+            bottom: scale(card.bottom(), dpi),
+        };
+        unsafe {
+            let _ = InvalidateRect(self.hwnd, Some(&rect), false);
+        }
     }
 
     fn media_play_pause(&mut self) {
@@ -2272,6 +2320,7 @@ impl App {
         };
         if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
             backend.media_play_pause(view.0);
+            let _ = backend.refresh_media_state(view.0);
         }
     }
 
@@ -2347,10 +2396,12 @@ impl App {
     fn handle_download_action(&mut self, action: crate::downloads_popup::DownloadUiAction) {
         match action {
             crate::downloads_popup::DownloadUiAction::Cancel(id) => {
-                let runtime = gork_core_types::runtime_id_for_store(&self.download_runtime_ids, id)
-                    .unwrap_or(id);
-                if let Some(backend) = &self.backend {
-                    backend.cancel_download(runtime);
+                if let Some(rt_id) =
+                    gork_core_types::runtime_id_for_store(&self.download_runtime_ids, id)
+                {
+                    if let Some(backend) = &self.backend {
+                        backend.cancel_download(rt_id);
+                    }
                 }
                 if let Some(item) = self.downloads.get_mut(id) {
                     item.cancel();

@@ -866,7 +866,7 @@ impl ChromePainter {
             false,
         )?;
         let labels = [
-            "▶",
+            if session.media_playing { "⏸" } else { "▶" },
             if session.media_muted { "🔇" } else { "🔊" },
             "↗",
             "PiP",

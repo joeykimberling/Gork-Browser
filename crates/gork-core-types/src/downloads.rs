@@ -128,7 +128,17 @@ impl DownloadStore {
         let Some(text) = read_to_string(&dir.join(DOWNLOADS_FILE)) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_default()
+        let mut store: Self = serde_json::from_str(&text).unwrap_or_default();
+        store.fail_stale_in_progress();
+        store
+    }
+
+    fn fail_stale_in_progress(&mut self) {
+        for entry in &mut self.entries {
+            if entry.state == DownloadState::InProgress {
+                entry.fail("interrupted");
+            }
+        }
     }
 
     pub fn next_id(&self) -> u64 {

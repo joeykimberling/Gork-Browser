@@ -313,6 +313,40 @@ fn persisted_download_ids_do_not_collide_with_runtime_ids() {
 }
 
 #[test]
+fn persisted_in_progress_downloads_fail_on_load() {
+    let dir = temp_dir("gork-phase9-download-stale");
+    let mut store = DownloadStore::default();
+    store.upsert(DownloadRecord::start(
+        1,
+        "https://example.com/stale.bin",
+        "stale.bin",
+        dir.join("stale.bin"),
+    ));
+    let mut done = DownloadRecord::start(
+        2,
+        "https://example.com/done.bin",
+        "done.bin",
+        dir.join("done.bin"),
+    );
+    done.finish();
+    store.upsert(done);
+    store.save(&dir).unwrap();
+    let loaded = DownloadStore::load(&dir);
+    let stale = loaded
+        .entries
+        .iter()
+        .find(|entry| entry.id == 1)
+        .expect("stale");
+    assert_eq!(stale.state, DownloadState::Failed);
+    let finished = loaded
+        .entries
+        .iter()
+        .find(|entry| entry.id == 2)
+        .expect("done");
+    assert_eq!(finished.state, DownloadState::Completed);
+}
+
+#[test]
 fn download_popup_hit_tests_each_row() {
     assert_eq!(download_row_at(12, 3), Some(0));
     assert_eq!(download_row_at(44, 3), Some(1));

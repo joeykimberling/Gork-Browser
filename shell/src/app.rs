@@ -6300,7 +6300,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 {
                     app.loading = loading;
                 }
-                if !loading {
+                if !loading && !app.shutdown_done {
                     if let Some(url) = app.session.tab(tab_id).map(|tab| tab.url.clone()) {
                         app.apply_boost_for_tab(tab_id, &url);
                     }
@@ -6937,19 +6937,34 @@ impl App {
     }
 
     fn apply_boost_for_tab(&mut self, id: TabId, url: &str) {
+        if self.shutdown_done {
+            return;
+        }
+        let Some(boost) = self.boosts.boost_for_page(url).cloned() else {
+            return;
+        };
+        let Some(script) = boost_injection_script(&boost, url) else {
+            return;
+        };
+        self.eval_boost_script(id, &script);
+    }
+
+    fn clear_boost_for_tab(&mut self, id: TabId) {
+        if self.shutdown_done {
+            return;
+        }
+        self.eval_boost_script(id, boost_clear_script());
+    }
+
+    fn eval_boost_script(&mut self, id: TabId, script: &str) {
         let Some(view) = self.views.get(&id).copied() else {
             return;
         };
-        let script = self
-            .boosts
-            .boost_for_page(url)
-            .and_then(|boost| boost_injection_script(boost, url))
-            .unwrap_or_else(|| boost_clear_script().to_string());
         if let Some(backend) = &self.backend {
             unsafe {
                 let _ = backend.evaluate_javascript_async(
                     view.0,
-                    &script,
+                    script,
                     Some(ignore_js_result),
                     ptr::null_mut(),
                 );
@@ -6965,7 +6980,11 @@ impl App {
             .map(|tab| (tab.id, tab.url.clone()))
             .collect();
         for (id, url) in tabs {
-            self.apply_boost_for_tab(id, &url);
+            if self.boosts.boost_for_page(&url).is_some() {
+                self.apply_boost_for_tab(id, &url);
+            } else {
+                self.clear_boost_for_tab(id);
+            }
         }
     }
 

@@ -100,7 +100,7 @@ pub fn parse_otpauth(uri: &str) -> Option<TotpParams> {
         .strip_prefix("otpauth://")
         .or_else(|| trimmed.strip_prefix("OTPAUTH://"))?;
     let (kind, rest) = rest.split_once('/')?;
-    if !kind.eq_ignore_ascii_case("totp") && !kind.eq_ignore_ascii_case("hotp") {
+    if !kind.eq_ignore_ascii_case("totp") {
         return None;
     }
     let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
@@ -358,5 +358,17 @@ mod tests {
         let code = totp_now("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap();
         assert_eq!(code.code, "287082");
         assert_eq!(code.remaining_secs, 1);
+    }
+
+    #[test]
+    fn otpauth_hotp_is_rejected() {
+        assert!(parse_otpauth(
+            "otpauth://hotp/Example:ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=1",
+        )
+        .is_none());
+        assert!(parse_otpauth(
+            "otpauth://totp/Example:ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        )
+        .is_some());
     }
 }

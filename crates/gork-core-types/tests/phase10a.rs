@@ -1,6 +1,6 @@
 use gork_core_types::ask_gork::{
     format_selection_context, parse_non_streaming_response, AskGorkMemory, SseParser,
-    ASK_GORK_HISTORY_TURN_CAP,
+    Utf8ChunkDecoder, ASK_GORK_HISTORY_TURN_CAP,
 };
 use gork_core_types::containers::{
     load_containers, sanitize_container_id, save_containers, ContainerStore, PersistencePolicy,
@@ -134,4 +134,27 @@ fn sse_history_and_selection_helpers() {
     assert_eq!(memory.history(TabId(8)).len(), 2);
     assert_eq!(ASK_GORK_HISTORY_TURN_CAP, 20);
     assert!(format_selection_context("quote me").contains("quote me"));
+
+    let mut decoder = Utf8ChunkDecoder::default();
+    let euro = "€".as_bytes();
+    assert_eq!(decoder.push(&euro[..1]), "");
+    assert_eq!(decoder.push(&euro[1..]), "€");
+}
+
+#[test]
+fn glance_expand_preserves_container_id() {
+    let mut session = BrowserSession::default();
+    session.open_tab_in_container("https://work.example", "work");
+    session.open_glance(Some("https://docs.example"));
+    assert_eq!(session.glance.as_ref().unwrap().container_id, "work");
+    let promoted = session.promote_glance_to_tab().unwrap();
+    assert_eq!(session.tab(promoted).unwrap().container_id, "work");
+}
+
+#[test]
+fn gork_ui_sender_view_gating() {
+    use gork_core_types::{gork_ui_sender_allowed, GorkUiModal};
+    assert!(gork_ui_sender_allowed("ask", GorkUiModal::Ask));
+    assert!(!gork_ui_sender_allowed("ask", GorkUiModal::Other));
+    assert!(!gork_ui_sender_allowed("settings", GorkUiModal::Other));
 }

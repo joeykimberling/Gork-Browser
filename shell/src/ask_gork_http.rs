@@ -1,13 +1,16 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use gork_core_types::ask_gork::{parse_non_streaming_response, AskMessage, SseParser};
+use gork_core_types::ask_gork::{
+    parse_non_streaming_response, AskMessage, SseParser, Utf8ChunkDecoder,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -17,6 +20,7 @@ pub const WM_ASK_GORK_ERROR: u32 = 0x8065;
 
 pub struct AskGorkStream {
     cancel: Arc<AtomicBool>,
+    request: Arc<Mutex<Option<isize>>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -29,11 +33,21 @@ impl AskGorkStream {
         generation: u64,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
+        let request = Arc::new(Mutex::new(None));
         let flag = cancel.clone();
+        let request_slot = request.clone();
         let hwnd_bits = hwnd.0 as isize;
         let join = thread::spawn(move || {
             let hwnd = HWND(hwnd_bits as *mut _);
-            match stream_prompt(&endpoint, &prompt, &history, &flag, hwnd, generation) {
+            match stream_prompt(
+                &endpoint,
+                &prompt,
+                &history,
+                &flag,
+                &request_slot,
+                hwnd,
+                generation,
+            ) {
                 Ok(()) => unsafe {
                     let _ = PostMessageW(
                         hwnd,
@@ -59,15 +73,17 @@ impl AskGorkStream {
         });
         Self {
             cancel,
+            request,
             join: Some(join),
         }
     }
 
     pub fn cancel(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
+        close_request_handle(&self.request);
+        // Do not join the WinHTTP worker on the UI thread. Closing the request
+        // handle unblocks the read; the worker exits on its own.
+        let _ = self.join.take();
     }
 }
 
@@ -77,11 +93,22 @@ impl Drop for AskGorkStream {
     }
 }
 
+fn close_request_handle(slot: &Mutex<Option<isize>>) {
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(handle) = guard.take() {
+            unsafe {
+                let _ = WinHttpCloseHandle(handle as *mut _);
+            }
+        }
+    }
+}
+
 fn stream_prompt(
     endpoint: &str,
     prompt: &str,
     history: &[AskMessage],
     cancel: &AtomicBool,
+    request_slot: &Mutex<Option<isize>>,
     hwnd: HWND,
     generation: u64,
 ) -> Result<(), String> {
@@ -98,6 +125,7 @@ fn stream_prompt(
         if session.is_null() {
             return Err("WinHttpOpen failed".into());
         }
+        let _ = WinHttpSetTimeouts(session, 5_000, 8_000, 15_000, 30_000);
         let connect = WinHttpConnect(
             session,
             windows::core::PCWSTR::from_raw(wide(&url.host).as_ptr()),
@@ -127,6 +155,15 @@ fn stream_prompt(
             let _ = WinHttpCloseHandle(session);
             return Err("WinHttpOpenRequest failed".into());
         }
+        if let Ok(mut slot) = request_slot.lock() {
+            *slot = Some(request as isize);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            close_request_handle(request_slot);
+            let _ = WinHttpCloseHandle(connect);
+            let _ = WinHttpCloseHandle(session);
+            return Ok(());
+        }
         let headers = wide("Content-Type: application/json\r\nAccept: text/event-stream\r\n");
         let bytes = body.as_bytes();
         let sent = WinHttpSendRequest(
@@ -138,9 +175,12 @@ fn stream_prompt(
             0,
         );
         if sent.is_err() || WinHttpReceiveResponse(request, std::ptr::null_mut()).is_err() {
-            let _ = WinHttpCloseHandle(request);
+            close_request_handle(request_slot);
             let _ = WinHttpCloseHandle(connect);
             let _ = WinHttpCloseHandle(session);
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
             return Err("Ask Gork request failed".into());
         }
         let mut status: u32 = 0;
@@ -154,17 +194,18 @@ fn stream_prompt(
             std::ptr::null_mut(),
         );
         if !(200..300).contains(&status) {
-            let _ = WinHttpCloseHandle(request);
+            close_request_handle(request_slot);
             let _ = WinHttpCloseHandle(connect);
             let _ = WinHttpCloseHandle(session);
             return Err(format!("Ask Gork HTTP {status}"));
         }
         let mut parser = SseParser::default();
         let mut raw = Vec::new();
+        let mut decoder = Utf8ChunkDecoder::default();
         let mut saw_sse = false;
         loop {
             if cancel.load(Ordering::SeqCst) {
-                let _ = WinHttpCloseHandle(request);
+                close_request_handle(request_slot);
                 let _ = WinHttpCloseHandle(connect);
                 let _ = WinHttpCloseHandle(session);
                 return Ok(());
@@ -179,23 +220,25 @@ fn stream_prompt(
             )
             .is_err()
             {
-                let _ = WinHttpCloseHandle(request);
+                close_request_handle(request_slot);
                 let _ = WinHttpCloseHandle(connect);
                 let _ = WinHttpCloseHandle(session);
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
                 return Err("Ask Gork read failed".into());
             }
             if read == 0 {
                 break;
             }
             raw.extend_from_slice(&buf[..read as usize]);
-            if let Ok(text) = std::str::from_utf8(&buf[..read as usize]) {
-                if text.contains("data:") {
-                    saw_sse = true;
-                }
-                if saw_sse {
-                    for delta in parser.push(text) {
-                        post_delta(hwnd, generation, delta);
-                    }
+            let text = decoder.push(&buf[..read as usize]);
+            if text.contains("data:") {
+                saw_sse = true;
+            }
+            if saw_sse && !text.is_empty() {
+                for delta in parser.push(&text) {
+                    post_delta(hwnd, generation, delta);
                 }
             }
         }
@@ -206,7 +249,7 @@ fn stream_prompt(
         } else if let Ok(text) = String::from_utf8(raw) {
             post_delta(hwnd, generation, parse_non_streaming_response(&text));
         }
-        let _ = WinHttpCloseHandle(request);
+        close_request_handle(request_slot);
         let _ = WinHttpCloseHandle(connect);
         let _ = WinHttpCloseHandle(session);
         Ok(())

@@ -15,6 +15,7 @@ pub mod containers;
 pub mod crash_meta;
 pub mod downloads;
 pub mod feedback;
+pub mod gork_ui;
 pub mod history;
 pub mod layout;
 pub mod omnibar;
@@ -74,6 +75,7 @@ pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,
     FeedbackCategory, FeedbackDraft, FeedbackPayload, ReportKind, SendIntent,
 };
+pub use gork_ui::{gork_ui_sender_allowed, GorkUiModal};
 pub use history::{
     load_history, save_history, should_record_history, HistoryEntry, HistoryStore, HISTORY_CAP,
 };
@@ -87,8 +89,8 @@ pub use passwords::{
     redirect_origin_changed, url_is_https, PasswordDropdownRow, PasswordDropdownState,
 };
 pub use save_login::{
-    decide_save_login, load_never_save, save_never_save, LoginSubmission, NeverSaveStore,
-    SaveLoginDecision, SavedLogin,
+    bind_native_login_origin, decide_save_login, load_never_save, save_never_save, LoginSubmission,
+    NeverSaveStore, SaveLoginDecision, SavedLogin,
 };
 pub use session_store::{
     clear_session, load_session, load_session_or_default, save_session, should_restore_session,

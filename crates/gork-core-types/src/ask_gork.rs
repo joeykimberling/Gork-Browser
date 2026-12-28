@@ -353,7 +353,7 @@ pub fn build_question_prompt_with_selection(
     prompt
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskMessage {
     pub role: String,
     pub content: String,
@@ -389,6 +389,12 @@ impl AskGorkMemory {
 
     pub fn clear_tab(&mut self, tab_id: TabId) {
         self.by_tab.remove(&tab_id.0);
+    }
+
+    pub fn clear_tabs(&mut self, tab_ids: impl IntoIterator<Item = TabId>) {
+        for tab_id in tab_ids {
+            self.clear_tab(tab_id);
+        }
     }
 
     pub fn clear_all(&mut self) {
@@ -427,6 +433,67 @@ impl SseParser {
             .into_iter()
             .collect()
     }
+}
+
+/// Reassembles UTF-8 split across transport chunks. Incomplete trailing bytes
+/// stay buffered until the next chunk completes the character.
+#[derive(Debug, Default)]
+pub struct Utf8ChunkDecoder {
+    pending: Vec<u8>,
+}
+
+impl Utf8ChunkDecoder {
+    pub fn push(&mut self, chunk: &[u8]) -> String {
+        self.pending.extend_from_slice(chunk);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(text) => {
+                    out.push_str(text);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid = err.valid_up_to();
+                    if valid > 0 {
+                        out.push_str(std::str::from_utf8(&self.pending[..valid]).unwrap_or(""));
+                    }
+                    match err.error_len() {
+                        Some(len) => {
+                            self.pending.drain(..valid + len);
+                        }
+                        None => {
+                            self.pending.drain(..valid);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+pub fn ask_gork_apply_script(state: &AskGorkState, history: &[AskMessage], dark: bool) -> String {
+    let mode = match state.mode {
+        AskGorkMode::General => "general",
+        AskGorkMode::ThisPage => "this-page",
+    };
+    let payload = serde_json::json!({
+        "dark": dark,
+        "signedIn": state.auth.is_signed_in(),
+        "mode": mode,
+        "question": state.question,
+        "status": state.status,
+        "response": state.response,
+        "selection": state.selection.clone().unwrap_or_default(),
+        "history": history,
+        "streaming": state.streaming,
+    });
+    format!(
+        "window.gorkAskApply && window.gorkAskApply({});",
+        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
+    )
 }
 
 pub fn sse_line_delta(line: &str) -> Option<String> {

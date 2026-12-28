@@ -230,6 +230,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             post_parent(hwnd, WM_SAVE_LOGIN_DISMISS);
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE => {
+            post_parent(hwnd, WM_SAVE_LOGIN_DISMISS);
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
         WM_DESTROY => LRESULT(0),
         windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PopupState;

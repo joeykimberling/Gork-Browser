@@ -50,6 +50,12 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page);
 #      include <WebKit/WKScriptMessageRef.h>
 #      define GORK_HAS_WK_SCRIPT_MESSAGE 1
 #    endif
+#    if __has_include(<WebKit/WKFrameInfoRef.h>)
+#      include <WebKit/WKFrameInfoRef.h>
+#    endif
+#    ifndef WKFrameInfoRef_h
+typedef const struct OpaqueWKFrameInfo* WKFrameInfoRef;
+#    endif
 #    if __has_include(<WebKit/WKUserScriptRef.h>)
 #      include <WebKit/WKUserScriptRef.h>
 #      define GORK_HAS_WK_USER_SCRIPT 1
@@ -977,6 +983,75 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page)
 }
 
 #if defined(GORK_HAS_WK_SCRIPT_MESSAGE)
+std::string https_origin_from_url(const std::string& url)
+{
+    if (url.rfind("https://", 0) != 0)
+        return {};
+    const size_t start = 8;
+    size_t end = url.find('/', start);
+    if (end == std::string::npos)
+        end = url.size();
+    if (end <= start)
+        return {};
+    std::string origin = url.substr(0, end);
+    for (char& ch : origin) {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return origin;
+}
+
+std::string native_login_origin(GorkEngine* engine, WKScriptMessageRef message)
+{
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (webkit && message) {
+        using GetFrameFn = WKFrameInfoRef (*)(WKScriptMessageRef);
+        using CopyOriginFn = void* (*)(WKFrameInfoRef);
+        using CopyStringFn = WKStringRef (*)(void*);
+        using GetPortFn = unsigned short (*)(void*);
+        auto get_frame = reinterpret_cast<GetFrameFn>(GetProcAddress(webkit, "WKScriptMessageGetFrameInfo"));
+        auto copy_origin =
+            reinterpret_cast<CopyOriginFn>(GetProcAddress(webkit, "WKFrameInfoCopySecurityOrigin"));
+        auto copy_protocol =
+            reinterpret_cast<CopyStringFn>(GetProcAddress(webkit, "WKSecurityOriginCopyProtocol"));
+        auto copy_host = reinterpret_cast<CopyStringFn>(GetProcAddress(webkit, "WKSecurityOriginCopyHost"));
+        auto get_port = reinterpret_cast<GetPortFn>(GetProcAddress(webkit, "WKSecurityOriginGetPort"));
+        if (get_frame && copy_origin && copy_protocol && copy_host) {
+            WKFrameInfoRef frame = get_frame(message);
+            void* origin_ref = frame ? copy_origin(frame) : nullptr;
+            if (origin_ref) {
+                WKStringRef protocol = copy_protocol(origin_ref);
+                WKStringRef host = copy_host(origin_ref);
+                std::string scheme = from_wk(protocol);
+                std::string hostname = from_wk(host);
+                unsigned short port = get_port ? get_port(origin_ref) : 0;
+                if (protocol)
+                    WKRelease(protocol);
+                if (host)
+                    WKRelease(host);
+                WKRelease(static_cast<WKTypeRef>(origin_ref));
+                if (scheme == "https" && !hostname.empty()) {
+                    std::string origin = "https://" + hostname;
+                    if (port != 0 && port != 443)
+                        origin += ":" + std::to_string(port);
+                    return origin;
+                }
+                return {};
+            }
+            using GetPageFn = WKPageRef (*)(WKFrameInfoRef);
+            auto get_page = reinterpret_cast<GetPageFn>(GetProcAddress(webkit, "WKFrameInfoGetPage"));
+            if (frame && get_page) {
+                if (WKPageRef page = get_page(frame))
+                    return https_origin_from_url(copy_page_url(page));
+            }
+        }
+    }
+    (void)engine;
+    return {};
+}
+
 void on_script_message(WKScriptMessageRef message, WKCompletionListenerRef, const void* context)
 {
     auto* engine = static_cast<GorkEngine*>(const_cast<void*>(context));
@@ -996,7 +1071,35 @@ void on_script_message(WKScriptMessageRef message, WKCompletionListenerRef, cons
                 text.clear();
         }
     }
-    engine->script_message_cb(engine->script_message_user, nullptr, "gorkLogin", text.c_str());
+    std::string origin = native_login_origin(engine, message);
+    GorkHwnd sender = nullptr;
+    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+    if (!webkit)
+        webkit = GetModuleHandleW(L"WebKit2.dll");
+    if (webkit) {
+        using GetFrameFn = WKFrameInfoRef (*)(WKScriptMessageRef);
+        using GetPageFn = WKPageRef (*)(WKFrameInfoRef);
+        auto get_frame = reinterpret_cast<GetFrameFn>(GetProcAddress(webkit, "WKScriptMessageGetFrameInfo"));
+        auto get_page = reinterpret_cast<GetPageFn>(GetProcAddress(webkit, "WKFrameInfoGetPage"));
+        if (get_frame && get_page) {
+            if (WKFrameInfoRef frame = get_frame(message)) {
+                if (WKPageRef page = get_page(frame)) {
+                    std::lock_guard<std::mutex> lock(engine->stub_mu);
+                    if (EngineView* item = find_view_by_page(engine, page)) {
+                        sender = item->hwnd;
+                        if (origin.empty())
+                            origin = https_origin_from_url(item->url);
+                    }
+                }
+            }
+        }
+    }
+    if (origin.empty())
+        return;
+    // The existing callback ABI stays intact: `view` is the sender and `name`
+    // carries the C++ origin. Page-world JSON origin is not trusted by itself.
+    engine->script_message_cb(
+        engine->script_message_user, sender, origin.c_str(), text.c_str());
 }
 #endif
 #endif
@@ -1470,6 +1573,8 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
     GorkHwnd parent = nullptr;
     GorkViewCallbacks callbacks {};
     double zoom = 1.0;
+    std::string container_id = "personal";
+    int private_mode = 0;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
@@ -1481,9 +1586,12 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
         parent = it->second.parent;
         callbacks = it->second.callbacks;
         zoom = it->second.zoom;
+        container_id = it->second.container_id;
+        private_mode = it->second.private_mode ? 1 : 0;
     }
     engine_destroy_native_view(engine, view);
-    GorkHwnd woken = engine_create_native_view(engine, parent, url.c_str(), &callbacks);
+    GorkHwnd woken = engine_create_native_view_ex(
+        engine, parent, url.c_str(), &callbacks, container_id.c_str(), private_mode);
     if (woken)
         engine_set_page_zoom(engine, woken, zoom);
     return woken;

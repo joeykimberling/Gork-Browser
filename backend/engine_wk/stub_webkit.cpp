@@ -585,6 +585,8 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
             return view;
         if (!it->second.sleeping)
             return view;
+        // The stub keeps the same view record, so container_id and private_mode
+        // stay attached to the sleeping tab and are not reset to Personal.
         it->second.sleeping = false;
         url = it->second.url;
 #if defined(_WIN32)

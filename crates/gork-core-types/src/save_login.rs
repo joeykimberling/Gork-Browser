@@ -126,6 +126,29 @@ pub fn parse_login_message(payload: &str) -> Option<LoginSubmission> {
     })
 }
 
+/// Bind a login message to the origin WebKit reported for the sending frame.
+/// Page-world `origin` is never trusted on its own: a missing, non-HTTPS, or
+/// mismatched native origin rejects the submission before any vault lookup.
+pub fn bind_native_login_origin(payload: &str, native_origin: &str) -> Option<LoginSubmission> {
+    let native = normalize_https_login_origin(native_origin)?;
+    let mut submission = parse_login_message(payload)?;
+    let claimed = normalize_origin(&submission.origin);
+    if claimed.is_empty() || claimed != native {
+        return None;
+    }
+    submission.origin = native;
+    Some(submission)
+}
+
+pub fn normalize_https_login_origin(origin: &str) -> Option<String> {
+    let normalized = normalize_origin(origin);
+    let rest = normalized.strip_prefix("https://")?;
+    if rest.is_empty() || rest.contains('/') || rest.contains(' ') {
+        return None;
+    }
+    Some(normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +211,23 @@ mod tests {
             ),
             SaveLoginDecision::PromptSave
         );
+    }
+
+    #[test]
+    fn native_origin_rejects_cross_origin_and_non_https() {
+        let payload = r#"{"origin":"https://evil.example","username":"ada","password":"secret"}"#;
+        assert!(bind_native_login_origin(payload, "https://bank.example").is_none());
+        assert!(bind_native_login_origin(
+            r#"{"origin":"http://bank.example","username":"ada","password":"secret"}"#,
+            "http://bank.example"
+        )
+        .is_none());
+        let accepted = bind_native_login_origin(
+            r#"{"origin":"https://Bank.Example","username":"ada","password":"secret"}"#,
+            "https://bank.example",
+        )
+        .unwrap();
+        assert_eq!(accepted.origin, "https://bank.example");
     }
 
     #[test]

@@ -2,8 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gork_core_types::ask_gork::{
-    parse_session_record, session_record_json, AskGorkMode, AskGorkState, GrokAuthState,
-    ASK_GORK_SESSION_FILE,
+    parse_session_record, session_record_json, AskGorkState, GrokAuthState, ASK_GORK_SESSION_FILE,
 };
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -22,7 +21,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::icon::apply_window_icons;
 use crate::modal::place_ask_gork_popover;
 use crate::titlebar::scale;
-use crate::ui_assets::js_string;
 
 const CLASS: windows::core::PCWSTR = w!("GorkAskGorkDropdown");
 const DROPDOWN_WIDTH_DIP: i32 = 380;
@@ -173,23 +171,6 @@ impl AskGorkDropdown {
             }
         }
     }
-}
-
-pub fn boot_script(state: &AskGorkState, dark: bool) -> String {
-    let mode = match state.mode {
-        AskGorkMode::General => "general",
-        AskGorkMode::ThisPage => "this-page",
-    };
-    format!(
-        "window.GORK_ASK={{dark:{dark},signedIn:{signed},mode:{mode},question:{question},status:{status},response:{response},selection:{selection}}};",
-        dark = if dark { "true" } else { "false" },
-        signed = if state.auth.is_signed_in() { "true" } else { "false" },
-        mode = js_string(mode),
-        question = js_string(&state.question),
-        status = js_string(&state.status),
-        response = js_string(&state.response),
-        selection = js_string(state.selection.as_deref().unwrap_or("")),
-    )
 }
 
 pub fn session_path(user_data_dir: &Path) -> PathBuf {

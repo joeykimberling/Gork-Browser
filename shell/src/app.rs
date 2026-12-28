@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gork_adblock::load_rules;
@@ -139,7 +139,13 @@ const WM_PHASE10_SELECTION: u32 = 0x8067;
 
 struct NavTextPayload {
     tab_id: u64,
+    view: usize,
     text: String,
+}
+
+struct LoginCapturePayload {
+    origin: String,
+    body: String,
 }
 
 struct App {
@@ -238,6 +244,7 @@ struct FindCountCtx {
 struct ViewCallbackCtx {
     hwnd: HWND,
     tab_id: AtomicU64,
+    view: AtomicUsize,
 }
 
 struct Phase9Ctx {
@@ -291,7 +298,12 @@ pub fn run() -> windows::core::Result<()> {
         .crash_dump_dir
         .clone()
         .unwrap_or_else(|| user_data_dir.join("crashes"));
-    crash_handler::install(dump_dir, user_data_dir.clone(), args.qa_mode);
+    crash_handler::install(
+        dump_dir,
+        user_data_dir.clone(),
+        args.qa_mode,
+        args.private_window,
+    );
 
     if args.qa_crash_ui {
         crash_handler::trigger_qa_crash("qa-crash-ui");
@@ -567,7 +579,10 @@ impl App {
         // and requires GorkCrashRecoveryBanner. Tier A cycles pass a fixture URL,
         // so skip the banner there and keep the harness on the main window.
         let skip_crash_banner = self.args.qa_mode && self.args.url.is_some();
-        if previous_session_crashed(&self.user_data_dir) && !skip_crash_banner {
+        if previous_session_crashed(&self.user_data_dir)
+            && !skip_crash_banner
+            && !self.persistence.private_window
+        {
             let _ = show_dialog(self.hwnd, self.crash_open());
         }
         self.load_backend();
@@ -1212,9 +1227,9 @@ impl App {
         // WM_PAINT rebuilds tab titles from the live session state.
     }
 
-    fn apply_live_url(&mut self, id: TabId, url: &str) {
+    fn apply_live_url(&mut self, id: TabId, view: usize, url: &str) {
         if url.starts_with("gork-ui://") {
-            self.handle_gork_ui(url);
+            self.handle_gork_ui(view, url);
             return;
         }
         if id.0 == GLANCE_CALLBACK_TAB_ID
@@ -1268,8 +1283,8 @@ impl App {
     }
 
     fn persist_session(&self) -> bool {
-        if !self.persistence.may_write_session() {
-            return true;
+        if self.persistence.private_window || !self.persistence.may_write_session() {
+            return false;
         }
         let session_ok = save_session(&self.user_data_dir, &self.session).is_ok();
         if self.persistence.may_write_history() {
@@ -1385,6 +1400,7 @@ impl App {
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
             tab_id: AtomicU64::new(id.0),
+            view: AtomicUsize::new(0),
         }));
         self.callback_ctxs.insert(id, ctx);
         let callbacks = GorkViewCallbacks {
@@ -1412,6 +1428,9 @@ impl App {
         };
         match created {
             Ok(view) => {
+                unsafe {
+                    (*ctx).view.store(view.as_raw() as usize, Ordering::SeqCst);
+                }
                 self.views.insert(id, ViewHandleWrap(view));
                 Ok(())
             }
@@ -1505,7 +1524,11 @@ impl App {
                 if msg.lParam.0 == 0 {
                     continue;
                 }
-                drop(Box::from_raw(msg.lParam.0 as *mut String));
+                if msg.message == WM_PHASE10_LOGIN {
+                    drop(Box::from_raw(msg.lParam.0 as *mut LoginCapturePayload));
+                } else {
+                    drop(Box::from_raw(msg.lParam.0 as *mut String));
+                }
             }
         }
     }
@@ -1527,7 +1550,7 @@ impl App {
                 }
                 let payload = Box::from_raw(msg.lParam.0 as *mut NavTextPayload);
                 if msg.message == WM_URL_CHANGED {
-                    self.apply_live_url(TabId(payload.tab_id), &payload.text);
+                    self.apply_live_url(TabId(payload.tab_id), payload.view, &payload.text);
                 } else if msg.message == WM_TITLE_CHANGED {
                     self.apply_live_title(TabId(payload.tab_id), &payload.text);
                 }
@@ -1774,6 +1797,7 @@ impl App {
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
             tab_id: AtomicU64::new(SETTINGS_CALLBACK_TAB_ID),
+            view: AtomicUsize::new(0),
         }));
         self.settings_ctx = ctx;
         let callbacks = GorkViewCallbacks {
@@ -1787,6 +1811,11 @@ impl App {
             unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }
         };
         if let Ok(view) = created {
+            unsafe {
+                (*self.settings_ctx)
+                    .view
+                    .store(view.as_raw() as usize, Ordering::SeqCst);
+            }
             self.settings_view = Some(ViewHandleWrap(view));
             self.layout_modal_view(parent, view);
         } else {
@@ -1830,10 +1859,32 @@ impl App {
         }
     }
 
-    fn handle_gork_ui(&mut self, url: &str) {
+    fn gork_ui_sender(&self, view: usize) -> gork_core_types::GorkUiModal {
+        if view == 0 {
+            return gork_core_types::GorkUiModal::Other;
+        }
+        if self
+            .settings_view
+            .is_some_and(|item| item.0.as_raw() as usize == view)
+        {
+            return gork_core_types::GorkUiModal::Settings;
+        }
+        if self
+            .ask_gork_view
+            .is_some_and(|item| item.0.as_raw() as usize == view)
+        {
+            return gork_core_types::GorkUiModal::Ask;
+        }
+        gork_core_types::GorkUiModal::Other
+    }
+
+    fn handle_gork_ui(&mut self, view: usize, url: &str) {
         let Some((host, action, pairs)) = parse_gork_ui(url) else {
             return;
         };
+        if !gork_core_types::gork_ui_sender_allowed(&host, self.gork_ui_sender(view)) {
+            return;
+        }
         match host.as_str() {
             "settings" => {
                 if let Some(ui) = &self.settings_ui {
@@ -1897,11 +1948,11 @@ impl App {
         }
         self.close_ask_gork_view();
         let _ = write_bundled_ui(&self.user_data_dir);
-        let boot = crate::ask_gork::boot_script(&self.ask_gork, self.theme.dark);
-        let url = ask_gork_page_url(&self.user_data_dir, &boot);
+        let url = ask_gork_page_url(&self.user_data_dir);
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
             tab_id: AtomicU64::new(ASK_GORK_CALLBACK_TAB_ID),
+            view: AtomicUsize::new(0),
         }));
         self.ask_gork_view_ctx = ctx;
         let callbacks = GorkViewCallbacks {
@@ -1915,22 +1966,45 @@ impl App {
             unsafe { backend.create_view(parent.0 as *mut _, &url, Some(&callbacks)) }
         };
         if let Ok(view) = created {
+            unsafe {
+                (*self.ask_gork_view_ctx)
+                    .view
+                    .store(view.as_raw() as usize, Ordering::SeqCst);
+            }
             self.ask_gork_view = Some(ViewHandleWrap(view));
             self.layout_modal_view(parent, view);
+            self.push_ask_gork_state();
+        }
+    }
+
+    fn push_ask_gork_state(&mut self) {
+        let Some(view) = self.ask_gork_view else {
+            return;
+        };
+        let history = self
+            .session
+            .active
+            .map(|tab| self.ask_memory.history(tab).to_vec())
+            .unwrap_or_default();
+        let script = gork_core_types::ask_gork::ask_gork_apply_script(
+            &self.ask_gork,
+            &history,
+            self.theme.dark,
+        );
+        if let Some(backend) = &self.backend {
+            unsafe {
+                let _ = backend.evaluate_javascript_async(
+                    view.0,
+                    &script,
+                    Some(ignore_js_result),
+                    ptr::null_mut(),
+                );
+            }
         }
     }
 
     fn reload_ask_gork_view(&mut self) {
-        if let Some(view) = self.ask_gork_view {
-            let boot = crate::ask_gork::boot_script(&self.ask_gork, self.theme.dark);
-            let url = ask_gork_page_url(&self.user_data_dir, &boot);
-            if let Some(backend) = &self.backend {
-                let _ = backend.load_url(view.0, &url);
-            }
-            if let Some(ui) = &self.ask_gork_ui {
-                self.layout_modal_view(ui.hwnd(), view.0);
-            }
-        }
+        self.push_ask_gork_state();
     }
 
     fn close_ask_gork_view(&mut self) {
@@ -2262,6 +2336,22 @@ impl App {
         let Some(&vault_index) = self.password_match_indices.get(selected) else {
             return;
         };
+        let active_url = self
+            .session
+            .active_tab()
+            .map(|tab| tab.url.clone())
+            .unwrap_or_default();
+        let Some(expected_origin) = normalized_https_origin(&active_url) else {
+            return;
+        };
+        let entry_origin = self.passwords_vault.as_ref().and_then(|vault| {
+            vault
+                .credential_at(vault_index)
+                .and_then(|entry| normalized_https_origin(&entry.url))
+        });
+        if entry_origin.as_deref() != Some(expected_origin.as_str()) {
+            return;
+        }
         let code = self.passwords_vault.as_ref().and_then(|vault| {
             vault.credential_at(vault_index).and_then(|entry| {
                 let now = SystemTime::now()
@@ -2274,14 +2364,14 @@ impl App {
         let Some(code) = code else {
             return;
         };
-        let active_url = self
+        let live_url = self
             .session
             .active_tab()
             .map(|tab| tab.url.clone())
             .unwrap_or_default();
-        let Some(expected_origin) = normalized_https_origin(&active_url) else {
+        if normalized_https_origin(&live_url).as_deref() != Some(expected_origin.as_str()) {
             return;
-        };
+        }
         if let (Some(backend), Some(view)) = (&self.backend, self.active_view()) {
             let _ = backend.autofill_totp(view.0, &code, &expected_origin);
         }
@@ -2338,11 +2428,12 @@ impl App {
         }
     }
 
-    fn handle_login_message(&mut self, body: &str) {
+    fn handle_login_message(&mut self, native_origin: &str, body: &str) {
         if !self.persistence.may_prompt_save_login() {
             return;
         }
-        let Some(submission) = gork_core_types::save_login::parse_login_message(body) else {
+        let Some(submission) = gork_core_types::bind_native_login_origin(body, native_origin)
+        else {
             return;
         };
         let saved = self
@@ -2519,6 +2610,7 @@ impl App {
             let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
                 hwnd: self.hwnd,
                 tab_id: AtomicU64::new(GLANCE_CALLBACK_TAB_ID),
+                view: AtomicUsize::new(0),
             }));
             self.pip_ctx = ctx;
             let callbacks = GorkViewCallbacks {
@@ -2527,9 +2619,18 @@ impl App {
                 on_loading_changed: Some(on_loading_changed),
                 user: ctx as *mut _,
             };
-            if let Ok(view) =
-                unsafe { backend.create_view(pip.hwnd.0 as *mut _, &url, Some(&callbacks)) }
-            {
+            let container = source
+                .and_then(|id| self.session.tab(id).map(|tab| tab.container_id.clone()))
+                .unwrap_or_else(|| "personal".into());
+            if let Ok(view) = unsafe {
+                backend.create_view_ex(
+                    pip.hwnd.0 as *mut _,
+                    &url,
+                    Some(&callbacks),
+                    &container,
+                    self.persistence.private_window,
+                )
+            } {
                 backend.resize_view(
                     view,
                     content_rect_to_view(
@@ -2542,6 +2643,11 @@ impl App {
                         96,
                     ),
                 );
+                unsafe {
+                    (*self.pip_ctx)
+                        .view
+                        .store(view.as_raw() as usize, Ordering::SeqCst);
+                }
                 self.pip_view = Some(ViewHandleWrap(view));
             }
         }
@@ -2754,7 +2860,7 @@ impl App {
         }
         let persist = !existed || payload.state != 0;
         self.downloads.upsert(record);
-        if persist && self.persistence.may_write_downloads() {
+        if persist && !self.persistence.private_window {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
         if let Some(ui) = &self.downloads_ui {
@@ -2775,7 +2881,9 @@ impl App {
                 if let Some(item) = self.downloads.get_mut(id) {
                     item.cancel();
                 }
-                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                if !self.persistence.private_window {
+                    crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                }
             }
             crate::downloads_popup::DownloadUiAction::Open(path) => {
                 open_download_path(&path, false);
@@ -2785,11 +2893,15 @@ impl App {
             }
             crate::downloads_popup::DownloadUiAction::Remove(id) => {
                 self.downloads.remove(id);
-                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                if !self.persistence.private_window {
+                    crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                }
             }
             crate::downloads_popup::DownloadUiAction::ClearCompleted => {
                 self.downloads.clear_completed();
-                crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                if !self.persistence.private_window {
+                    crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+                }
             }
         }
         if let Some(ui) = &self.downloads_ui {
@@ -2903,6 +3015,7 @@ impl App {
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
             tab_id: AtomicU64::new(GLANCE_CALLBACK_TAB_ID),
+            view: AtomicUsize::new(0),
         }));
         self.glance_ctx = ctx;
         let callbacks = GorkViewCallbacks {
@@ -2913,10 +3026,34 @@ impl App {
         };
         let created = {
             let backend = self.backend.as_ref().expect("backend");
-            unsafe { backend.create_view(self.hwnd.0 as *mut _, url, Some(&callbacks)) }
+            let container = self
+                .session
+                .glance
+                .as_ref()
+                .map(|glance| glance.container_id.clone())
+                .or_else(|| {
+                    self.session
+                        .active_tab()
+                        .map(|tab| tab.container_id.clone())
+                })
+                .unwrap_or_else(|| "personal".into());
+            unsafe {
+                backend.create_view_ex(
+                    self.hwnd.0 as *mut _,
+                    url,
+                    Some(&callbacks),
+                    &container,
+                    self.persistence.private_window,
+                )
+            }
         };
         match created {
             Ok(view) => {
+                unsafe {
+                    (*self.glance_ctx)
+                        .view
+                        .store(view.as_raw() as usize, Ordering::SeqCst);
+                }
                 self.glance_view = Some(ViewHandleWrap(view));
                 Ok(())
             }
@@ -3299,6 +3436,7 @@ impl App {
         let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
             hwnd: self.hwnd,
             tab_id: AtomicU64::new(ASK_GORK_CALLBACK_TAB_ID),
+            view: AtomicUsize::new(0),
         }));
         self.grok_ctx = ctx;
         let callbacks = GorkViewCallbacks {
@@ -3313,6 +3451,11 @@ impl App {
         };
         match created {
             Ok(view) => {
+                unsafe {
+                    (*self.grok_ctx)
+                        .view
+                        .store(view.as_raw() as usize, Ordering::SeqCst);
+                }
                 self.grok_view = Some(ViewHandleWrap(view));
             }
             Err(_) => self.drop_grok_ctx(),
@@ -3624,7 +3767,9 @@ impl App {
                 }
                 5206 => {
                     let index = self.session.active_workspace;
+                    let doomed: Vec<TabId> = self.session.tabs.iter().map(|tab| tab.id).collect();
                     if self.session.delete_workspace(index) {
+                        self.ask_memory.clear_tabs(doomed);
                         self.destroy_all_views();
                         self.activate_current_tab();
                     }
@@ -4534,7 +4679,7 @@ impl App {
         if let Some(ui) = self.downloads_ui.take() {
             ui.close();
         }
-        if self.persistence.may_write_downloads() {
+        if !self.persistence.private_window {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
         self.close_pip();
@@ -4579,12 +4724,14 @@ impl App {
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.begin_shutdown();
         let saved = self.persist_session();
-        if saved {
+        if saved && !self.persistence.private_window {
             clear_crash_marker(&self.user_data_dir);
         }
-        let _ = self
-            .settings
-            .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+        if !self.persistence.private_window {
+            let _ = self
+                .settings
+                .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
+        }
     }
 
     fn focus_omnibar(&mut self) {
@@ -4656,6 +4803,8 @@ const ACCEL_UNSPLIT: u16 = 2038;
 const ACCEL_FIND_NEXT: u16 = 2031;
 const ACCEL_FIND_PREV: u16 = 2032;
 const ACCEL_WS_1: u16 = 2041;
+const ACCEL_PRIVATE: u16 = 2042;
+const ACCEL_ASK_SELECTION: u16 = 2043;
 
 unsafe fn create_accelerators() -> HACCEL {
     let entries = [
@@ -4909,6 +5058,16 @@ unsafe fn create_accelerators() -> HACCEL {
             key: VK_U.0,
             cmd: ACCEL_UNSPLIT,
         },
+        ACCEL {
+            fVirt: FVIRTKEY | FCONTROL | FSHIFT,
+            key: VK_N.0,
+            cmd: ACCEL_PRIVATE,
+        },
+        ACCEL {
+            fVirt: FVIRTKEY | FALT,
+            key: VK_G.0,
+            cmd: ACCEL_ASK_SELECTION,
+        },
     ];
     CreateAcceleratorTableW(&entries).unwrap_or_default()
 }
@@ -4995,6 +5154,8 @@ impl App {
                 self.session.unsplit();
                 self.activate_current_tab();
             }
+            ACCEL_PRIVATE => self.open_private_window(),
+            ACCEL_ASK_SELECTION => self.ask_gork_about_selection(),
             ACCEL_FIND_NEXT => {
                 if self.find_bar.is_some() {
                     self.run_find(true);
@@ -5746,7 +5907,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_URL_CHANGED => {
             if lparam.0 != 0 {
                 let payload = Box::from_raw(lparam.0 as *mut NavTextPayload);
-                app.apply_live_url(TabId(payload.tab_id), &payload.text);
+                app.apply_live_url(TabId(payload.tab_id), payload.view, &payload.text);
             }
             LRESULT(0)
         }
@@ -5882,8 +6043,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PHASE10_LOGIN => {
             if lparam.0 != 0 {
-                let body = unsafe { *Box::from_raw(lparam.0 as *mut String) };
-                app.handle_login_message(&body);
+                let payload = unsafe { *Box::from_raw(lparam.0 as *mut LoginCapturePayload) };
+                app.handle_login_message(&payload.origin, &payload.body);
             }
             LRESULT(0)
         }
@@ -5997,6 +6158,7 @@ unsafe fn post_nav_text(user: *mut std::ffi::c_void, text: *const std::ffi::c_ch
     }
     let payload = Box::new(NavTextPayload {
         tab_id: ctx.tab_id.load(Ordering::SeqCst),
+        view: ctx.view.load(Ordering::SeqCst),
         text: copied,
     });
     let raw = Box::into_raw(payload);
@@ -6020,26 +6182,41 @@ unsafe extern "C" fn on_title_changed(user: *mut std::ffi::c_void, title: *const
     post_nav_text(user, title, WM_TITLE_CHANGED);
 }
 
+unsafe extern "C" fn ignore_js_result(
+    _user: *mut std::ffi::c_void,
+    _view: *mut std::ffi::c_void,
+    _text: *const std::ffi::c_char,
+) {
+}
+
 unsafe extern "C" fn on_script_message(
     user: *mut std::ffi::c_void,
     _view: *mut std::ffi::c_void,
     _name: *const std::ffi::c_char,
     body: *const std::ffi::c_char,
 ) {
+    let _ = _view;
     if user.is_null() || body.is_null() {
         return;
     }
     let ctx = &*(user as *const Phase10Ctx);
+    if _name.is_null() {
+        return;
+    }
+    let origin = std::ffi::CStr::from_ptr(_name)
+        .to_string_lossy()
+        .into_owned();
     let text = std::ffi::CStr::from_ptr(body)
         .to_string_lossy()
         .into_owned();
-    let boxed = Box::into_raw(Box::new(text));
+    let boxed = Box::into_raw(Box::new(LoginCapturePayload { origin, body: text }));
     let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
         ctx.hwnd,
         WM_PHASE10_LOGIN,
         WPARAM(0),
         LPARAM(boxed as isize),
     );
+    let _ = _view;
 }
 
 unsafe extern "C" fn on_js_selection(

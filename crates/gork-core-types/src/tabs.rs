@@ -300,14 +300,21 @@ impl SplitPair {
 pub struct GlancePreview {
     pub url: String,
     pub title: String,
+    pub container_id: String,
 }
 
 impl GlancePreview {
     pub fn open(url: impl Into<String>) -> Self {
+        Self::open_in(url, crate::containers::DEFAULT_CONTAINER_ID)
+    }
+
+    pub fn open_in(url: impl Into<String>, container_id: &str) -> Self {
         let url = url.into();
         Self {
             title: url.clone(),
             url,
+            container_id: crate::containers::sanitize_container_id(container_id)
+                .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string()),
         }
     }
 
@@ -1345,7 +1352,11 @@ impl BrowserSession {
         if !GlancePreview::url_allowed(&url) {
             return;
         }
-        self.glance = Some(GlancePreview::open(url));
+        let container = self
+            .active_tab()
+            .map(|tab| tab.container_id.clone())
+            .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string());
+        self.glance = Some(GlancePreview::open_in(url, &container));
     }
 
     pub fn dismiss_glance(&mut self) -> Option<GlancePreview> {
@@ -1360,6 +1371,7 @@ impl BrowserSession {
         self.next_id += 1;
         let mut tab = Tab::new(id, glance.url);
         tab.title = glance.title;
+        tab.container_id = glance.container_id;
         self.tabs.push(tab);
         self.active = Some(id);
         self.sync_split_with_active();

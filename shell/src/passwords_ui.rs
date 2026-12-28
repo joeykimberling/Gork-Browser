@@ -35,6 +35,8 @@ const EMPTY_HEIGHT_DIP: i32 = 88;
 pub const WM_PASSWORDS_CLOSED: u32 = 0x8012;
 pub const WM_PASSWORDS_SELECT: u32 = 0x8013;
 pub const WM_PASSWORDS_MOVE: u32 = 0x8014;
+pub const WM_PASSWORDS_COPY_TOTP: u32 = 0x8068;
+pub const WM_PASSWORDS_AUTOFILL_TOTP: u32 = 0x8069;
 
 pub struct PasswordsDropdown {
     pub hwnd: HWND,
@@ -261,7 +263,14 @@ unsafe fn paint(hwnd: HWND) {
                 } else {
                     let _ = SetTextColor(hdc, glass_secondary_text(&theme));
                 }
-                let label = format!("{}   {}   {}", row.username, row.site_label, row.source);
+                let label = if row.totp_code.is_empty() {
+                    format!("{}   {}   {}", row.username, row.site_label, row.source)
+                } else {
+                    format!(
+                        "{}   {}   TOTP {} ({}s)  Copy TOTP  Autofill TOTP",
+                        row.username, row.site_label, row.totp_code, row.totp_remaining
+                    )
+                };
                 let mut wide = crate::winutil::wide(&label);
                 if wide.last() == Some(&0) {
                     wide.pop();
@@ -321,10 +330,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let dpi = GetDpiForWindow(hwnd);
             if let Some(state) = dropdown_state(hwnd) {
                 if let Some(index) = row_index_at(y, dpi, state.snapshot.rows.len()) {
-                    post_parent(hwnd, WM_PASSWORDS_SELECT, index);
+                    let mut client = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut client);
+                    if !state.snapshot.rows[index].totp_code.is_empty()
+                        && x > client.right - scale(150, dpi)
+                    {
+                        if x > client.right - scale(78, dpi) {
+                            post_parent(hwnd, WM_PASSWORDS_AUTOFILL_TOTP, index);
+                        } else {
+                            post_parent(hwnd, WM_PASSWORDS_COPY_TOTP, index);
+                        }
+                    } else {
+                        post_parent(hwnd, WM_PASSWORDS_SELECT, index);
+                    }
                 }
             }
             LRESULT(0)

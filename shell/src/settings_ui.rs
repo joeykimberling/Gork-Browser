@@ -95,6 +95,23 @@ impl SettingsWindow {
     }
 }
 
+fn totp_live_label(user_data_dir: &Path) -> String {
+    let Ok(vault) = PasswordVault::open(user_data_dir) else {
+        return String::new();
+    };
+    let Some(entry) = vault.credential_at(0) else {
+        return "No vault entries yet.".into();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match gork_core_types::totp_now(entry.totp_material(), now) {
+        Some(code) => format!("TOTP {} · {}s remaining", code.code, code.remaining_secs),
+        None => "Add an otpauth:// or Base32 secret to enable TOTP.".into(),
+    }
+}
+
 pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool) -> String {
     let apple = detect_apple_passwords();
     let count = PasswordVault::open(user_data_dir)
@@ -107,7 +124,7 @@ pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool)
         AppearanceMode::Light => "light",
     };
     format!(
-        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},status:{status}}};",
+        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},ask:{ask},totpLive:{totpLive},status:{status}}};",
         dark = if dark { "true" } else { "false" },
         adblock = if settings.adblock_enabled { "true" } else { "false" },
         compact = if settings.compact_mode { "true" } else { "false" },
@@ -120,6 +137,8 @@ pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool)
         } else {
             settings.adblock_list_url.as_str()
         }),
+        ask = js_string(&settings.ask_gork_endpoint),
+        totpLive = js_string(&totp_live_label(user_data_dir)),
         status = js_string(&format!(
             "Local list loaded ({rules} domains). {} · {count} imported vault entries",
             apple.label()
@@ -152,6 +171,15 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                 let token = query_get(pairs, "token").to_string();
                 state.settings.feedback_webhook_token = token.clone();
                 state.settings.adblock_list_url = query_get(pairs, "list").to_string();
+                state.settings.ask_gork_endpoint = query_get(pairs, "ask").to_string();
+                let totp = query_get(pairs, "totp");
+                if !totp.trim().is_empty() {
+                    if let Ok(mut vault) = PasswordVault::open(&state.user_data_dir) {
+                        if vault.count() > 0 {
+                            let _ = vault.set_totp_secret(0, totp);
+                        }
+                    }
+                }
                 store_token(&state.user_data_dir, &token);
                 let path = BrowserSettings::settings_path(&state.user_data_dir);
                 let _ = state.settings.save_to_path(&path);

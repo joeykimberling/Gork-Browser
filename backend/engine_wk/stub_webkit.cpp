@@ -277,8 +277,21 @@ GorkHwnd engine_create_native_view(
     const char* url,
     const GorkViewCallbacks* callbacks)
 {
+    return engine_create_native_view_ex(engine, parent, url, callbacks, "personal", engine ? engine->private_mode : 0);
+}
+
+GorkHwnd engine_create_native_view_ex(
+    GorkEngine* engine,
+    GorkHwnd parent,
+    const char* url,
+    const GorkViewCallbacks* callbacks,
+    const char* container_id,
+    int private_mode)
+{
     EngineView view;
     view.parent = parent;
+    view.container_id = container_id && container_id[0] ? container_id : "personal";
+    view.private_mode = private_mode != 0 || (engine && engine->private_mode);
     const char* requested = url ? url : "about:blank";
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
@@ -572,6 +585,8 @@ GorkHwnd engine_wake_native_view(GorkEngine* engine, GorkHwnd view)
             return view;
         if (!it->second.sleeping)
             return view;
+        // The stub keeps the same view record, so container_id and private_mode
+        // stay attached to the sleeping tab and are not reset to Personal.
         it->second.sleeping = false;
         url = it->second.url;
 #if defined(_WIN32)
@@ -953,4 +968,56 @@ int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view)
     if (cb)
         cb(user, view, audible ? 1 : 0, muted ? 1 : 0);
     return audible ? 1 : 0;
+}
+
+void engine_set_private_mode(GorkEngine* engine, int private_mode)
+{
+    if (engine)
+        engine->private_mode = private_mode ? 1 : 0;
+}
+
+int engine_evaluate_javascript_async(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* script_utf8,
+    GorkEngineJsResultFn callback,
+    void* user)
+{
+    if (!engine || !view || !script_utf8 || !callback)
+        return 0;
+    const char* result = "";
+    if (std::strstr(script_utf8, "getSelection"))
+        result = "stub selection";
+    callback(user, view, result);
+    return 1;
+}
+
+void engine_set_script_message_callback(
+    GorkEngine* engine,
+    GorkEngineScriptMessageFn callback,
+    void* user)
+{
+    if (!engine)
+        return;
+    engine->script_message_cb = callback;
+    engine->script_message_user = user;
+}
+
+void engine_set_login_capture_enabled(GorkEngine* engine, int enabled)
+{
+    if (engine)
+        engine->login_capture_enabled = enabled ? 1 : 0;
+}
+
+int engine_autofill_totp(
+    GorkEngine* engine,
+    GorkHwnd view,
+    const char* code_utf8,
+    const char* expected_origin_utf8)
+{
+    (void)engine;
+    (void)view;
+    (void)code_utf8;
+    (void)expected_origin_utf8;
+    return 1;
 }

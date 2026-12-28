@@ -34,6 +34,11 @@ pub enum PaletteAction {
     CreateWorkspace,
     RenameWorkspace,
     JumpTab { tab_id: u64, workspace_index: usize },
+    NewPersonalTab,
+    NewWorkTab,
+    NewShoppingTab,
+    NewPrivateWindow,
+    AskGorkAboutSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +160,26 @@ fn command(title: &str, subtitle: &str, action: PaletteAction) -> PaletteItem {
 pub fn palette_items(session: &BrowserSession) -> Vec<PaletteItem> {
     let mut items = vec![
         command("New Tab", "Ctrl+T", PaletteAction::NewTab),
+        command(
+            "New Personal Tab",
+            "Open a tab in the Personal container",
+            PaletteAction::NewPersonalTab,
+        ),
+        command(
+            "New Work Tab",
+            "Open a tab in the Work container",
+            PaletteAction::NewWorkTab,
+        ),
+        command(
+            "New Shopping Tab",
+            "Open a tab in the Shopping container",
+            PaletteAction::NewShoppingTab,
+        ),
+        command(
+            "New Private Window",
+            "Ctrl+Shift+N",
+            PaletteAction::NewPrivateWindow,
+        ),
         command("Close Tab", "Ctrl+W", PaletteAction::CloseTab),
         command(
             "Reopen Closed Tab",
@@ -210,6 +235,11 @@ pub fn palette_items(session: &BrowserSession) -> Vec<PaletteItem> {
             PaletteAction::OpenSettings,
         ),
         command("Ask Gork", "Ctrl+Shift+A", PaletteAction::AskGork),
+        command(
+            "Ask Gork about selection",
+            "Alt+G",
+            PaletteAction::AskGorkAboutSelection,
+        ),
         command("Send Feedback", "Ctrl+Shift+F", PaletteAction::SendFeedback),
         command(
             "Mute/Unmute Active Tab",

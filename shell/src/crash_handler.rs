@@ -9,8 +9,9 @@ use windows::Win32::System::Diagnostics::Debug::{
 static DUMP_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static USER_DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static QA_MODE: Mutex<bool> = Mutex::new(false);
+static PRIVATE_WINDOW: Mutex<bool> = Mutex::new(false);
 
-pub fn install(dump_dir: PathBuf, user_data_dir: PathBuf, qa_mode: bool) {
+pub fn install(dump_dir: PathBuf, user_data_dir: PathBuf, qa_mode: bool, private_window: bool) {
     if let Ok(mut slot) = DUMP_DIR.lock() {
         *slot = Some(dump_dir);
     }
@@ -19,6 +20,9 @@ pub fn install(dump_dir: PathBuf, user_data_dir: PathBuf, qa_mode: bool) {
     }
     if let Ok(mut slot) = QA_MODE.lock() {
         *slot = qa_mode;
+    }
+    if let Ok(mut slot) = PRIVATE_WINDOW.lock() {
+        *slot = private_window;
     }
     unsafe {
         SetUnhandledExceptionFilter(Some(filter));
@@ -37,15 +41,18 @@ pub fn write_dump_now(module: &str, stack: &str) {
         .and_then(|g| g.clone())
         .unwrap_or_else(|| PathBuf::from("."));
     let _ = std::fs::create_dir_all(&dir);
-    write_crash_metadata(
-        &user_dir,
-        &CrashMetadata {
-            timestamp: utc_iso8601_now(),
-            faulting_module: module.to_string(),
-            stack_summary: stack.to_string(),
-        },
-    );
-    let _ = std::fs::write(user_dir.join("session.crash"), b"crashed");
+    let private_window = PRIVATE_WINDOW.lock().ok().map(|g| *g).unwrap_or(false);
+    if !private_window {
+        write_crash_metadata(
+            &user_dir,
+            &CrashMetadata {
+                timestamp: utc_iso8601_now(),
+                faulting_module: module.to_string(),
+                stack_summary: stack.to_string(),
+            },
+        );
+        let _ = std::fs::write(user_dir.join("session.crash"), b"crashed");
+    }
     #[cfg(windows)]
     {
         let dump_path = dir.join("gork-crash.dmp");

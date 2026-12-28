@@ -13,11 +13,15 @@ fn dropdown_keyboard_selection_and_https_gate() {
             username: "ada".into(),
             site_label: "Example".into(),
             source: "Apple Passwords CSV".into(),
+            totp_code: String::new(),
+            totp_remaining: 0,
         },
         PasswordDropdownRow {
             username: "grace".into(),
             site_label: "Example".into(),
             source: "iCloud for Windows".into(),
+            totp_code: String::new(),
+            totp_remaining: 0,
         },
     ];
     let mut state = PasswordDropdownState::open_for_url("https://example.com/login", rows.clone());

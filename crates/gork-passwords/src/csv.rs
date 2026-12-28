@@ -52,6 +52,7 @@ pub fn parse_apple_passwords_csv(input: &str) -> Result<Vec<Credential>, CsvImpo
                 .unwrap_or("")
                 .trim()
                 .to_string(),
+            totp_secret: String::new(),
         });
     }
     Ok(out)

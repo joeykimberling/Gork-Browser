@@ -39,6 +39,11 @@
     <input type="password" id="token" autocomplete="off">
     <div class="muted">Adblock list URL (fetched only when you click Refresh)</div>
     <input type="text" id="list" autocomplete="off">
+    <div class="muted">Ask Gork endpoint (contacted only when you submit)</div>
+    <input type="text" id="ask" autocomplete="off">
+    <div class="muted">Passwords · TOTP secret for first vault entry (otpauth:// or Base32)</div>
+    <input type="text" id="totp" autocomplete="off">
+    <p class="muted" id="totp-live"></p>
     <div class="actions">
       <button id="refresh">Refresh Adblock List</button>
       <button id="import">Import Apple Passwords CSV</button>
@@ -70,6 +75,11 @@
     webhook.value = state.webhook || '';
     token.value = state.token || '';
     list.value = state.list || '';
+    const ask = document.getElementById('ask');
+    const totp = document.getElementById('totp');
+    ask.value = state.ask || '';
+    totp.value = '';
+    document.getElementById('totp-live').textContent = state.totpLive || '';
     status.textContent = state.status || '';
     document.querySelectorAll('#theme button').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.theme === (state.theme || 'system'));
@@ -93,7 +103,9 @@
         theme,
         webhook: webhook.value,
         token: token.value,
-        list: list.value
+        list: list.value,
+        ask: ask.value,
+        totp: totp.value
       });
       go('save?' + q.toString());
     };

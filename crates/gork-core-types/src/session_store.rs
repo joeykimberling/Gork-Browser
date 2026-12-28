@@ -26,6 +26,12 @@ pub struct SessionTabRecord {
     pub unloaded: bool,
     #[serde(default = "default_zoom")]
     pub zoom: u16,
+    #[serde(default = "default_container_id")]
+    pub container_id: String,
+}
+
+fn default_container_id() -> String {
+    crate::containers::DEFAULT_CONTAINER_ID.to_string()
 }
 
 fn default_zoom() -> u16 {
@@ -222,6 +228,8 @@ fn tab_record(tab: &Tab) -> SessionTabRecord {
         pinned_url: tab.pinned_url.clone(),
         unloaded: tab.sleeping,
         zoom: (tab.zoom * 100.0).round().clamp(50.0, 300.0) as u16,
+        container_id: crate::containers::sanitize_container_id(&tab.container_id)
+            .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string()),
     }
 }
 
@@ -289,6 +297,8 @@ fn restore_tab(record: &SessionTabRecord, fallback_id: u64) -> Tab {
     });
     tab.sleeping = record.unloaded;
     tab.zoom = crate::tabs::clamp_zoom(f64::from(record.zoom) / 100.0);
+    tab.container_id = crate::containers::sanitize_container_id(&record.container_id)
+        .unwrap_or_else(|| crate::containers::DEFAULT_CONTAINER_ID.to_string());
     tab
 }
 

@@ -53,14 +53,9 @@ pub fn settings_page_url(user_data_dir: &Path, boot_js: &str) -> String {
     file_url(&path)
 }
 
-pub fn ask_gork_page_url(user_data_dir: &Path, boot_js: &str) -> String {
-    let dir = ui_dir(user_data_dir);
-    let html = ASK_GORK_HTML.replace(
-        "<script src=\"../liquidglass/liquid-glass.js\"></script>",
-        &format!("<script>{boot_js}</script>\n  <script src=\"../liquidglass/liquid-glass.js\"></script>"),
-    );
-    let path = dir.join("ask-gork-live.html");
-    let _ = fs::write(&path, html);
+pub fn ask_gork_page_url(user_data_dir: &Path) -> String {
+    let path = ui_dir(user_data_dir).join("ask-gork.html");
+    let _ = fs::remove_file(ui_dir(user_data_dir).join("ask-gork-live.html"));
     file_url(&path)
 }
 

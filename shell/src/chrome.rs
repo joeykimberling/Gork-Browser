@@ -82,6 +82,7 @@ pub struct ChromePainter {
     target: Option<ID2D1RenderTarget>,
     hwnd_target: Option<ID2D1HwndRenderTarget>,
     shutdown: bool,
+    pub private_window: bool,
 }
 
 impl ChromePainter {
@@ -95,6 +96,7 @@ impl ChromePainter {
                 target: None,
                 hwnd_target: None,
                 shutdown: false,
+                private_window: false,
             })
         }
     }
@@ -311,6 +313,7 @@ impl ChromePainter {
         self.paint_action_pill(target, chrome, theme, metrics, dpi, hover)?;
         self.paint_omnibar(
             target,
+            session,
             chrome,
             theme,
             metrics,
@@ -484,6 +487,7 @@ impl ChromePainter {
     unsafe fn paint_omnibar(
         &self,
         target: &ID2D1RenderTarget,
+        session: &BrowserSession,
         chrome: ChromeLayout,
         theme: &Theme,
         metrics: WindowMetrics,
@@ -531,6 +535,32 @@ impl ChromePainter {
                 false,
             )?;
         }
+        let badge = if self.private_window {
+            "Private".to_string()
+        } else {
+            session
+                .active_tab()
+                .map(|tab| {
+                    gork_core_types::containers::ContainerStore::default()
+                        .display_name(&tab.container_id)
+                })
+                .unwrap_or_else(|| "Personal".into())
+        };
+        draw_text_single_line(
+            &self.dwrite,
+            target,
+            &badge,
+            rect(
+                scale(omni.right() - 78, dpi) as f32,
+                scale(omni.y, dpi) as f32,
+                scale(omni.right() - 22, dpi) as f32,
+                scale(omni.bottom(), dpi) as f32,
+            ),
+            colorref(theme.accent, 0.9),
+            10.0,
+            TypeWeight::Medium,
+            false,
+        )?;
         self.stroke_split(
             target,
             scale(omni.right() - 16, dpi) as f32,
@@ -611,6 +641,23 @@ impl ChromePainter {
             TypeWeight::Medium,
             false,
         )?;
+        if self.private_window {
+            draw_text(
+                &self.dwrite,
+                target,
+                "Private",
+                rect(
+                    scale(label.right() - 62, dpi) as f32,
+                    scale(label.y - tab_scroll, dpi) as f32,
+                    scale(label.right(), dpi) as f32,
+                    scale(label.bottom() - tab_scroll, dpi) as f32,
+                ),
+                colorref(theme.accent_bright, 0.96),
+                11.0,
+                TypeWeight::Medium,
+                false,
+            )?;
+        }
 
         let footer_top = if session.media_tab.is_some() {
             chrome.media_player_rect(metrics, true).y
@@ -731,6 +778,17 @@ impl ChromePainter {
                                 1.0,
                             ),
                             rgb_u8(255, 255, 255, 0.38),
+                        );
+                    }
+                    if let Some(tab) = tab {
+                        let (r, g, b) = gork_core_types::containers::ContainerStore::default()
+                            .color_for(&tab.container_id);
+                        self.fill_ellipse(
+                            target,
+                            scale(row.x + 14, dpi) as f32,
+                            scale(row.y + row.height / 2, dpi) as f32,
+                            scale(3, dpi) as f32,
+                            rgb_u8(r, g, b, 0.95),
                         );
                     }
                     draw_text(

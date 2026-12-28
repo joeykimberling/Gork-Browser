@@ -29,6 +29,8 @@ gork_engine_wk.dll        WebKit2 C API plugin (WKViewCreate child HWND)
 - `Ctrl+Shift+P` opens the Passwords autofill dropdown; `Esc` closes it
 - `Ctrl+Alt+F` creates a tab folder from the active tab
 - `Ctrl+Shift+A` opens Ask Gork; `Esc` dismisses the dropdown
+- `Ctrl+Shift+N` opens a Private Window; `Alt+G` asks Gork about the current selection
+- Named containers (`Personal`, `Work`, `Shopping`) isolate cookies and storage; Private Windows keep website data in memory only
 - Official `gork-browser.ico` is embedded in `gork-browser.exe`
 
 ## Layout

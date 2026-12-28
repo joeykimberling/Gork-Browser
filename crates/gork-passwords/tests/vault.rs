@@ -113,6 +113,7 @@ fn credential_debug_never_prints_password() {
         password: "leak-me-now".into(),
         notes: "do-not-log-notes".into(),
         otp_auth: "otpauth://totp/x?secret=OTPLEAK".into(),
+        totp_secret: String::new(),
     };
     let rendered = format!("{entry:?}");
     assert!(!rendered.contains("leak-me-now"));

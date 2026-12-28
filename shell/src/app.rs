@@ -844,7 +844,16 @@ impl App {
                     qa_mode: self.args.qa_mode,
                     initial_url: self.session.active_tab().map(|t| t.url.clone()),
                 };
-                match lib.create(&config) {
+                // Keep the library in its final App slot before Backend records
+                // pointers into it. Moving the library afterwards used to dangle
+                // those pointers and crash on the next engine call.
+                self.backend_lib = Some(lib);
+                let created = self
+                    .backend_lib
+                    .as_ref()
+                    .map(|lib| lib.create(&config))
+                    .unwrap_or(Err(gork_backend::BackendError::CreateFailed));
+                match created {
                     Ok(backend) => {
                         let url = self
                             .session
@@ -870,7 +879,6 @@ impl App {
                     }
                     Err(err) => self.report_backend_error(&err.to_string()),
                 }
-                self.backend_lib = Some(lib);
             }
             Err(err) => self.report_backend_error(&err.to_string()),
         }
@@ -5636,6 +5644,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         return LRESULT(0);
     }
     if msg == WM_DESTROY {
+        let registered = BROWSER_WINDOWS.with(|windows| {
+            windows
+                .borrow()
+                .iter()
+                .any(|(bits, _)| *bits == hwnd.0 as isize)
+        });
+        if !registered {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         if let Some(app) = app_mut(hwnd) {
             app.shutdown();
             app.painter.begin_shutdown();

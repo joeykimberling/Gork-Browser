@@ -81,6 +81,10 @@ fn shortcuts_detect_conflicts_and_reset_defaults() {
         store.chord_for(ShortcutCommand::History).unwrap().label(),
         "Ctrl+H"
     );
+    assert_eq!(
+        store.chord_for(ShortcutCommand::Feedback).unwrap().label(),
+        "Ctrl+Shift+F"
+    );
     let err = store
         .try_bind(
             ShortcutCommand::History,

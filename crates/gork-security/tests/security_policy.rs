@@ -8,11 +8,11 @@ use gork_security::{
     format_zone_identifier, html_has_strict_csp, https_fallback_html, https_first_exempt_host,
     https_http_fallback_allowed, inject_strict_csp, is_risky_download, motw_should_apply,
     navigation_decision, parse_permission_event, parse_sts_header, permission_prompt_html,
-    popup_allowed, rewrite_http_to_https, sanitize_motw_url, tls_interstitial_html,
-    upgrade_http_url, ClientCertFilter, ClientCertInfo, ClientCertSessionCache,
-    CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession, NavigationDecision,
-    NavigationRequest, PermissionDecision, PermissionKind, PermissionStore, PopupDecision,
-    CLIENT_AUTH_EKU,
+    popup_allowed, reuse_cached_client_certificate, rewrite_http_to_https, sanitize_motw_url,
+    tls_interstitial_html, upgrade_http_url, ClientCertFilter, ClientCertInfo,
+    ClientCertSessionCache, CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession,
+    NavigationDecision, NavigationRequest, PermissionDecision, PermissionKind, PermissionStore,
+    PopupDecision, CLIENT_AUTH_EKU,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -219,6 +219,7 @@ fn client_cert_filter_checks_dates_eku_key_and_dn() {
         now_unix: 1_500,
         issuer_dn: Some("CN=DOD ID CA-59".into()),
         subject_dn: Some("Jane Doe".into()),
+        issuer_hints: Vec::new(),
     };
     assert!(cert_matches_request(&cert, &ok));
 
@@ -299,6 +300,89 @@ fn client_cert_selection_matches_sha1_thumbprint() {
     let picked = cert_by_thumbprint(&filtered, "DDEEFF").expect("thumbprint match");
     assert_eq!(picked.subject_cn, "Other");
     assert!(cert_by_thumbprint(&filtered, "missing").is_none());
+}
+
+#[test]
+fn client_cert_filter_matches_any_server_ca_issuer_hint() {
+    let cert = sample_cert();
+    assert!(cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["CN=Unrelated CA".into(), "CN=DOD ID CA-59".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
+    assert!(!cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["CN=Unrelated CA".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
+}
+
+#[test]
+fn client_cert_filter_matches_openssl_oneline_dod_issuer_dn() {
+    let mut cert = sample_cert();
+    cert.issuer_dn = "C=US, O=U.S. Government, OU=DoD, OU=PKI, CN=DOD ID CA-59".into();
+    cert.issuer_cn = "DOD ID CA-59".into();
+    assert!(cert_matches_request(
+        &cert,
+        &ClientCertFilter {
+            now_unix: 1_500,
+            issuer_hints: vec!["/C=US/O=U.S. Government/OU=DoD/OU=PKI/CN=DOD ID CA-59".into()],
+            ..ClientCertFilter::default()
+        }
+    ));
+}
+
+#[test]
+fn client_cert_session_cache_forget_clears_one_origin() {
+    let mut cache = ClientCertSessionCache::default();
+    cache.remember(
+        "marine.example",
+        "aabbccddeeff00112233445566778899aabbccdd",
+        false,
+    );
+    cache.forget("marine.example", false);
+    assert_eq!(cache.lookup("marine.example", false), None);
+}
+
+#[test]
+fn cached_client_cert_is_reused_once_then_forgotten_on_rechallenge() {
+    let mut cache = ClientCertSessionCache::default();
+    let mut attempted = std::collections::HashSet::new();
+    cache.remember(
+        "https://marine.example",
+        "aabbccddeeff00112233445566778899aabbccdd",
+        false,
+    );
+    assert_eq!(
+        reuse_cached_client_certificate(
+            &mut cache,
+            &mut attempted,
+            "https://marine.example",
+            false
+        )
+        .as_deref(),
+        Some("aabbccddeeff00112233445566778899aabbccdd")
+    );
+    assert_eq!(
+        cache.lookup("https://marine.example", false),
+        Some("aabbccddeeff00112233445566778899aabbccdd")
+    );
+    assert_eq!(
+        reuse_cached_client_certificate(
+            &mut cache,
+            &mut attempted,
+            "https://marine.example",
+            false
+        ),
+        None
+    );
+    assert_eq!(cache.lookup("https://marine.example", false), None);
 }
 
 #[test]

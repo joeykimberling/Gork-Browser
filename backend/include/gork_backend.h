@@ -213,6 +213,7 @@ GORK_API int gork_backend_load_html(
     const char* base_url_utf8);
 GORK_API void gork_backend_allow_http_host(GorkBackend* backend, const char* host_utf8);
 GORK_API void gork_backend_clear_http_hosts(GorkBackend* backend);
+GORK_API int gork_backend_client_certificate_mtls_available(GorkBackend* backend);
 
 /* Optional Phase 10b exports. Loaded with GetProcAddress so ABI 2 stays stable. */
 GORK_API void gork_backend_set_adblock_shield_mode(GorkBackend* backend, int mode);

@@ -797,6 +797,17 @@ void gork_backend_clear_http_hosts(GorkBackend* backend)
         fn(backend->engine);
 }
 
+int gork_backend_client_certificate_mtls_available(GorkBackend* backend)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineClientCertificateMtlsAvailable"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine);
+}
+
 void gork_backend_set_adblock_shield_mode(GorkBackend* backend, int mode)
 {
     if (!backend)

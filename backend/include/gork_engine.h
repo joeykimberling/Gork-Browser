@@ -154,6 +154,7 @@ GORK_ENGINE_API int GorkEngineLoadHtml(
     const char* base_url_utf8);
 GORK_ENGINE_API void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8);
 GORK_ENGINE_API void GorkEngineClearHttpHosts(GorkEngine* engine);
+GORK_ENGINE_API int GorkEngineClientCertificateMtlsAvailable(GorkEngine* engine);
 
 GORK_ENGINE_API void GorkEngineSetAdblockShieldMode(GorkEngine* engine, int mode);
 GORK_ENGINE_API int GorkEngineAdblockShieldMode(GorkEngine* engine);

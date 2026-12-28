@@ -97,6 +97,17 @@ struct GorkEngine {
         void* request = nullptr;
     };
     std::unordered_map<uint64_t, PendingPermissionRequest> pending_permissions;
+    struct PendingClientCertRequest {
+        GorkHwnd view = nullptr;
+        void* listener = nullptr;
+        std::string host;
+        std::string ca_issuers;
+        bool completed = false;
+        bool accepted = false;
+        std::string thumbprint;
+    };
+    std::unordered_map<uint64_t, PendingClientCertRequest> pending_client_certs;
+    int client_cert_mtls_available = 0;
     GorkEngineJsResultFn js_result_cb = nullptr;
     void* js_result_user = nullptr;
     GorkEngineScriptMessageFn script_message_cb = nullptr;
@@ -200,5 +211,6 @@ int engine_load_native_html(
     const char* base_url_utf8);
 void engine_allow_http_host(GorkEngine* engine, const char* host_utf8);
 void engine_clear_http_hosts(GorkEngine* engine);
+int engine_client_certificate_mtls_available(GorkEngine* engine);
 void engine_apply_adblock_to_view(GorkEngine* engine, GorkHwnd view);
 void engine_apply_adblock_all_views(GorkEngine* engine);

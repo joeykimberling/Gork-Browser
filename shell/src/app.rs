@@ -72,8 +72,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
     WM_NCPAINT, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE,
-    WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TRANSPARENT,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_SYSMENU, WS_TABSTOP,
+    WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::ask_gork::{
@@ -2233,23 +2234,48 @@ impl App {
     }
 
     fn handle_cert_action(&mut self, action: &str, pairs: &[(String, String)]) {
+        let crate::security_runtime::PendingSecurityUi::Certs {
+            origin,
+            certs,
+            request_id,
+            mtls_available,
+        } = self.security.pending.clone()
+        else {
+            return;
+        };
         if action == "cancel" {
+            if request_id != 0 {
+                if let Some(backend) = &self.backend {
+                    let _ = backend.security_respond(request_id, 0, "");
+                }
+            }
             self.security.pending = crate::security_runtime::PendingSecurityUi::None;
             return;
         }
         if action == "select" {
             let thumb = crate::ui_assets::query_get(pairs, "thumb");
-            let crate::security_runtime::PendingSecurityUi::Certs { origin, certs } =
-                self.security.pending.clone()
-            else {
-                return;
-            };
-            if let Some(cert) = gork_security::cert_by_thumbprint(&certs, thumb) {
+            let normalized = gork_certs::normalize_sha1_thumbprint(thumb);
+            if let (Some(thumbprint), Some(_cert)) = (
+                normalized.as_deref(),
+                normalized
+                    .as_deref()
+                    .and_then(|value| gork_security::cert_by_thumbprint(&certs, value)),
+            ) {
                 self.security.cert_cache.remember(
                     &origin,
-                    &cert.sha1,
+                    thumbprint,
                     self.persistence.private_window,
                 );
+                if request_id != 0 {
+                    if let Some(backend) = &self.backend {
+                        let decision = i32::from(mtls_available);
+                        let _ = backend.security_respond(request_id, decision, thumbprint);
+                    }
+                }
+            } else if request_id != 0 {
+                if let Some(backend) = &self.backend {
+                    let _ = backend.security_respond(request_id, 0, "");
+                }
             }
             self.security.pending = crate::security_runtime::PendingSecurityUi::None;
         }
@@ -2910,34 +2936,73 @@ impl App {
     fn handle_security_event(&mut self, kind: i32, payload: &str) {
         match kind {
             1 => {
+                let mut lines = payload.split('\n');
+                let origin = lines.next().unwrap_or(payload).to_string();
+                let request_id = lines
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let issuer_hints: Vec<String> = lines
+                    .next()
+                    .unwrap_or("")
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                let mtls_available = lines.next() != Some("0");
+                if request_id != 0 {
+                    if let Some(thumb) = gork_security::reuse_cached_client_certificate(
+                        &mut self.security.cert_cache,
+                        &mut self.security.cert_cache_attempted,
+                        &origin,
+                        self.persistence.private_window,
+                    ) {
+                        if let Some(backend) = &self.backend {
+                            let decision = i32::from(mtls_available);
+                            let _ = backend.security_respond(request_id, decision, &thumb);
+                        }
+                        return;
+                    }
+                }
                 let certs = gork_security::filter_client_certificates(
                     &gork_certs::enumerate_personal_client_certificates(),
                     &gork_security::ClientCertFilter {
                         now_unix: gork_security::hsts::now_unix() as i64,
                         issuer_dn: None,
                         subject_dn: None,
+                        issuer_hints,
                     },
                 );
-                let rows: Vec<_> = certs
-                    .iter()
-                    .map(|cert| {
-                        (
-                            cert.sha1.clone(),
-                            cert.subject_cn.clone(),
-                            cert.issuer_cn.clone(),
-                            cert.not_after_unix.to_string(),
-                            cert.hardware_backed,
-                        )
-                    })
-                    .collect();
                 self.security.pending = crate::security_runtime::PendingSecurityUi::Certs {
-                    origin: payload.to_string(),
-                    certs,
+                    origin: origin.clone(),
+                    certs: certs.clone(),
+                    request_id,
+                    mtls_available,
                 };
-                self.show_security_interstitial(
-                    gork_security::cert_picker_html(payload, &rows),
-                    "gork-ui://certs/",
-                );
+                let chosen = if self.args.qa_mode {
+                    None
+                } else {
+                    prompt_client_certificate(self.hwnd, &origin, &certs)
+                };
+                if let Some(thumbprint) = chosen {
+                    self.security.cert_cache.remember(
+                        &origin,
+                        &thumbprint,
+                        self.persistence.private_window,
+                    );
+                    if request_id != 0 {
+                        if let Some(backend) = &self.backend {
+                            let decision = i32::from(mtls_available);
+                            let _ = backend.security_respond(request_id, decision, &thumbprint);
+                        }
+                    }
+                } else if request_id != 0 {
+                    if let Some(backend) = &self.backend {
+                        let _ = backend.security_respond(request_id, 0, "");
+                    }
+                }
+                self.security.pending = crate::security_runtime::PendingSecurityUi::None;
             }
             2 => {
                 let Some((kind, origin, request_id)) =
@@ -5396,7 +5461,12 @@ impl App {
         if !self.persistence.private_window {
             crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         }
-        self.security.cert_cache.clear_all();
+        if self.persistence.private_window {
+            self.security.cert_cache.clear_private();
+        } else {
+            self.security.cert_cache.clear_all();
+        }
+        self.security.cert_cache_attempted.clear();
         self.security.https_session.clear();
         if let Some(backend) = &self.backend {
             backend.clear_http_hosts();
@@ -7331,6 +7401,210 @@ unsafe extern "C" fn on_media_event(
         WPARAM(0),
         LPARAM(boxed as isize),
     );
+}
+
+fn prompt_client_certificate(
+    owner: HWND,
+    origin: &str,
+    certs: &[gork_security::ClientCertInfo],
+) -> Option<String> {
+    if certs.is_empty() {
+        let text: Vec<u16> = format!(
+            "{origin} requested a client certificate.\n\nNo matching certificates were found in the Windows Personal store."
+        )
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+        let caption: Vec<u16> = "Select a certificate"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                owner,
+                windows::core::PCWSTR(text.as_ptr()),
+                windows::core::PCWSTR(caption.as_ptr()),
+                windows::Win32::UI::WindowsAndMessaging::MB_OK
+                    | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+            );
+        }
+        return None;
+    }
+
+    struct CertDialogState {
+        certs: Vec<gork_security::ClientCertInfo>,
+        chosen: Option<String>,
+        done: bool,
+    }
+
+    unsafe extern "system" fn cert_dialog_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let state_ptr =
+            windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+                as *mut CertDialogState;
+        match msg {
+            WM_COMMAND => {
+                let id = (wparam.0 & 0xffff) as i32;
+                if id == 1 {
+                    if !state_ptr.is_null() {
+                        let list = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, 100);
+                        if let Ok(list) = list {
+                            let index = SendMessageW(list, 0x0188, WPARAM(0), LPARAM(0)).0;
+                            if index >= 0 {
+                                let state = &mut *state_ptr;
+                                if let Some(cert) = state.certs.get(index as usize) {
+                                    state.chosen = Some(cert.sha1.clone());
+                                }
+                            }
+                        }
+                        (*state_ptr).done = true;
+                    }
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+                if id == 2 {
+                    if !state_ptr.is_null() {
+                        (*state_ptr).done = true;
+                    }
+                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
+                }
+            }
+            WM_CLOSE => {
+                if !state_ptr.is_null() {
+                    (*state_ptr).done = true;
+                }
+                let _ = DestroyWindow(hwnd);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    let class_name: Vec<u16> = "GorkCertPicker"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let title: Vec<u16> = format!("Select a certificate — {origin}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let instance = GetModuleHandleW(None).ok()?;
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(cert_dialog_proc),
+            hInstance: instance.into(),
+            lpszClassName: windows::core::PCWSTR(class_name.as_ptr()),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            windows::core::PCWSTR(class_name.as_ptr()),
+            windows::core::PCWSTR(title.as_ptr()),
+            WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            520,
+            360,
+            owner,
+            HMENU::default(),
+            instance,
+            None,
+        )
+        .ok()?;
+        let mut state = CertDialogState {
+            certs: certs.to_vec(),
+            chosen: None,
+            done: false,
+        };
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+            hwnd,
+            GWLP_USERDATA,
+            &mut state as *mut CertDialogState as isize,
+        );
+        let list = match CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            windows::core::w!("LISTBOX"),
+            windows::core::PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL | WS_TABSTOP,
+            16,
+            16,
+            472,
+            240,
+            hwnd,
+            crate::winutil::ctrl_id(100),
+            instance,
+            None,
+        ) {
+            Ok(list) => list,
+            Err(_) => {
+                let _ = DestroyWindow(hwnd);
+                return None;
+            }
+        };
+        for cert in certs {
+            let badge = if cert.hardware_backed {
+                " · Smart Card / Hardware"
+            } else {
+                ""
+            };
+            let label = format!(
+                "{} — {} — expires {}{badge}",
+                cert.subject_cn, cert.issuer_cn, cert.not_after_unix
+            );
+            let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = SendMessageW(list, 0x0180, WPARAM(0), LPARAM(wide.as_ptr() as isize));
+        }
+        let _ = SendMessageW(list, 0x0186, WPARAM(0), LPARAM(0));
+        let choose: Vec<u16> = "Choose".encode_utf16().chain(std::iter::once(0)).collect();
+        let cancel: Vec<u16> = "Cancel".encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            windows::core::w!("BUTTON"),
+            windows::core::PCWSTR(choose.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            280,
+            272,
+            100,
+            32,
+            hwnd,
+            crate::winutil::ctrl_id(1),
+            instance,
+            None,
+        );
+        let _ = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            windows::core::w!("BUTTON"),
+            windows::core::PCWSTR(cancel.as_ptr()),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            388,
+            272,
+            100,
+            32,
+            hwnd,
+            crate::winutil::ctrl_id(2),
+            instance,
+            None,
+        );
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(owner, false);
+        let mut msg = MSG::default();
+        while !state.done && GetMessageW(&mut msg, HWND::default(), 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(owner, true);
+        let _ = SetForegroundWindow(owner);
+        state
+            .chosen
+            .and_then(|thumb| gork_certs::normalize_sha1_thumbprint(&thumb))
+    }
 }
 
 fn prompt_site_permission(owner: HWND, origin: &str, kind: &str) -> bool {

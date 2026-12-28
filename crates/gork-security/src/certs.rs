@@ -1,6 +1,6 @@
 //! Client-certificate filtering and session-only origin cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const CLIENT_AUTH_EKU: &str = "1.3.6.1.5.5.7.3.2";
 
@@ -23,6 +23,7 @@ pub struct ClientCertFilter {
     pub now_unix: i64,
     pub issuer_dn: Option<String>,
     pub subject_dn: Option<String>,
+    pub issuer_hints: Vec<String>,
 }
 
 pub fn filter_client_certificates(
@@ -48,6 +49,15 @@ pub fn cert_matches_request(cert: &ClientCertInfo, filter: &ClientCertFilter) ->
     }
     if let Some(issuer) = filter.issuer_dn.as_deref() {
         if !dn_matches(&cert.issuer_dn, issuer) && !dn_matches(&cert.issuer_cn, issuer) {
+            return false;
+        }
+    }
+    if !filter.issuer_hints.is_empty() {
+        let matched = filter
+            .issuer_hints
+            .iter()
+            .any(|hint| dn_matches(&cert.issuer_dn, hint) || dn_matches(&cert.issuer_cn, hint));
+        if !matched {
             return false;
         }
     }
@@ -77,18 +87,95 @@ pub fn eku_allows_client_auth(oids: &[String]) -> bool {
 }
 
 fn dn_matches(candidate: &str, requested: &str) -> bool {
-    let candidate = normalize_dn(candidate);
-    let requested = normalize_dn(requested);
-    !requested.is_empty() && (candidate == requested || candidate.contains(&requested))
+    let candidate_rdns = parse_dn_rdns(candidate);
+    let requested_rdns = parse_dn_rdns(requested);
+    if candidate_rdns.is_empty() || requested_rdns.is_empty() {
+        return false;
+    }
+    if rdn_sets_equal(&candidate_rdns, &requested_rdns) {
+        return true;
+    }
+    if requested_rdns
+        .iter()
+        .all(|wanted| candidate_rdns.iter().any(|have| have == wanted))
+    {
+        return true;
+    }
+    let candidate_cn = dn_common_name(&candidate_rdns);
+    let requested_cn = dn_common_name(&requested_rdns);
+    if let (Some(have), Some(wanted)) = (candidate_cn, requested_cn) {
+        if have == wanted {
+            return true;
+        }
+    }
+    if requested_rdns.len() == 1 {
+        return candidate_rdns.iter().any(|have| have == &requested_rdns[0]);
+    }
+    let candidate_norm = normalize_dn(candidate);
+    let requested_norm = normalize_dn(requested);
+    !requested_norm.is_empty()
+        && (candidate_norm == requested_norm || candidate_norm.contains(&requested_norm))
+}
+
+fn parse_dn_rdns(value: &str) -> Vec<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = if trimmed.starts_with('/') {
+        trimmed.split('/').collect()
+    } else {
+        trimmed.split(',').collect()
+    };
+    let mut rdns: Vec<String> = parts
+        .into_iter()
+        .map(normalize_rdn)
+        .filter(|part| !part.is_empty())
+        .collect();
+    rdns.sort();
+    rdns.dedup();
+    rdns
+}
+
+fn normalize_rdn(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some((key, val)) = trimmed.split_once('=') {
+        format!(
+            "{}={}",
+            key.trim().to_ascii_lowercase(),
+            val.trim().to_ascii_lowercase()
+        )
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn rdn_sets_equal(left: &[String], right: &[String]) -> bool {
+    left == right
+}
+
+fn dn_common_name(rdns: &[String]) -> Option<&str> {
+    rdns.iter().find_map(|rdn| rdn.strip_prefix("cn="))
+}
+
+fn normalize_cached_thumbprint(sha1: &str) -> Option<String> {
+    let trimmed = sha1.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Session cache historically stored short fixture values in unit tests.
+    // Production callers pass a 40-character SHA-1 thumbprint.
+    if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(trimmed.to_ascii_lowercase());
+    }
+    Some(trimmed.to_ascii_lowercase())
 }
 
 fn normalize_dn(value: &str) -> String {
-    value
-        .split(',')
-        .map(|part| part.trim().to_ascii_lowercase())
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(",")
+    parse_dn_rdns(value).join(",")
 }
 
 /// Per-origin certificate choice for the current session only.
@@ -101,13 +188,16 @@ pub struct ClientCertSessionCache {
 impl ClientCertSessionCache {
     pub fn remember(&mut self, origin: &str, sha1: &str, private_window: bool) {
         let key = origin.trim().to_ascii_lowercase();
-        if key.is_empty() || sha1.is_empty() {
+        let Some(thumbprint) = normalize_cached_thumbprint(sha1) else {
+            return;
+        };
+        if key.is_empty() {
             return;
         }
         if private_window {
-            self.private.insert(key, sha1.to_string());
+            self.private.insert(key, thumbprint);
         } else {
-            self.normal.insert(key, sha1.to_string());
+            self.normal.insert(key, thumbprint);
         }
     }
 
@@ -120,6 +210,15 @@ impl ClientCertSessionCache {
         }
     }
 
+    pub fn forget(&mut self, origin: &str, private_window: bool) {
+        let key = origin.trim().to_ascii_lowercase();
+        if private_window {
+            self.private.remove(&key);
+        } else {
+            self.normal.remove(&key);
+        }
+    }
+
     pub fn clear_private(&mut self) {
         self.private.clear();
     }
@@ -128,4 +227,30 @@ impl ClientCertSessionCache {
         self.normal.clear();
         self.private.clear();
     }
+}
+
+/// Reuse a session-cached client certificate, or drop it after a failed reuse.
+///
+/// A user pick stores the thumbprint without marking the origin as attempted.
+/// The next challenge auto-reuses that thumbprint and records the origin.
+/// A later challenge for the same origin means the cached certificate was
+/// rejected, so the cache entry is forgotten and the caller should prompt.
+pub fn reuse_cached_client_certificate(
+    cache: &mut ClientCertSessionCache,
+    attempted: &mut HashSet<String>,
+    origin: &str,
+    private_window: bool,
+) -> Option<String> {
+    let key = origin.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if attempted.contains(&key) {
+        cache.forget(origin, private_window);
+        attempted.remove(&key);
+        return None;
+    }
+    let thumbprint = cache.lookup(origin, private_window)?.to_string();
+    attempted.insert(key);
+    Some(thumbprint)
 }

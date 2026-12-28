@@ -362,6 +362,11 @@ extern "C" void GorkEngineClearHttpHosts(GorkEngine* engine)
     engine_clear_http_hosts(engine);
 }
 
+extern "C" int GorkEngineClientCertificateMtlsAvailable(GorkEngine* engine)
+{
+    return engine_client_certificate_mtls_available(engine);
+}
+
 extern "C" void GorkEngineSetAdblockShieldMode(GorkEngine* engine, int mode)
 {
     if (!engine)

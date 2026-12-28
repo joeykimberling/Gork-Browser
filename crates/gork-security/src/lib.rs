@@ -17,8 +17,9 @@ pub mod popups;
 pub mod risky_download;
 
 pub use certs::{
-    cert_by_thumbprint, cert_matches_request, filter_client_certificates, ClientCertFilter,
-    ClientCertInfo, ClientCertSessionCache, CLIENT_AUTH_EKU,
+    cert_by_thumbprint, cert_matches_request, filter_client_certificates,
+    reuse_cached_client_certificate, ClientCertFilter, ClientCertInfo, ClientCertSessionCache,
+    CLIENT_AUTH_EKU,
 };
 pub use cookies::{cookie_policy_allows_third_party, CookieExceptionStore};
 pub use csp::{html_has_strict_csp, inject_strict_csp, GORK_UI_CSP, GORK_UI_CSP_META};

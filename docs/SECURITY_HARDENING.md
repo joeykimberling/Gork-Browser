@@ -40,33 +40,21 @@ SDK-side gaps remain.
 
 ### Client-certificate TLS (CAC / mTLS)
 
-The pinned C API exposes:
+The engine now carries the full MY-store picker, SHA-1 thumbprint response,
+and session-only origin cache. Completing the TLS handshake requires the
+WebKit SDK patch documented in `docs/CAC_MTLS_SDK_PATCH.md`:
 
-- `kWKProtectionSpaceAuthenticationSchemeClientCertificateRequested`
-- `WKPageNavigationClient.didReceiveAuthenticationChallenge`
-- deprecated `WKCredentialCreateWithCertificateInfo`
+- Patch: `patches/webkit/0001-windows-cac-mtls-client-certificate.patch`
+- Apply with `git apply --check` then `git apply` against pinned WebKit
+  `52009c01cc593c04dfdb76d6c1a9adbdb4cfd0be`
+- New `WebKit2.dll` exports: `WKWindowsClientCertificateIsAvailable`,
+  `WKCredentialCreateWithWindowsStoreThumbprint`,
+  `WKAuthenticationDecisionListenerUseWindowsClientCertificate`
 
-The pinned curl network stack does **not** surface TLS client-certificate
-requests to the UI process:
-
-- `NetworkDataTaskCurl` handles HTTP auth, proxy auth, and server-trust
-  evaluation only.
-- `CurlHandle::willSetupSslCtx` installs an SSL verifier and does not set
-  `SSL_CTX_set_client_cert_cb` or a Schannel client-cert callback.
-- `CurlRequest` can set username/password for HTTP auth; it has no client
-  certificate setter.
-
-Gork therefore implements MY-store enumeration, filtering, the in-app picker,
-and a session-only origin cache, and hooks the C API challenge path. Completing
-the TLS handshake with the chosen CAC certificate requires an SDK patch that:
-
-1. Detects a TLS CertificateRequest in libcurl/OpenSSL.
-2. Emits `ClientCertificateRequested` to `didReceiveAuthenticationChallenge`.
-3. Accepts a credential that maps to a Windows MY-store cert / CNG key
-   (including smart-card providers) without exporting the private key.
-
-Until that patch ships, a site that requires mTLS fails closed after the
-picker is shown.
+Until Browser Ops rebuilds the SDK, Gork resolves those exports with
+`GetProcAddress`. Missing exports set the capability flag to `0` and mTLS
+fails closed after the picker is shown. TLS verification stays on, and
+private keys stay in CNG / the smart card.
 
 ### HSTS response-header ingestion
 

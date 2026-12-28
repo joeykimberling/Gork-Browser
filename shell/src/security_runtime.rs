@@ -1,5 +1,6 @@
 //! Shell-side security stores and MOTW writes. Zero network.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -18,6 +19,8 @@ pub enum PendingSecurityUi {
     Certs {
         origin: String,
         certs: Vec<ClientCertInfo>,
+        request_id: u64,
+        mtls_available: bool,
     },
     Permission {
         origin: String,
@@ -31,6 +34,7 @@ pub struct SecurityRuntime {
     pub permissions: PermissionStore,
     pub https_session: HttpsFirstSession,
     pub cert_cache: ClientCertSessionCache,
+    pub cert_cache_attempted: HashSet<String>,
     pub pending: PendingSecurityUi,
 }
 
@@ -45,6 +49,7 @@ impl SecurityRuntime {
             permissions: PermissionStore::load(user_data_dir, private_window),
             https_session: HttpsFirstSession::default(),
             cert_cache: ClientCertSessionCache::default(),
+            cert_cache_attempted: HashSet::new(),
             pending: PendingSecurityUi::None,
         }
     }

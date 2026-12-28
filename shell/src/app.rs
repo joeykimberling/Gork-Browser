@@ -415,6 +415,12 @@ impl Drop for App {
         ));
         self.backend.take();
         self.backend_lib.take();
+        if !self.phase10_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.phase10_ctx));
+            }
+            self.phase10_ctx = ptr::null_mut();
+        }
     }
 }
 
@@ -4524,7 +4530,9 @@ impl App {
                 backend.set_glance_callback(None, ptr::null_mut());
                 backend.set_download_callback(None, ptr::null_mut());
                 backend.set_media_callback(None, ptr::null_mut());
+                backend.set_script_message_callback(None, ptr::null_mut());
             }
+            backend.set_login_capture_enabled(false);
         }
         self.dismiss_ask_gork();
         self.close_settings_view();
@@ -4545,12 +4553,6 @@ impl App {
             self.phase9_ctx = ptr::null_mut();
         }
         self.cancel_ask_stream();
-        if !self.phase10_ctx.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.phase10_ctx));
-            }
-            self.phase10_ctx = ptr::null_mut();
-        }
         self.dismiss_save_login();
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.

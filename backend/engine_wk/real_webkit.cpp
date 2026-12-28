@@ -709,10 +709,9 @@ void release_shared_webkit(GorkEngine* engine)
         WKRelease(static_cast<WKPreferencesRef>(engine->webkit.preferences));
         engine->webkit.preferences = nullptr;
     }
-    if (engine->webkit.data_store) {
-        WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
-        engine->webkit.data_store = nullptr;
-    }
+    // Views are already destroyed. Drop per-container and ephemeral stores
+    // before the default store and context so WebKit does not tear down a
+    // live data store out from under a closing page.
     if (engine->webkit.private_store) {
         WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store));
         engine->webkit.private_store = nullptr;
@@ -723,6 +722,10 @@ void release_shared_webkit(GorkEngine* engine)
             WKRelease(static_cast<WKWebsiteDataStoreRef>(store));
     }
     engine->webkit.container_stores.clear();
+    if (engine->webkit.data_store) {
+        WKRelease(static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
+        engine->webkit.data_store = nullptr;
+    }
     if (engine->webkit.context) {
         WKRelease(static_cast<WKContextRef>(engine->webkit.context));
         engine->webkit.context = nullptr;
@@ -921,11 +924,14 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page)
 {
     if (!engine || !page || !engine->login_capture_enabled || engine->private_mode)
         return;
+    if (engine->webkit.cache_gate
+        && engine->webkit.cache_gate->destroying.load(std::memory_order_acquire))
+        return;
     EngineView* item = nullptr;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         item = find_view_by_page(engine, page);
-        if (item && item->private_mode)
+        if (!item || item->private_mode || item->destroying)
             return;
     }
     const char* script =
@@ -947,7 +953,10 @@ void inject_login_capture(GorkEngine* engine, WKPageRef page)
     if (!eval_js)
         return;
     WKStringRef wk_script = WKStringCreateWithUTF8CString(script);
-    eval_js(page, wk_script, nullptr, [](WKTypeRef, WKErrorRef, void*) {});
+    auto* cookie = new int(1);
+    eval_js(page, wk_script, cookie, [](WKTypeRef, WKErrorRef, void* context) {
+        delete static_cast<int*>(context);
+    });
     if (wk_script)
         WKRelease(wk_script);
 }
@@ -1028,8 +1037,7 @@ GorkHwnd engine_create_native_view_ex(
         WKRelease(handler_name);
 #endif
     WKPageConfigurationSetUserContentController(page_conf, ucc);
-    if (ucc)
-        WKRelease(ucc);
+    view.wk_ucc = const_cast<void*>(static_cast<const void*>(ucc));
 #endif
 
     // Isolate every WKView in its own GorkPaneHost. Two WKView HWNDs that share
@@ -1047,6 +1055,12 @@ GorkHwnd engine_create_native_view_ex(
             rect = parent_client;
     }
     WKViewRef wk_view = WKViewCreate(rect, page_conf, host ? host : parent);
+    if (!wk_view) {
+        WKRelease(page_conf);
+        if (view.wk_ucc)
+            WKRelease(static_cast<WKUserContentControllerRef>(view.wk_ucc));
+        return nullptr;
+    }
     page = WKViewGetPage(wk_view);
     view.wk_view = const_cast<void*>(static_cast<const void*>(wk_view));
     view.wk_page = const_cast<void*>(static_cast<const void*>(page));
@@ -1103,6 +1117,7 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 {
     void* page = nullptr;
     void* wk_view = nullptr;
+    void* wk_ucc = nullptr;
     GorkHwnd hwnd = nullptr;
     GorkHwnd web_hwnd = nullptr;
     {
@@ -1115,14 +1130,21 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
 #if defined(_WIN32)
         page = it->second.wk_page;
         wk_view = it->second.wk_view;
+        wk_ucc = it->second.wk_ucc;
         hwnd = it->second.hwnd;
         web_hwnd = it->second.web_hwnd;
         it->second.wk_page = nullptr;
         it->second.wk_view = nullptr;
+        it->second.wk_ucc = nullptr;
 #endif
         engine->views.erase(it);
     }
 #if defined(_WIN32)
+#if defined(GORK_HAS_WK_USER_CONTENT)
+    if (wk_ucc)
+        WKUserContentControllerRemoveAllUserMessageHandlers(
+            static_cast<WKUserContentControllerRef>(wk_ucc));
+#endif
     if (page) {
         auto* page_ref = static_cast<WKPageRef>(page);
         clear_page_clients(page_ref);
@@ -1136,6 +1158,8 @@ void engine_destroy_native_view(GorkEngine* engine, GorkHwnd view)
         DestroyWindow(hwnd);
     if (wk_view)
         WKRelease(static_cast<WKViewRef>(wk_view));
+    if (wk_ucc)
+        WKRelease(static_cast<WKUserContentControllerRef>(wk_ucc));
 #else
     (void)page;
     (void)wk_view;
@@ -1451,6 +1475,13 @@ int engine_view_is_loading(GorkEngine* engine, GorkHwnd view)
 void engine_prepare_destroy(GorkEngine* engine)
 {
 #if defined(_WIN32)
+    if (engine) {
+        engine->script_message_cb = nullptr;
+        engine->script_message_user = nullptr;
+        engine->login_capture_enabled = 0;
+        engine->js_result_cb = nullptr;
+        engine->js_result_user = nullptr;
+    }
     mark_webkit_destroying(engine);
     drain_memory_cache_removals(engine);
 #else

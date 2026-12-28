@@ -41,6 +41,7 @@ struct EngineView {
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
+    void* wk_ucc = nullptr;
 #endif
 };
 

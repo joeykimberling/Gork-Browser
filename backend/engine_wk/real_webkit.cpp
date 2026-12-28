@@ -1443,8 +1443,7 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
         unsigned generation = 0;
         {
             std::lock_guard<std::mutex> lock(eng->stub_mu);
-            if (EngineView* item = find_view_by_page(eng, page_ref))
-                generation = item->find_generation;
+            generation = eng->find_generation;
         }
         engine_notify_find_count(eng, match_count, generation);
     };
@@ -1458,8 +1457,8 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
             if (EngineView* item = find_view_by_page(eng, page_ref)) {
                 item->find_matches = 0;
                 item->find_active = 0;
-                generation = item->find_generation;
             }
+            generation = eng->find_generation;
         }
         engine_notify_find_count(eng, 0, generation);
     };
@@ -1475,8 +1474,7 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
         unsigned generation = 0;
         {
             std::lock_guard<std::mutex> lock(eng->stub_mu);
-            if (EngineView* item = find_view_by_page(eng, page_ref))
-                generation = item->find_generation;
+            generation = eng->find_generation;
         }
         engine_notify_find_count(eng, match_count, generation);
     };
@@ -1503,8 +1501,11 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
-        if (it != engine->views.end())
-            ++it->second.find_generation;
+        if (it == engine->views.end() || it->second.destroying)
+            return 0;
+        ++engine->find_generation;
+        if (engine->find_generation == 0)
+            engine->find_generation = 1;
     }
     install_find_client(engine, page);
     WKStringRef text = WKStringCreateWithUTF8CString(query);
@@ -1550,7 +1551,9 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
             return;
         it->second.find_matches = 0;
         it->second.find_active = 0;
-        ++it->second.find_generation;
+        ++engine->find_generation;
+        if (engine->find_generation == 0)
+            engine->find_generation = 1;
 #if defined(_WIN32)
         page = static_cast<WKPageRef>(it->second.wk_page);
 #endif

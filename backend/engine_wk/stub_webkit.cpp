@@ -821,8 +821,10 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
         }
         it->second.find_matches = count;
         it->second.find_active = count == 0 ? 0 : 1;
-        ++it->second.find_generation;
-        generation = it->second.find_generation;
+        ++engine->find_generation;
+        if (engine->find_generation == 0)
+            engine->find_generation = 1;
+        generation = engine->find_generation;
     }
     engine_notify_find_count(engine, count, generation);
     return 1;
@@ -849,5 +851,7 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
         return;
     it->second.find_matches = 0;
     it->second.find_active = 0;
-    ++it->second.find_generation;
+    ++engine->find_generation;
+    if (engine->find_generation == 0)
+        engine->find_generation = 1;
 }

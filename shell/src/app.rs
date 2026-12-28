@@ -199,6 +199,7 @@ struct App {
     dragging: bool,
     find_cb_ctx: *mut FindCountCtx,
     find_generation: u32,
+    find_tab: Option<TabId>,
 }
 
 struct FindCountCtx {
@@ -456,6 +457,7 @@ impl App {
             dragging: false,
             find_cb_ctx: ptr::null_mut(),
             find_generation: 0,
+            find_tab: None,
         })
     }
 
@@ -2495,6 +2497,10 @@ impl App {
         let query = read_hwnd_text(self.omnibar);
         self.autocomplete
             .refresh(&query, &self.session, &self.history, &self.bookmarks);
+        self.sync_autocomplete_popup();
+    }
+
+    fn sync_autocomplete_popup(&self) {
         let (_, metrics, _) = self.metrics();
         let omni = self.session.chrome.omnibar_rect(metrics);
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(1);
@@ -2710,8 +2716,9 @@ impl App {
         if let Some(find) = self.find_bar.take() {
             find.close();
         }
-        self.find_generation = self.find_generation.wrapping_add(1);
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            self.find_generation = self.find_generation.wrapping_add(1).max(1);
+            self.find_tab = None;
             backend.hide_find_ui(view);
         }
         self.session
@@ -2748,14 +2755,16 @@ impl App {
         if query.is_empty() {
             find.set_count(0, 0);
             self.find_active = 0;
-            self.find_generation = self.find_generation.wrapping_add(1);
             if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+                self.find_generation = self.find_generation.wrapping_add(1).max(1);
+                self.find_tab = None;
                 backend.hide_find_ui(view);
             }
             return;
         }
-        self.find_generation = self.find_generation.wrapping_add(1);
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
+            self.find_generation = self.find_generation.wrapping_add(1).max(1);
+            self.find_tab = self.session.active;
             let _ = backend.find_in_page(view, &query, forward, false);
             let total = backend.find_match_count(view);
             self.apply_find_count(total, forward);
@@ -4307,12 +4316,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 match wparam.0 as u16 {
                     vk if vk == VK_DOWN.0 => {
                         app.autocomplete.move_selection(1);
-                        app.refresh_autocomplete();
+                        app.sync_autocomplete_popup();
                         return LRESULT(0);
                     }
                     vk if vk == VK_UP.0 => {
                         app.autocomplete.move_selection(-1);
-                        app.refresh_autocomplete();
+                        app.sync_autocomplete_popup();
                         return LRESULT(0);
                     }
                     vk if vk == VK_ESCAPE.0 => {
@@ -4336,7 +4345,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_FIND_COUNT => {
             let generation = lparam.0 as u32;
-            if generation != 0 && generation != app.find_generation {
+            if generation == 0
+                || generation != app.find_generation
+                || app.find_tab != app.session.active
+            {
                 return LRESULT(0);
             }
             let total = wparam.0 as u32;
@@ -4357,10 +4369,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let index = wparam.0;
             if index < app.autocomplete.items.len() {
                 app.autocomplete.selected = index;
+                app.autocomplete.explicit = true;
                 if lparam.0 != 0 {
                     app.activate_autocomplete();
                 } else {
-                    app.refresh_autocomplete();
+                    app.sync_autocomplete_popup();
                 }
             }
             LRESULT(0)
@@ -4454,12 +4467,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 match vk {
                     0x28 => {
                         app.autocomplete.move_selection(1);
-                        app.refresh_autocomplete();
+                        app.sync_autocomplete_popup();
                         LRESULT(1)
                     }
                     0x26 => {
                         app.autocomplete.move_selection(-1);
-                        app.refresh_autocomplete();
+                        app.sync_autocomplete_popup();
                         LRESULT(1)
                     }
                     0x1B => {

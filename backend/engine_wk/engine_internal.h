@@ -33,7 +33,6 @@ struct EngineView {
     double zoom = 1.0;
     unsigned find_matches = 0;
     unsigned find_active = 0;
-    unsigned find_generation = 0;
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
@@ -64,6 +63,7 @@ struct GorkEngine {
     std::string user_data_dir;
     GorkFindCountFn find_count_cb = nullptr;
     void* find_count_user = nullptr;
+    unsigned find_generation = 0;
     gork::DomainBlocker adblock;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;

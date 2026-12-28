@@ -175,3 +175,31 @@ fn remember(seen: &mut Vec<String>, url: &str) -> bool {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bookmarks::BookmarkStore;
+    use crate::history::HistoryStore;
+    use crate::tabs::BrowserSession;
+
+    #[test]
+    fn move_selection_advances_and_marks_explicit() {
+        let mut session = BrowserSession::default();
+        session.open_tab("https://kagi.com");
+        let history = HistoryStore::default();
+        let bookmarks = BookmarkStore::default();
+        let mut state = AutocompleteState::default();
+        state.refresh("kagi", &session, &history, &bookmarks);
+        assert!(state.items.len() >= 2);
+        assert_eq!(state.selected, 0);
+        assert!(!state.explicit);
+        state.move_selection(1);
+        assert_eq!(state.selected, 1);
+        assert!(state.explicit);
+        let next = (state.selected + 1) % state.items.len();
+        state.move_selection(1);
+        assert_eq!(state.selected, next);
+        assert!(state.explicit);
+    }
+}

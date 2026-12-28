@@ -121,12 +121,12 @@ fn multi_split_layout_keeps_nonzero_non_overlapping_panes() {
 
     let grid = multi_split_layout(rect, SplitLayoutKind::Grid, 4, 0.5, 0.5);
     assert_eq!(grid.pane_count, 4);
-    for i in 0..4 {
-        assert!(grid.panes[i].width > 0 && grid.panes[i].height > 0);
-        assert!(grid.panes[i].x >= rect.x);
-        assert!(grid.panes[i].right() <= rect.right());
-        assert!(grid.panes[i].y >= rect.y);
-        assert!(grid.panes[i].bottom() <= rect.bottom());
+    for pane in grid.panes {
+        assert!(pane.width > 0 && pane.height > 0);
+        assert!(pane.x >= rect.x);
+        assert!(pane.right() <= rect.right());
+        assert!(pane.y >= rect.y);
+        assert!(pane.bottom() <= rect.bottom());
     }
     assert!(grid.panes[0].right() <= grid.panes[1].x);
     assert!(grid.panes[0].bottom() <= grid.panes[2].y);

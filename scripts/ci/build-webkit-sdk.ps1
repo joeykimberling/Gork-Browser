@@ -361,6 +361,265 @@ WTF::String ContentRuleListStore::defaultStorePath()
     }
 }
 
+function Repair-GorkWindowsCacMtlsCompile {
+    param([Parameter(Mandatory = $true)][string]$WebKitSrc)
+    # The checked-in CAC/mTLS patch targets older WTF/OpenSSL APIs. PORT=Win
+    # builds against this pinned WebKit revision and LibreSSL, so repair the
+    # applied CurlWindowsClientCertificate.cpp in the WebKit tree only.
+    $path = Join-Path $WebKitSrc 'Source\WebCore\platform\network\curl\CurlWindowsClientCertificate.cpp'
+    if (-not (Test-GorkFsPath $path)) {
+        throw "Patched WebKit source is missing $path; cannot apply the Windows CAC/mTLS compile fix."
+    }
+    $text = [System.IO.File]::ReadAllText($path)
+    $changed = $false
+
+    $undefMarker = '#undef X509_NAME'
+    if ($text.Contains($undefMarker)) {
+        Write-Host "Windows CAC/mTLS X509_NAME undef already present in $path"
+    }
+    else {
+        $includeNeedle = "#include <ncrypt.h>"
+        if (-not $text.Contains($includeNeedle)) {
+            throw "Expected ncrypt.h include not found in $path"
+        }
+        $undefBlock = @'
+#include <ncrypt.h>
+
+#ifdef X509_NAME
+#undef X509_NAME
+#endif
+#ifdef X509_EXTENSIONS
+#undef X509_EXTENSIONS
+#endif
+#ifdef X509_CERT_PAIR
+#undef X509_CERT_PAIR
+#endif
+#ifdef PKCS7_ISSUER_AND_SERIAL
+#undef PKCS7_ISSUER_AND_SERIAL
+#endif
+#ifdef OCSP_REQUEST
+#undef OCSP_REQUEST
+#endif
+#ifdef OCSP_RESPONSE
+#undef OCSP_RESPONSE
+#endif
+'@
+        $text = $text.Replace($includeNeedle, $undefBlock.TrimEnd())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: undef wincrypt.h macros that collide with LibreSSL"
+    }
+
+    $oldParse = @'
+    auto utf8 = normalized.utf8();
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 20; ++i) {
+        int hi = hex(utf8.data()[i * 2]);
+        int lo = hex(utf8.data()[i * 2 + 1]);
+'@
+    $newParse = @'
+    auto hex = [](char16_t c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        return -1;
+    };
+    for (int i = 0; i < 20; ++i) {
+        int hi = hex(normalized[i * 2]);
+        int lo = hex(normalized[i * 2 + 1]);
+'@
+    if ($text.Contains($newParse.Trim())) {
+        Write-Host "Windows CAC/mTLS thumbprint parse already uses WTF::String indexing in $path"
+    }
+    elseif ($text.Contains($oldParse.Trim())) {
+        $text = $text.Replace($oldParse.Trim(), $newParse.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: parse thumbprint without removed String::utf8()"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS thumbprint parse site not found in $path"
+    }
+
+    $vectorReplacements = @(
+        @{ Old = 'signature.data(), needed'; New = 'signature.mutableSpan().data(), needed' },
+        @{ Old = 'signature.data(), &sigLen'; New = 'signature.mutableSpan().data(), &sigLen' },
+        @{ Old = 'memcpy(sigret, signature.data(), signature.size());'; New = 'memcpy(sigret, signature.span().data(), signature.size());' },
+        @{ Old = 'BN_bin2bn(raw.data(), half, nullptr);'; New = 'BN_bin2bn(raw.span().data(), half, nullptr);' },
+        @{ Old = 'BN_bin2bn(raw.data() + half, half, nullptr);'; New = 'BN_bin2bn(raw.span().data() + half, half, nullptr);' },
+        @{ Old = 'memcpy(sig, signature.data(), signature.size());'; New = 'memcpy(sig, signature.span().data(), signature.size());' }
+    )
+    foreach ($replacement in $vectorReplacements) {
+        if ($text.Contains($replacement.New)) {
+            continue
+        }
+        if (-not $text.Contains($replacement.Old)) {
+            throw "Expected Windows CAC/mTLS Vector access site not found in ${path}: $($replacement.Old)"
+        }
+        $text = $text.Replace($replacement.Old, $replacement.New)
+        $changed = $true
+    }
+    if ($changed) {
+        Write-Host "Applied Windows CAC/mTLS compile fix: use Vector span()/mutableSpan() instead of private data()"
+    }
+
+    $oldInstall = @'
+static void installWindowsRSAPKeyMethod()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const EVP_PKEY_METHOD* original = EVP_PKEY_meth_find(EVP_PKEY_RSA);
+        if (!original)
+            return;
+        int (*signInit)(EVP_PKEY_CTX*) = nullptr;
+        EVP_PKEY_meth_get_sign(original, &signInit, &originalRSASign);
+        EVP_PKEY_METHOD* method = EVP_PKEY_meth_new(EVP_PKEY_RSA, 0);
+        if (!method)
+            return;
+        EVP_PKEY_meth_copy(method, original);
+        EVP_PKEY_meth_set_sign(method, signInit, windowsRSASign);
+        EVP_PKEY_meth_add0(method);
+    });
+}
+'@
+    $newInstall = @'
+static void installWindowsRSAPKeyMethod()
+{
+    // LibreSSL removed the public EVP_PKEY_METHOD override API. RSA signing
+    // stays on the RSA_METHOD sign/priv_enc hooks installed below.
+}
+'@
+    if ($text.Contains('LibreSSL removed the public EVP_PKEY_METHOD override API')) {
+        Write-Host "Windows CAC/mTLS LibreSSL EVP_PKEY_METHOD repair already present in $path"
+    }
+    elseif ($text.Contains($oldInstall.Trim())) {
+        $text = $text.Replace($oldInstall.Trim(), $newInstall.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: drop LibreSSL-removed EVP_PKEY_meth_* overrides"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS EVP_PKEY_METHOD install site not found in $path"
+    }
+
+    $oldDecl = 'static int clientCertificateCertCallback(SSL*, void*);'
+    $newDecl = 'static int clientCertificateCertCallback(SSL*, X509**, EVP_PKEY**);'
+    if ($text.Contains($newDecl)) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert callback declaration already present in $path"
+    }
+    elseif ($text.Contains($oldDecl)) {
+        $text = $text.Replace($oldDecl, $newDecl)
+        $changed = $true
+    }
+    else {
+        throw "Expected Windows CAC/mTLS callback declaration not found in $path"
+    }
+
+    $oldSig = 'static int clientCertificateCertCallback(SSL* ssl, void*)'
+    $newSig = 'static int clientCertificateCertCallback(SSL* ssl, X509** certificateOut, EVP_PKEY** privateKeyOut)'
+    if ($text.Contains($newSig)) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert callback signature already present in $path"
+    }
+    elseif ($text.Contains($oldSig)) {
+        $text = $text.Replace($oldSig, $newSig)
+        $changed = $true
+    }
+    else {
+        throw "Expected Windows CAC/mTLS callback signature not found in $path"
+    }
+
+    $oldInstallLeaf = @'
+    // Install the leaf first so chain certs attach to that identity.
+    if (SSL_use_certificate(ssl, certificate) != 1 || SSL_use_PrivateKey(ssl, pkey) != 1) {
+        X509_free(certificate);
+        EVP_PKEY_free(pkey);
+        for (auto* extra : chain)
+            X509_free(extra);
+        releaseWindowsClientKey(*material);
+        delete material;
+        return 0;
+    }
+    SSL_clear_chain_certs(ssl);
+    for (auto* extra : chain)
+        SSL_add1_chain_cert(ssl, extra);
+
+    X509_free(certificate);
+    EVP_PKEY_free(pkey);
+'@
+    $newInstallLeaf = @'
+    // LibreSSL uses the older client-certificate callback API.
+    // Hand the leaf and key to LibreSSL; it SSL_use_* and then frees them.
+    if (!certificateOut || !privateKeyOut) {
+        X509_free(certificate);
+        EVP_PKEY_free(pkey);
+        for (auto* extra : chain)
+            X509_free(extra);
+        releaseWindowsClientKey(*material);
+        delete material;
+        return 0;
+    }
+    *certificateOut = certificate;
+    *privateKeyOut = pkey;
+    SSL_clear_chain_certs(ssl);
+    for (auto* extra : chain)
+        SSL_add1_chain_cert(ssl, extra);
+'@
+    if ($text.Contains('LibreSSL uses the older client-certificate callback API')) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert handoff already present in $path"
+    }
+    elseif ($text.Contains($oldInstallLeaf.Trim())) {
+        $text = $text.Replace($oldInstallLeaf.Trim(), $newInstallLeaf.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: hand leaf/key to LibreSSL client_cert_cb"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS leaf install site not found in $path"
+    }
+
+    $oldSetCb = 'SSL_CTX_set_cert_cb(ctx, clientCertificateCertCallback, nullptr);'
+    $newSetCb = 'SSL_CTX_set_client_cert_cb(ctx, clientCertificateCertCallback);'
+    if ($text.Contains($newSetCb)) {
+        Write-Host "Windows CAC/mTLS LibreSSL SSL_CTX_set_client_cert_cb already present in $path"
+    }
+    elseif ($text.Contains($oldSetCb)) {
+        $text = $text.Replace($oldSetCb, $newSetCb)
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: SSL_CTX_set_client_cert_cb"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS SSL_CTX_set_cert_cb site not found in $path"
+    }
+
+    $oldRsaFlags = '        RSA_meth_set_sign(method, rsaSignCallback);'
+    $newRsaFlags = @'
+        RSA_meth_set_flags(method, RSA_meth_get_flags(method) | RSA_METHOD_FLAG_NO_CHECK);
+        RSA_meth_set_sign(method, rsaSignCallback);
+'@
+    if ($text.Contains('RSA_METHOD_FLAG_NO_CHECK')) {
+        Write-Host "Windows CAC/mTLS RSA_METHOD_FLAG_NO_CHECK already present in $path"
+    }
+    elseif ($text.Contains($oldRsaFlags)) {
+        $text = $text.Replace($oldRsaFlags, $newRsaFlags.TrimEnd())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: RSA_METHOD_FLAG_NO_CHECK for smart-card keys"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS RSA_meth_set_sign site not found in $path"
+    }
+
+    if ($text.Contains('normalized.utf8()') -or $text.Contains('EVP_PKEY_meth_find') -or $text.Contains('signature.data()') -or $text.Contains('raw.data()') -or $text.Contains('SSL_CTX_set_cert_cb(')) {
+        throw "Windows CAC/mTLS compile fix did not remove all incompatible APIs from $path"
+    }
+
+    if ($changed) {
+        [System.IO.File]::WriteAllText($path, $text)
+    }
+}
+
 function Assert-GorkCMakeContentExtensionsEnabled {
     param([Parameter(Mandatory = $true)][string]$BuildRoot)
     $cachePath = Join-Path $BuildRoot 'CMakeCache.txt'
@@ -402,7 +661,7 @@ function Resolve-GorkDumpbin {
             }
         }
     }
-    throw "dumpbin.exe is required to verify WebKit2 content-extension exports and was not found on PATH."
+    throw "dumpbin.exe is required to verify WebKit2 C API exports and was not found on PATH."
 }
 
 function Get-GorkDumpbinText {
@@ -439,11 +698,14 @@ function Assert-GorkWebKitContentExtensionExports {
     $required = @(
         'WKUserContentExtensionStoreCompile',
         'WKUserContentControllerAddUserContentFilter',
-        'WKUserContentControllerAddUserScript'
+        'WKUserContentControllerAddUserScript',
+        'WKWindowsClientCertificateIsAvailable',
+        'WKCredentialCreateWithWindowsStoreThumbprint',
+        'WKAuthenticationDecisionListenerUseWindowsClientCertificate'
     )
     $dll = Join-GorkRequiredPath -Base $OutDir -Child 'bin\WebKit2.dll' -Name 'OutDir'
     if (-not (Test-GorkFsPath $dll)) {
-        throw "Cannot verify content-extension exports; missing $dll"
+        throw "Cannot verify WebKit2 C API exports; missing $dll"
     }
     $dumpbin = Resolve-GorkDumpbin
     Write-Host "=== dumpbin /exports $dll ==="
@@ -489,9 +751,25 @@ function Assert-GorkWebKitContentExtensionExports {
     }
 
     if ($missing.Count -gt 0) {
-        throw ("WebKit SDK is missing required content-extension exports: {0}" -f ($missing -join ', '))
+        throw ("WebKit SDK is missing required C API exports: {0}" -f ($missing -join ', '))
     }
-    Write-Host "All required content-extension C APIs are exported."
+    Write-Host "All required content-extension and Windows client-certificate C APIs are exported."
+}
+
+function Assert-GorkStagedCacMtlsHeaders {
+    param([Parameter(Mandatory = $true)][string]$OutDir)
+    # The patch adds public C API headers. Existing staging already copies
+    # Source\WebKit\UIProcess\API\C and WebKit\Headers into include/; fail if
+    # the new Windows client-certificate header did not land in the SDK.
+    $candidates = @(
+        (Join-GorkRequiredPath -Base $OutDir -Child 'include\WKWindowsClientCertificate.h' -Name 'OutDir'),
+        (Join-GorkRequiredPath -Base $OutDir -Child 'include\WebKit\WKWindowsClientCertificate.h' -Name 'OutDir')
+    )
+    $found = $candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
+    if (-not $found) {
+        throw "Staged SDK is missing public header WKWindowsClientCertificate.h under include/"
+    }
+    Write-Host "Staged public header ok: $found"
 }
 
 function Resolve-GorkNinja {
@@ -657,6 +935,22 @@ else {
     Assert-GorkContentExtensionsSource -WebKitSrc $webkitSrc
     Repair-GorkWindowsContentExtensionsCompile -WebKitSrc $webkitSrc
 
+    $cacPatch = Join-GorkRequiredPath -Base $root -Child 'patches\webkit\0001-windows-cac-mtls-client-certificate.patch' -Name 'repo root'
+    if (-not (Test-GorkFsPath $cacPatch)) {
+        throw "Windows CAC/mTLS WebKit patch is missing: $cacPatch"
+    }
+    Write-Host "Applying Windows CAC/mTLS WebKit patch $cacPatch"
+    git -C $webkitSrc apply --check $cacPatch
+    if ($LASTEXITCODE -ne 0) {
+        throw "git apply --check failed for Windows CAC/mTLS patch $cacPatch (exit $LASTEXITCODE)"
+    }
+    git -C $webkitSrc apply $cacPatch
+    if ($LASTEXITCODE -ne 0) {
+        throw "git apply failed for Windows CAC/mTLS patch $cacPatch (exit $LASTEXITCODE)"
+    }
+    Write-Host "Applied Windows CAC/mTLS WebKit patch"
+    Repair-GorkWindowsCacMtlsCompile -WebKitSrc $webkitSrc
+
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir
         if ($LASTEXITCODE -ne 0) { throw "git clone WebKitRequirements failed" }
@@ -807,6 +1101,7 @@ if (-not (Test-GorkFsPath $stagedWebKit2ForVerify)) {
     throw "Staged SDK is missing bin\WebKit2.dll"
 }
 Assert-GorkWebKitContentExtensionExports -OutDir $OutDir
+Assert-GorkStagedCacMtlsHeaders -OutDir $OutDir
 
 # Confirm CONTENT_EXTENSIONS guards again before deleting the pinned source.
 if (Test-GorkFsPath $webkitSrc) {

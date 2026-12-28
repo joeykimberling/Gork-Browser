@@ -32,6 +32,7 @@ pub struct AutocompleteState {
     pub items: Vec<AutocompleteSuggestion>,
     pub selected: usize,
     pub open: bool,
+    pub explicit: bool,
 }
 
 impl AutocompleteState {
@@ -45,18 +46,19 @@ impl AutocompleteState {
         self.query = query.to_string();
         self.items = suggest(query, session, history, bookmarks);
         self.open = !query.trim().is_empty() && !self.items.is_empty();
-        if self.selected >= self.items.len() {
-            self.selected = 0;
-        }
+        self.selected = 0;
+        self.explicit = false;
     }
 
     pub fn move_selection(&mut self, delta: isize) {
         if self.items.is_empty() {
             self.selected = 0;
+            self.explicit = false;
             return;
         }
         let len = self.items.len() as isize;
         self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+        self.explicit = true;
     }
 
     pub fn selected_item(&self) -> Option<&AutocompleteSuggestion> {
@@ -67,6 +69,7 @@ impl AutocompleteState {
         self.open = false;
         self.items.clear();
         self.selected = 0;
+        self.explicit = false;
     }
 }
 

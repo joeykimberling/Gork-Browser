@@ -75,3 +75,5 @@ mod ui_assets;
 mod uia;
 #[cfg(windows)]
 mod winutil;
+#[cfg(windows)]
+mod workspace_rename;

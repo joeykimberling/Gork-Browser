@@ -214,7 +214,7 @@ void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback
     engine->find_count_user = user;
 }
 
-void engine_notify_find_count(GorkEngine* engine, unsigned count)
+void engine_notify_find_count(GorkEngine* engine, unsigned count, unsigned generation)
 {
     if (!engine)
         return;
@@ -226,5 +226,5 @@ void engine_notify_find_count(GorkEngine* engine, unsigned count)
         user = engine->find_count_user;
     }
     if (cb)
-        cb(user, count);
+        cb(user, count, generation);
 }

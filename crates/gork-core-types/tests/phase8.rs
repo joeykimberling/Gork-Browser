@@ -301,7 +301,114 @@ fn phase8_shell_wires_persistence_autocomplete_and_polish() {
     assert!(chrome.contains("rgba(244, 246, 250, 0.92)"));
     assert!(chrome.contains("floating_sidebar_fill"));
     assert!(modal.contains("suggest("));
+    assert!(modal.contains("EN_CHANGE") || modal.contains("0x0300"));
+    assert!(modal.contains("explicit"));
     assert!(backend.contains("gork_backend_set_find_count_callback"));
     assert!(webkit.contains("engine_notify_find_count"));
+    assert!(webkit.contains("WKPageSetPageFindClient(page, nullptr)"));
     assert!(!app.contains("theme marketplace"));
+    let uia = std::fs::read_to_string(root.join("shell/src/uia.rs")).unwrap();
+    let rename = std::fs::read_to_string(root.join("shell/src/workspace_rename.rs")).unwrap();
+    let atomic =
+        std::fs::read_to_string(root.join("crates/gork-core-types/src/atomic_fs.rs")).unwrap();
+    assert!(uia.contains("WM_OMNIBAR_EDIT_KEY"));
+    assert!(app.contains("WM_OMNIBAR_EDIT_KEY"));
+    assert!(app.contains("workspace_rename"));
+    assert!(rename.contains("rename_workspace") || app.contains("rename_workspace"));
+    assert!(app.contains("clear_crash_marker"));
+    assert!(atomic.contains("MoveFileExW"));
+    assert!(!atomic.contains("remove_file(path)"));
+}
+
+#[test]
+fn multi_workspace_restore_does_not_collide_new_ids() {
+    let dir = temp_dir("gork-phase8-restore-ids");
+    let mut session = BrowserSession::default();
+    let first = session.open_tab("https://one.example");
+    let folder_a = session.create_folder("A");
+    session.add_tab_to_folder(folder_a, first);
+    session.add_workspace("Work");
+    let second = session.open_tab("https://two.example");
+    let folder_b = session.create_folder("B");
+    let nested = session.create_subfolder(folder_b, "B-child").unwrap();
+    session.add_tab_to_folder(nested, second);
+    save_session(&dir, &session).unwrap();
+
+    let loaded = load_session(&dir).unwrap();
+    let mut restored = BrowserSession::default();
+    loaded.apply_to(&mut restored);
+
+    let mut tab_ids = std::collections::HashSet::new();
+    let mut folder_ids = std::collections::HashSet::new();
+    let mut workspace_ids = std::collections::HashSet::new();
+    restored.stash_for_persist();
+    for workspace in &restored.workspaces {
+        assert!(workspace_ids.insert(workspace.id));
+        for tab in &workspace.tabs {
+            assert!(tab_ids.insert(tab.id), "duplicate tab id {}", tab.id.0);
+        }
+        for folder in &workspace.folders {
+            assert!(
+                folder_ids.insert(folder.id),
+                "duplicate folder id {}",
+                folder.id
+            );
+        }
+    }
+
+    restored.switch_workspace(0);
+    let new_tab = restored.open_tab("https://three.example");
+    assert!(tab_ids.insert(new_tab));
+    let new_folder = restored.create_folder("C");
+    assert!(folder_ids.insert(new_folder));
+    restored.add_workspace("Later");
+    restored.stash_for_persist();
+    let newest = restored.workspaces.last().unwrap();
+    assert!(workspace_ids.insert(newest.id));
+}
+
+#[test]
+fn cyclic_and_overdeep_folders_are_sanitized_on_load() {
+    let dir = temp_dir("gork-phase8-cyclic-folders");
+    let json = r#"{
+      "version": 2,
+      "active_workspace_id": 1,
+      "workspaces": [{
+        "id": 1,
+        "name": "Personal",
+        "icon": "circle",
+        "active_tab_id": 1,
+        "tabs": [{"id": 1, "url": "https://cycle.example", "title": "Cycle"}],
+        "folders": [
+          {"id": 1, "name": "A", "parent_id": 2, "child_folder_ids": [2], "tab_ids": [1]},
+          {"id": 2, "name": "B", "parent_id": 1, "child_folder_ids": [1], "tab_ids": []},
+          {"id": 3, "name": "D1", "parent_id": null, "child_folder_ids": [4], "tab_ids": []},
+          {"id": 4, "name": "D2", "parent_id": 3, "child_folder_ids": [5], "tab_ids": []},
+          {"id": 5, "name": "D3", "parent_id": 4, "child_folder_ids": [6], "tab_ids": []},
+          {"id": 6, "name": "D4", "parent_id": 5, "child_folder_ids": [7], "tab_ids": []},
+          {"id": 7, "name": "D5", "parent_id": 6, "child_folder_ids": [8], "tab_ids": []},
+          {"id": 8, "name": "D6", "parent_id": 7, "child_folder_ids": [9], "tab_ids": []},
+          {"id": 9, "name": "D7", "parent_id": 8, "child_folder_ids": [], "tab_ids": []}
+        ]
+      }]
+    }"#;
+    std::fs::write(dir.join("session.json"), json).unwrap();
+    let loaded = load_session(&dir).unwrap();
+    let mut restored = BrowserSession::default();
+    loaded.apply_to(&mut restored);
+    for folder in &restored.folders {
+        assert!(restored.folder_depth(folder.id) < FOLDER_DEPTH_CAP);
+        if let Some(parent) = folder.parent_id {
+            assert_ne!(parent, folder.id);
+        }
+    }
+}
+
+#[test]
+fn atomic_write_replaces_existing_file() {
+    let dir = temp_dir("gork-phase8-atomic");
+    let path = dir.join("session.json");
+    gork_core_types::atomic_fs::atomic_write(&path, "one").unwrap();
+    gork_core_types::atomic_fs::atomic_write(&path, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
 }

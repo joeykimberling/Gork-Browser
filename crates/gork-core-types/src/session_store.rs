@@ -353,12 +353,16 @@ fn apply_legacy(snapshot: &SessionSnapshot, session: &mut BrowserSession) {
 
 fn apply_v2(snapshot: &SessionSnapshot, session: &mut BrowserSession) {
     let mut workspaces = Vec::new();
+    let mut next_fallback_tab = 1u64;
     for record in &snapshot.workspaces {
         let mut tabs: Vec<Tab> = record
             .tabs
             .iter()
-            .enumerate()
-            .map(|(i, tab)| restore_tab(tab, (i as u64) + 1))
+            .map(|tab| {
+                let fallback = next_fallback_tab;
+                next_fallback_tab += 1;
+                restore_tab(tab, fallback)
+            })
             .collect();
         if tabs.is_empty() {
             tabs.push(Tab::new(TabId(1), "about:blank"));

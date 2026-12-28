@@ -107,6 +107,7 @@ use crate::ui_assets::{
 };
 use crate::uia::handle_getobject;
 use crate::winutil::{read_hwnd_text, set_hwnd_text};
+use crate::workspace_rename::{WorkspaceRename, WM_WORKSPACE_RENAME, WM_WORKSPACE_RENAME_CLOSED};
 
 const CLASS: PCWSTR = w!("GorkBrowserWindow");
 /// Win11 / Server 2025 DWM Acrylic ignores `WS_POPUP` and falls back to opaque gray.
@@ -155,6 +156,7 @@ struct App {
     user_data_dir: PathBuf,
     feedback: Option<FeedbackModal>,
     omnibar_modal: Option<OmnibarModal>,
+    workspace_rename: Option<WorkspaceRename>,
     settings_ui: Option<SettingsWindow>,
     overlay: HWND,
     compact_ui: Option<crate::compact_overlay::CompactOverlay>,
@@ -196,6 +198,7 @@ struct App {
     drag_start: (i32, i32),
     dragging: bool,
     find_cb_ctx: *mut FindCountCtx,
+    find_generation: u32,
 }
 
 struct FindCountCtx {
@@ -406,6 +409,7 @@ impl App {
             user_data_dir,
             feedback: None,
             omnibar_modal: None,
+            workspace_rename: None,
             settings_ui: None,
             overlay: HWND::default(),
             compact_ui: None,
@@ -451,6 +455,7 @@ impl App {
             drag_start: (0, 0),
             dragging: false,
             find_cb_ctx: ptr::null_mut(),
+            find_generation: 0,
         })
     }
 
@@ -1126,10 +1131,11 @@ impl App {
         self.repaint_tab_strips();
     }
 
-    fn persist_session(&self) {
-        let _ = save_session(&self.user_data_dir, &self.session);
+    fn persist_session(&self) -> bool {
+        let session_ok = save_session(&self.user_data_dir, &self.session).is_ok();
         let _ = save_history(&self.user_data_dir, &self.history);
         let _ = save_bookmarks(&self.user_data_dir, &self.bookmarks);
+        session_ok
     }
 
     fn mark_session_dirty(&mut self) {
@@ -1138,7 +1144,7 @@ impl App {
 
     fn flush_session_if_dirty(&mut self) {
         if self.session_dirty {
-            self.persist_session();
+            let _ = self.persist_session();
             self.session_dirty = false;
         }
     }
@@ -1405,7 +1411,11 @@ impl App {
     }
 
     fn navigate_from_omnibar(&mut self) {
-        if !self.args.qa_mode && self.autocomplete.open && self.activate_autocomplete() {
+        if !self.args.qa_mode
+            && self.autocomplete.open
+            && self.autocomplete.explicit
+            && self.activate_autocomplete()
+        {
             return;
         }
         let text = read_hwnd_text(self.omnibar);
@@ -2571,15 +2581,11 @@ impl App {
                     self.activate_current_tab();
                 }
                 5202 => {
-                    let index = self.session.active_workspace;
+                    if let Some(existing) = self.workspace_rename.take() {
+                        existing.close();
+                    }
                     let current = self.session.workspace_name().to_string();
-                    let next = if current.ends_with(" ·") {
-                        current.trim_end_matches(" ·").to_string()
-                    } else {
-                        format!("{current} ·")
-                    };
-                    self.session.rename_workspace(index, next);
-                    self.show_toast("Workspace renamed");
+                    self.workspace_rename = WorkspaceRename::open(self.hwnd, &current);
                 }
                 5203 => self.cycle_workspace_icon(),
                 5204 => {
@@ -2704,6 +2710,7 @@ impl App {
         if let Some(find) = self.find_bar.take() {
             find.close();
         }
+        self.find_generation = self.find_generation.wrapping_add(1);
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
             backend.hide_find_ui(view);
         }
@@ -2741,11 +2748,13 @@ impl App {
         if query.is_empty() {
             find.set_count(0, 0);
             self.find_active = 0;
+            self.find_generation = self.find_generation.wrapping_add(1);
             if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
                 backend.hide_find_ui(view);
             }
             return;
         }
+        self.find_generation = self.find_generation.wrapping_add(1);
         if let (Some(backend), Some(view)) = (&self.backend, self.active_zoom_view()) {
             let _ = backend.find_in_page(view, &query, forward, false);
             let total = backend.find_match_count(view);
@@ -3411,6 +3420,9 @@ impl App {
         if let Some(modal) = self.omnibar_modal.take() {
             modal.close();
         }
+        if let Some(rename) = self.workspace_rename.take() {
+            rename.close();
+        }
         if let Some(ui) = self.autocomplete_ui.take() {
             ui.close();
         }
@@ -3434,8 +3446,10 @@ impl App {
         // Keep gork_backend.dll / gork_engine_wk.dll loaded until the main HWND
         // is destroyed. WebKit child WM_DESTROY can still call into those modules.
         self.painter.begin_shutdown();
-        clear_crash_marker(&self.user_data_dir);
-        self.persist_session();
+        let saved = self.persist_session();
+        if saved {
+            clear_crash_marker(&self.user_data_dir);
+        }
         let _ = self
             .settings
             .save_to_path(&BrowserSettings::settings_path(&self.user_data_dir));
@@ -4321,6 +4335,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_FIND_COUNT => {
+            let generation = lparam.0 as u32;
+            if generation != 0 && generation != app.find_generation {
+                return LRESULT(0);
+            }
             let total = wparam.0 as u32;
             if app.find_bar.is_some() {
                 if let Some(find) = app.find_bar.as_ref() {
@@ -4408,6 +4426,52 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_OMNIBAR_CLOSED => {
             app.omnibar_modal = None;
             LRESULT(0)
+        }
+        WM_WORKSPACE_RENAME => {
+            if lparam.0 != 0 {
+                let name = Box::from_raw(lparam.0 as *mut String);
+                let index = app.session.active_workspace;
+                if app.session.rename_workspace(index, name.as_str()) {
+                    app.show_toast("Workspace renamed");
+                    app.persist_session();
+                    app.repaint_tab_strips();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_WORKSPACE_RENAME_CLOSED => {
+            app.workspace_rename = None;
+            LRESULT(0)
+        }
+        crate::uia::WM_OMNIBAR_EDIT_KEY => {
+            let vk = wparam.0 as u16;
+            if vk == 0x0D {
+                app.navigate_from_omnibar();
+                LRESULT(1)
+            } else if app.args.qa_mode || !app.autocomplete.open {
+                LRESULT(0)
+            } else {
+                match vk {
+                    0x28 => {
+                        app.autocomplete.move_selection(1);
+                        app.refresh_autocomplete();
+                        LRESULT(1)
+                    }
+                    0x26 => {
+                        app.autocomplete.move_selection(-1);
+                        app.refresh_autocomplete();
+                        LRESULT(1)
+                    }
+                    0x1B => {
+                        app.autocomplete.dismiss();
+                        if let Some(ui) = &app.autocomplete_ui {
+                            ui.hide();
+                        }
+                        LRESULT(1)
+                    }
+                    _ => LRESULT(0),
+                }
+            }
         }
         WM_LOADING_CHANGED => {
             let loading = wparam.0 != 0;
@@ -4527,7 +4591,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
-unsafe extern "C" fn on_find_count(user: *mut std::ffi::c_void, count: u32) {
+unsafe extern "C" fn on_find_count(user: *mut std::ffi::c_void, count: u32, generation: u32) {
     if user.is_null() {
         return;
     }
@@ -4536,7 +4600,7 @@ unsafe extern "C" fn on_find_count(user: *mut std::ffi::c_void, count: u32) {
         ctx.hwnd,
         WM_FIND_COUNT,
         WPARAM(count as usize),
-        LPARAM(0),
+        LPARAM(generation as isize),
     );
 }
 

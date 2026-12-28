@@ -808,6 +808,7 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
     if (!engine || !view || !query)
         return 0;
     unsigned count = 0;
+    unsigned generation = 0;
     {
         std::lock_guard<std::mutex> lock(engine->stub_mu);
         auto it = engine->views.find(view);
@@ -820,8 +821,10 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
         }
         it->second.find_matches = count;
         it->second.find_active = count == 0 ? 0 : 1;
+        ++it->second.find_generation;
+        generation = it->second.find_generation;
     }
-    engine_notify_find_count(engine, count);
+    engine_notify_find_count(engine, count, generation);
     return 1;
 }
 
@@ -846,4 +849,5 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
         return;
     it->second.find_matches = 0;
     it->second.find_active = 0;
+    ++it->second.find_generation;
 }

@@ -33,6 +33,7 @@ struct EngineView {
     double zoom = 1.0;
     unsigned find_matches = 0;
     unsigned find_active = 0;
+    unsigned find_generation = 0;
 #if !defined(GORK_USE_STUB_WEBKIT)
     void* wk_view = nullptr;
     void* wk_page = nullptr;
@@ -58,8 +59,6 @@ struct StubPendingLoad {
     uint64_t generation = 0;
     std::chrono::steady_clock::time_point due {};
 };
-
-typedef void (*GorkFindCountFn)(void* user, unsigned count);
 
 struct GorkEngine {
     std::string user_data_dir;
@@ -91,7 +90,7 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
 unsigned engine_find_match_count(GorkEngine* engine, GorkHwnd view);
 void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view);
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user);
-void engine_notify_find_count(GorkEngine* engine, unsigned count);
+void engine_notify_find_count(GorkEngine* engine, unsigned count, unsigned generation);
 int engine_autofill_credentials(GorkEngine* engine, GorkHwnd view, const char* username_utf8, const char* password_utf8, const char* expected_origin_utf8);
 void engine_go_back_native_view(GorkEngine* engine, GorkHwnd view);
 void engine_go_forward_native_view(GorkEngine* engine, GorkHwnd view);

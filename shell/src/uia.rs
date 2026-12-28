@@ -19,10 +19,12 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, GetDlgCtrlID, GetParent, PostMessageW,
-    RegisterClassW, SetWindowLongPtrW, BN_CLICKED, CS_HREDRAW, CS_VREDRAW, GWLP_WNDPROC, HMENU,
-    WM_COMMAND, WM_GETOBJECT, WM_LBUTTONUP, WM_NCDESTROY, WNDCLASSW, WNDPROC, WS_CHILD,
-    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
+    RegisterClassW, SendMessageW, SetWindowLongPtrW, BN_CLICKED, CS_HREDRAW, CS_VREDRAW,
+    GWLP_WNDPROC, HMENU, WM_COMMAND, WM_GETOBJECT, WM_KEYDOWN, WM_LBUTTONUP, WM_NCDESTROY,
+    WNDCLASSW, WNDPROC, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_VISIBLE,
 };
+
+pub const WM_OMNIBAR_EDIT_KEY: u32 = 0x8053;
 
 pub const FEEDBACK_BUTTON_CLASS: windows::core::PCWSTR = w!("GorkFeedbackButton");
 
@@ -277,6 +279,23 @@ unsafe extern "system" fn uia_subclass_proc(
         if let Some(id) = id {
             if let Some(result) = handle_getobject(hwnd, wparam, lparam, id, id.as_str()) {
                 return result;
+            }
+        }
+    }
+    if msg == WM_KEYDOWN {
+        let id = UIA_IDS.lock().ok().and_then(|map| {
+            map.as_ref()
+                .and_then(|m| m.get(&(hwnd.0 as isize)).copied())
+        });
+        if id == Some(AutomationId::OmnibarInput) {
+            let vk = wparam.0 as u16;
+            if matches!(vk, 0x26 | 0x28 | 0x1B | 0x0D) {
+                if let Ok(parent) = GetParent(hwnd) {
+                    let handled = SendMessageW(parent, WM_OMNIBAR_EDIT_KEY, wparam, lparam);
+                    if handled.0 != 0 {
+                        return LRESULT(0);
+                    }
+                }
             }
         }
     }

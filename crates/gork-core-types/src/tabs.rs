@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::compact::{CompactEvent, CompactState};
@@ -1184,15 +1186,7 @@ impl BrowserSession {
     }
 
     fn subtree_height(&self, folder_id: u64) -> usize {
-        let Some(folder) = self.folders.iter().find(|item| item.id == folder_id) else {
-            return 0;
-        };
-        folder
-            .child_folder_ids
-            .iter()
-            .map(|child| 1 + self.subtree_height(*child))
-            .max()
-            .unwrap_or(0)
+        subtree_height_in(&self.folders, folder_id, &mut HashSet::new())
     }
 
     pub fn create_folder_from_active(&mut self) -> Option<u64> {
@@ -1349,40 +1343,45 @@ impl BrowserSession {
     }
 
     fn sanitize_folders(&mut self) {
-        let live: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
-        let folder_ids: Vec<u64> = self.folders.iter().map(|f| f.id).collect();
-        for folder in &mut self.folders {
-            folder.tab_ids.retain(|id| live.contains(id));
-            folder
-                .child_folder_ids
-                .retain(|id| folder_ids.contains(id) && *id != folder.id);
-            if folder
-                .parent_id
-                .is_some_and(|parent| !folder_ids.contains(&parent) || parent == folder.id)
-            {
-                folder.parent_id = None;
+        self.stash_active_workspace();
+        remint_colliding_ids(self);
+        for workspace in &mut self.workspaces {
+            sanitize_folder_list(&mut workspace.folders, &workspace.tabs);
+        }
+        sanitize_essentials(&mut self.essentials, &mut self.next_essential_id);
+        self.recompute_next_ids();
+        if let Some(workspace) = self.workspaces.get(self.active_workspace) {
+            self.tabs = workspace.tabs.clone();
+            self.active = workspace.active;
+            self.folders = workspace.folders.clone();
+            self.split = workspace.split.clone();
+        }
+    }
+
+    fn recompute_next_ids(&mut self) {
+        let mut max_tab = 0u64;
+        let mut max_folder = 0u64;
+        let mut max_workspace = 0u64;
+        for workspace in &self.workspaces {
+            max_workspace = max_workspace.max(workspace.id);
+            for tab in &workspace.tabs {
+                max_tab = max_tab.max(tab.id.0);
+            }
+            for folder in &workspace.folders {
+                max_folder = max_folder.max(folder.id);
             }
         }
-        let max_id = self.folders.iter().map(|f| f.id).max().unwrap_or(0);
-        if self.next_folder_id <= max_id {
-            self.next_folder_id = max_id + 1;
+        for tab in &self.tabs {
+            max_tab = max_tab.max(tab.id.0);
         }
-        let max_tab = self.tabs.iter().map(|t| t.id.0).max().unwrap_or(0);
-        if self.next_id <= max_tab {
-            self.next_id = max_tab + 1;
+        for folder in &self.folders {
+            max_folder = max_folder.max(folder.id);
         }
         let max_essential = self.essentials.iter().map(|e| e.id).max().unwrap_or(0);
-        if self.next_essential_id <= max_essential {
-            self.next_essential_id = max_essential + 1;
-        }
-        for (index, essential) in self.essentials.iter_mut().enumerate() {
-            if essential.id == 0 {
-                essential.id = (index as u64) + 1;
-            }
-            if essential.pinned_url.is_empty() {
-                essential.pinned_url = essential.url.clone();
-            }
-        }
+        self.next_id = self.next_id.max(max_tab + 1).max(1);
+        self.next_folder_id = self.next_folder_id.max(max_folder + 1).max(1);
+        self.next_workspace_id = self.next_workspace_id.max(max_workspace + 1).max(2);
+        self.next_essential_id = self.next_essential_id.max(max_essential + 1).max(1);
     }
 
     pub fn restore_ids(&mut self, next_id: u64, next_workspace_id: u64, next_folder_id: u64) {
@@ -1474,4 +1473,184 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
         return 1.0;
     }
     ((zoom * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+fn subtree_height_in(folders: &[TabFolder], folder_id: u64, visiting: &mut HashSet<u64>) -> usize {
+    if !visiting.insert(folder_id) {
+        return 0;
+    }
+    let Some(folder) = folders.iter().find(|item| item.id == folder_id) else {
+        visiting.remove(&folder_id);
+        return 0;
+    };
+    let height = folder
+        .child_folder_ids
+        .iter()
+        .map(|child| 1 + subtree_height_in(folders, *child, visiting))
+        .max()
+        .unwrap_or(0);
+    visiting.remove(&folder_id);
+    height
+}
+
+fn sanitize_essentials(essentials: &mut [Essential], next_essential_id: &mut u64) {
+    let mut seen = HashSet::new();
+    for (index, essential) in essentials.iter_mut().enumerate() {
+        if essential.id == 0 || !seen.insert(essential.id) {
+            essential.id = (*next_essential_id).max((index as u64) + 1);
+            while !seen.insert(essential.id) {
+                essential.id += 1;
+            }
+            *next_essential_id = essential.id + 1;
+        }
+        if essential.pinned_url.is_empty() {
+            essential.pinned_url = essential.url.clone();
+        }
+    }
+}
+
+fn sanitize_folder_list(folders: &mut [TabFolder], tabs: &[Tab]) {
+    let live: HashSet<TabId> = tabs.iter().map(|tab| tab.id).collect();
+    let folder_ids: HashSet<u64> = folders.iter().map(|folder| folder.id).collect();
+    for folder in folders.iter_mut() {
+        folder.tab_ids.retain(|id| live.contains(id));
+        if folder
+            .parent_id
+            .is_some_and(|parent| !folder_ids.contains(&parent) || parent == folder.id)
+        {
+            folder.parent_id = None;
+        }
+    }
+    let parent_of: HashMap<u64, Option<u64>> = folders
+        .iter()
+        .map(|folder| (folder.id, folder.parent_id))
+        .collect();
+    for folder in folders.iter_mut() {
+        let mut seen = HashSet::new();
+        seen.insert(folder.id);
+        let mut current = folder.parent_id;
+        let mut depth = 0usize;
+        while let Some(id) = current {
+            if !seen.insert(id) || depth + 1 >= FOLDER_DEPTH_CAP {
+                folder.parent_id = None;
+                break;
+            }
+            depth += 1;
+            current = parent_of.get(&id).copied().flatten();
+        }
+    }
+    let parents: HashMap<u64, Option<u64>> = folders
+        .iter()
+        .map(|folder| (folder.id, folder.parent_id))
+        .collect();
+    for folder in folders.iter_mut() {
+        folder.child_folder_ids = parents
+            .iter()
+            .filter_map(|(id, parent)| {
+                if *parent == Some(folder.id) {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        folder.child_folder_ids.sort_unstable();
+    }
+}
+
+fn remint_colliding_ids(session: &mut BrowserSession) {
+    let mut seen_workspaces = HashSet::new();
+    let mut next_workspace = session
+        .workspaces
+        .iter()
+        .map(|workspace| workspace.id)
+        .max()
+        .unwrap_or(1)
+        + 1;
+    for workspace in &mut session.workspaces {
+        if workspace.id == 0 || !seen_workspaces.insert(workspace.id) {
+            workspace.id = next_workspace;
+            next_workspace += 1;
+            seen_workspaces.insert(workspace.id);
+        }
+    }
+
+    let mut seen_tabs = HashSet::new();
+    let mut next_tab = session
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.tabs.iter().map(|tab| tab.id.0))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for workspace in &mut session.workspaces {
+        let mut remap = HashMap::new();
+        for tab in &mut workspace.tabs {
+            if tab.id.0 == 0 || !seen_tabs.insert(tab.id) {
+                let new_id = TabId(next_tab);
+                next_tab += 1;
+                remap.insert(tab.id, new_id);
+                tab.id = new_id;
+                seen_tabs.insert(new_id);
+            }
+        }
+        if !remap.is_empty() {
+            if let Some(active) = workspace.active {
+                if let Some(mapped) = remap.get(&active) {
+                    workspace.active = Some(*mapped);
+                }
+            }
+            if let Some(split) = workspace.split.as_mut() {
+                if let Some(mapped) = remap.get(&split.left_tab_id) {
+                    split.left_tab_id = *mapped;
+                }
+                if let Some(mapped) = remap.get(&split.right_tab_id) {
+                    split.right_tab_id = *mapped;
+                }
+            }
+            for folder in &mut workspace.folders {
+                for tab_id in &mut folder.tab_ids {
+                    if let Some(mapped) = remap.get(tab_id) {
+                        *tab_id = *mapped;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_folders = HashSet::new();
+    let mut next_folder = session
+        .workspaces
+        .iter()
+        .flat_map(|workspace| workspace.folders.iter().map(|folder| folder.id))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for workspace in &mut session.workspaces {
+        let mut remap = HashMap::new();
+        for folder in &mut workspace.folders {
+            if folder.id == 0 || !seen_folders.insert(folder.id) {
+                let new_id = next_folder;
+                next_folder += 1;
+                remap.insert(folder.id, new_id);
+                folder.id = new_id;
+                seen_folders.insert(new_id);
+            }
+        }
+        if remap.is_empty() {
+            continue;
+        }
+        for folder in &mut workspace.folders {
+            if let Some(parent) = folder.parent_id {
+                if let Some(mapped) = remap.get(&parent) {
+                    folder.parent_id = Some(*mapped);
+                }
+            }
+            for child in &mut folder.child_folder_ids {
+                if let Some(mapped) = remap.get(child) {
+                    *child = *mapped;
+                }
+            }
+        }
+    }
 }

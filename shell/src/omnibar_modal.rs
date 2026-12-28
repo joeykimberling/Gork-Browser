@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW,
     GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
     CS_VREDRAW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, HMENU, SW_SHOW, WINDOW_EX_STYLE,
-    WM_ACTIVATE, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WNDCLASSW, WNDPROC, WS_BORDER,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_ACTIVATE, WM_COMMAND, WM_DESTROY, WM_GETOBJECT, WM_KEYDOWN, WM_KILLFOCUS, WNDCLASSW,
+    WNDPROC, WS_BORDER, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
@@ -34,6 +34,10 @@ struct ModalState {
     edit_proc: isize,
     items: Vec<AutocompleteSuggestion>,
     selected: usize,
+    explicit: bool,
+    session: BrowserSession,
+    history: HistoryStore,
+    bookmarks: BookmarkStore,
 }
 
 impl OmnibarModal {
@@ -78,6 +82,10 @@ impl OmnibarModal {
                     edit_proc: 0,
                     items: suggest(current, session, history, bookmarks),
                     selected: 0,
+                    explicit: false,
+                    session: session.clone(),
+                    history: history.clone(),
+                    bookmarks: bookmarks.clone(),
                 })) as isize,
             );
             let input = CreateWindowExW(
@@ -153,6 +161,52 @@ fn local_matches(
         .join("\n")
 }
 
+unsafe fn refresh_from_edit(hwnd: HWND) {
+    let input =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_INPUT).unwrap_or_default();
+    let query = read_hwnd_text(input);
+    if let Some(state) = modal_state(hwnd) {
+        state.items = suggest(&query, &state.session, &state.history, &state.bookmarks);
+        state.selected = 0;
+        state.explicit = false;
+    }
+    refresh_matches(hwnd);
+}
+
+unsafe fn refresh_matches(hwnd: HWND) {
+    let input =
+        windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_INPUT).unwrap_or_default();
+    let query = read_hwnd_text(input);
+    let text = if let Some(state) = modal_state(hwnd) {
+        if state.items.is_empty() {
+            resolve_omnibar(&query)
+                .target_url()
+                .map(|url| format!("Go  {url}"))
+                .unwrap_or_default()
+        } else {
+            state
+                .items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| {
+                    let mark = if state.explicit && i == state.selected {
+                        ">"
+                    } else {
+                        " "
+                    };
+                    format!("{mark}{}. {}  {}", i + 1, item.title, item.subtitle)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+    } else {
+        String::new()
+    };
+    if let Ok(label) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_MATCHES) {
+        set_hwnd_text(label, &text);
+    }
+}
+
 unsafe fn register() {
     let class = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
@@ -194,6 +248,8 @@ unsafe extern "system" fn edit_proc(
                     let delta = if wparam.0 as u16 == VK_DOWN.0 { 1 } else { -1 };
                     let len = state.items.len() as isize;
                     state.selected = (state.selected as isize + delta).rem_euclid(len) as usize;
+                    state.explicit = true;
+                    refresh_matches(parent);
                 }
             }
             return LRESULT(0);
@@ -221,6 +277,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return result;
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            let notify = ((wparam.0 >> 16) & 0xFFFF) as u16;
+            if id == ID_INPUT && notify == 0x0300 {
+                refresh_from_edit(hwnd);
+            }
+            LRESULT(0)
         }
         WM_KEYDOWN => {
             if wparam.0 as u16 == VK_ESCAPE.0 {
@@ -271,8 +335,13 @@ unsafe fn commit(hwnd: HWND) {
         return;
     }
     let parent = (*ptr).parent;
-    let chosen = modal_state(hwnd)
-        .and_then(|state| state.items.get(state.selected).map(|item| item.url.clone()));
+    let chosen = modal_state(hwnd).and_then(|state| {
+        if state.explicit {
+            state.items.get(state.selected).map(|item| item.url.clone())
+        } else {
+            None
+        }
+    });
     let url = chosen.or_else(|| resolve_omnibar(&text).target_url().map(str::to_string));
     if let Some(url) = url {
         let boxed = Box::into_raw(Box::new(url));

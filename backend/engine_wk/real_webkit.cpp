@@ -492,6 +492,7 @@ void clear_page_clients(WKPageRef page)
     navigation.base.version = 0;
     WKPageSetPageNavigationClient(page, &navigation.base);
     WKPageSetPageStateClient(page, nullptr);
+    WKPageSetPageFindClient(page, nullptr);
 }
 
 WKContextRef shared_context(GorkEngine* engine)
@@ -1439,20 +1440,28 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
                 item->find_active = match_count == 0 ? 0 : 1;
             }
         }
-        engine_notify_find_count(eng, match_count);
+        unsigned generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            if (EngineView* item = find_view_by_page(eng, page_ref))
+                generation = item->find_generation;
+        }
+        engine_notify_find_count(eng, match_count, generation);
     };
     client.didFailToFindString = [](WKPageRef page_ref, WKStringRef, const void* info) {
         auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
         if (!eng)
             return;
+        unsigned generation = 0;
         {
             std::lock_guard<std::mutex> lock(eng->stub_mu);
             if (EngineView* item = find_view_by_page(eng, page_ref)) {
                 item->find_matches = 0;
                 item->find_active = 0;
+                generation = item->find_generation;
             }
         }
-        engine_notify_find_count(eng, 0);
+        engine_notify_find_count(eng, 0, generation);
     };
     client.didCountStringMatches = [](WKPageRef page_ref, WKStringRef, unsigned match_count, const void* info) {
         auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
@@ -1463,7 +1472,13 @@ void install_find_client(GorkEngine* engine, WKPageRef page)
             if (EngineView* item = find_view_by_page(eng, page_ref))
                 item->find_matches = match_count;
         }
-        engine_notify_find_count(eng, match_count);
+        unsigned generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(eng->stub_mu);
+            if (EngineView* item = find_view_by_page(eng, page_ref))
+                generation = item->find_generation;
+        }
+        engine_notify_find_count(eng, match_count, generation);
     };
     WKPageSetPageFindClient(page, &client.base);
 }
@@ -1485,6 +1500,12 @@ int engine_find_in_page(GorkEngine* engine, GorkHwnd view, const char* query, in
     }
     if (!page)
         return 0;
+    {
+        std::lock_guard<std::mutex> lock(engine->stub_mu);
+        auto it = engine->views.find(view);
+        if (it != engine->views.end())
+            ++it->second.find_generation;
+    }
     install_find_client(engine, page);
     WKStringRef text = WKStringCreateWithUTF8CString(query);
     WKFindOptions options = kGorkFindWrapAround | kGorkFindShowIndicator | kGorkFindShowHighlight;
@@ -1529,6 +1550,7 @@ void engine_hide_find_ui(GorkEngine* engine, GorkHwnd view)
             return;
         it->second.find_matches = 0;
         it->second.find_active = 0;
+        ++it->second.find_generation;
 #if defined(_WIN32)
         page = static_cast<WKPageRef>(it->second.wk_page);
 #endif

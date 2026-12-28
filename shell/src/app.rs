@@ -4895,6 +4895,14 @@ impl App {
         self.dismiss_ask_gork();
         self.close_settings_view();
         self.close_library();
+        self.close_little_gork_registry();
+        if let Some(little) = self.little_gork.take() {
+            unsafe {
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(little.hwnd).as_bool() {
+                    let _ = DestroyWindow(little.hwnd);
+                }
+            }
+        }
         if let Some(mut fetch) = self.live_fetch.take() {
             fetch.cancel();
         }
@@ -5717,7 +5725,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if app.shutdown_done
         && !matches!(
             msg,
-            WM_PAINT | WM_GETOBJECT | WM_DESTROY | WM_NCDESTROY | WM_CLOSE
+            WM_PAINT | WM_GETOBJECT | WM_DESTROY | WM_NCDESTROY | WM_CLOSE | WM_LITTLE_GORK_CLOSED
         )
     {
         return DefWindowProcW(hwnd, msg, wparam, lparam);

@@ -161,7 +161,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut LittleState;
             if !ptr.is_null() {
                 let parent = (*ptr).parent;
-                let _ = PostMessageW(parent, WM_LITTLE_GORK_CLOSED, WPARAM(0), LPARAM(0));
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(parent).as_bool() {
+                    let _ = PostMessageW(parent, WM_LITTLE_GORK_CLOSED, WPARAM(0), LPARAM(0));
+                }
             }
             LRESULT(0)
         }

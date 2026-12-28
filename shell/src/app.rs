@@ -175,8 +175,12 @@ struct App {
     command_palette: Option<crate::command_palette_modal::CommandPaletteModal>,
     downloads: gork_core_types::DownloadStore,
     downloads_ui: Option<crate::downloads_popup::DownloadsPopup>,
+    download_runtime_ids: HashMap<u64, u64>,
     pip: Option<crate::pip_window::PipWindow>,
     pip_view: Option<ViewHandleWrap>,
+    pip_ctx: *mut ViewCallbackCtx,
+    pip_source: Option<TabId>,
+    pip_muted_source: bool,
     media_tab: Option<TabId>,
     phase9_ctx: *mut Phase9Ctx,
     hover: HoverTarget,
@@ -225,9 +229,16 @@ struct Phase9Ctx {
 
 const WM_GLANCE_REQUEST: u32 = 0x8018;
 const WM_DOWNLOAD_EVENT: u32 = 0x8019;
+const WM_MEDIA_EVENT: u32 = 0x8020;
 
 struct GlanceRequestPayload {
     url: String,
+}
+
+struct MediaEventPayload {
+    view: usize,
+    audible: i32,
+    muted: i32,
 }
 
 struct DownloadEventPayload {
@@ -458,8 +469,12 @@ impl App {
             command_palette: None,
             downloads: crate::downloads_store::load(&user_data_dir),
             downloads_ui: None,
+            download_runtime_ids: HashMap::new(),
             pip: None,
             pip_view: None,
+            pip_ctx: ptr::null_mut(),
+            pip_source: None,
+            pip_muted_source: false,
             media_tab: None,
             phase9_ctx: ptr::null_mut(),
             hover: HoverTarget::None,
@@ -1347,6 +1362,9 @@ impl App {
     }
 
     fn close_tab_ui(&mut self, id: TabId, force: bool) {
+        if self.pip_source == Some(id) {
+            self.close_pip();
+        }
         self.destroy_tab_view(id);
         if force {
             self.session.close_tab_force(id);
@@ -1358,6 +1376,9 @@ impl App {
     }
 
     fn unload_tab_ui(&mut self, id: TabId) {
+        if self.pip_source == Some(id) {
+            self.close_pip();
+        }
         self.destroy_tab_view(id);
         self.session.unload_tab(id);
         self.mark_session_dirty();
@@ -1366,6 +1387,7 @@ impl App {
     }
 
     fn destroy_all_views(&mut self) {
+        self.close_pip();
         self.destroy_glance_view();
         self.destroy_grok_view();
         if let Some(backend) = &self.backend {
@@ -2098,17 +2120,28 @@ impl App {
             self.close_pip();
             return;
         }
+        let source = self.media_tab.or(self.session.active);
+        self.pip_source = source;
         self.pip = crate::pip_window::PipWindow::open(self.hwnd);
-        let url = self
-            .session
-            .active_tab()
-            .map(|t| t.url.clone())
+        let url = source
+            .and_then(|id| self.session.tab(id).map(|t| t.url.clone()))
+            .or_else(|| self.session.active_tab().map(|t| t.url.clone()))
             .unwrap_or_else(|| "about:blank".into());
+        if let (Some(backend), Some(view)) = (
+            &self.backend,
+            source.and_then(|id| self.views.get(&id).copied()),
+        ) {
+            if !backend.view_is_muted(view.0) {
+                backend.set_view_muted(view.0, true);
+                self.pip_muted_source = true;
+            }
+        }
         if let (Some(pip), Some(backend)) = (&self.pip, &self.backend) {
             let ctx = Box::into_raw(Box::new(ViewCallbackCtx {
                 hwnd: self.hwnd,
                 tab_id: AtomicU64::new(GLANCE_CALLBACK_TAB_ID),
             }));
+            self.pip_ctx = ctx;
             let callbacks = GorkViewCallbacks {
                 on_title_changed: Some(on_title_changed),
                 on_url_changed: Some(on_url_changed),
@@ -2135,41 +2168,149 @@ impl App {
         }
     }
 
+    fn resize_pip_view(&mut self) {
+        let Some(pip) = &self.pip else {
+            return;
+        };
+        let mut client = RECT::default();
+        let dpi = unsafe {
+            let _ = GetClientRect(pip.hwnd, &mut client);
+            GetDpiForWindow(pip.hwnd)
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.pip_view) {
+            backend.resize_view(
+                view.0,
+                content_rect_to_view(
+                    gork_core_types::layout::ContentRect {
+                        x: 0,
+                        y: 0,
+                        width: px_to_dip(client.right.max(1), dpi),
+                        height: px_to_dip(client.bottom.max(1), dpi),
+                    },
+                    dpi,
+                ),
+            );
+        }
+    }
+
     fn close_pip(&mut self) {
         if let (Some(backend), Some(view)) = (&self.backend, self.pip_view.take()) {
             backend.destroy_view(view.0);
         }
+        if !self.pip_ctx.is_null() {
+            unsafe {
+                drop(Box::from_raw(self.pip_ctx));
+            }
+            self.pip_ctx = ptr::null_mut();
+        }
+        if self.pip_muted_source {
+            if let (Some(id), Some(backend)) = (self.pip_source, &self.backend) {
+                if let Some(view) = self.views.get(&id).copied() {
+                    backend.set_view_muted(view.0, false);
+                }
+            }
+            self.pip_muted_source = false;
+        }
+        self.pip_source = None;
         if let Some(pip) = self.pip.take() {
             pip.close();
         }
     }
 
     fn poll_media(&mut self) {
-        let ids: Vec<(TabId, ViewHandleWrap)> =
-            self.views.iter().map(|(id, view)| (*id, *view)).collect();
+        let mut query: Vec<(TabId, ViewHandleWrap)> = self
+            .session
+            .visible_tab_ids()
+            .into_iter()
+            .filter_map(|id| self.views.get(&id).copied().map(|view| (id, view)))
+            .collect();
+        if let Some(id) = self.media_tab {
+            if let Some(view) = self.views.get(&id).copied() {
+                if !query.iter().any(|(tab, _)| *tab == id) {
+                    query.push((id, view));
+                }
+            }
+        }
         let mut audible = None;
+        let mut muted = false;
         if let Some(backend) = &self.backend {
-            for (id, view) in ids {
+            for (id, view) in &query {
                 let _ = backend.refresh_media_state(view.0);
                 if backend.view_is_audible(view.0) || backend.view_is_muted(view.0) {
-                    audible = Some(id);
+                    audible = Some(*id);
+                    muted = backend.view_is_muted(view.0);
                 }
             }
         }
         self.media_tab = audible;
+        self.session.media_tab = audible;
+        self.session.media_muted = muted;
+    }
+
+    fn handle_media_event(&mut self, payload: MediaEventPayload) {
+        let tab = self
+            .views
+            .iter()
+            .find_map(|(id, view)| (view.0.as_raw() as usize == payload.view).then_some(*id));
+        if payload.audible != 0 || payload.muted != 0 {
+            if let Some(id) = tab {
+                self.media_tab = Some(id);
+                self.session.media_tab = Some(id);
+                self.session.media_muted = payload.muted != 0;
+            }
+        } else if tab == self.media_tab {
+            self.media_tab = None;
+            self.session.media_tab = None;
+            self.session.media_muted = false;
+        }
+        self.painter.discard();
+    }
+
+    fn media_play_pause(&mut self) {
+        let Some(id) = self.media_tab.or(self.session.active) else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            backend.media_play_pause(view.0);
+        }
+    }
+
+    fn media_toggle_mute(&mut self) {
+        let Some(id) = self.media_tab.or(self.session.active) else {
+            return;
+        };
+        if let (Some(backend), Some(view)) = (&self.backend, self.views.get(&id).copied()) {
+            let muted = backend.view_is_muted(view.0);
+            backend.set_view_muted(view.0, !muted);
+            self.session.media_muted = !muted;
+        }
+    }
+
+    fn media_jump_to_tab(&mut self) {
+        if let Some(id) = self.media_tab {
+            self.session.activate(id);
+            self.activate_current_tab();
+        }
     }
 
     fn handle_download_event(&mut self, payload: DownloadEventPayload) {
-        use gork_core_types::{DownloadRecord, DownloadState};
+        use gork_core_types::{bind_runtime_download_id, DownloadRecord, DownloadState};
+        let store_id =
+            bind_runtime_download_id(&self.downloads, &mut self.download_runtime_ids, payload.id);
+        let existed = self
+            .downloads
+            .entries
+            .iter()
+            .any(|item| item.id == store_id);
         let mut record = self
             .downloads
             .entries
             .iter()
-            .find(|item| item.id == payload.id)
+            .find(|item| item.id == store_id)
             .cloned()
             .unwrap_or_else(|| {
                 DownloadRecord::start(
-                    payload.id,
+                    store_id,
                     payload.url.clone(),
                     payload.filename.clone(),
                     &payload.path,
@@ -2193,7 +2334,11 @@ impl App {
             3 => record.cancel(),
             _ => record.state = DownloadState::InProgress,
         }
-        crate::downloads_store::upsert_and_save(&self.user_data_dir, &mut self.downloads, record);
+        let persist = !existed || payload.state != 0;
+        self.downloads.upsert(record);
+        if persist {
+            crate::downloads_store::save(&self.user_data_dir, &self.downloads);
+        }
         if let Some(ui) = &self.downloads_ui {
             ui.refresh_store(&self.downloads);
         }
@@ -2202,8 +2347,10 @@ impl App {
     fn handle_download_action(&mut self, action: crate::downloads_popup::DownloadUiAction) {
         match action {
             crate::downloads_popup::DownloadUiAction::Cancel(id) => {
+                let runtime = gork_core_types::runtime_id_for_store(&self.download_runtime_ids, id)
+                    .unwrap_or(id);
                 if let Some(backend) = &self.backend {
-                    backend.cancel_download(id);
+                    backend.cancel_download(runtime);
                 }
                 if let Some(item) = self.downloads.get_mut(id) {
                     item.cancel();
@@ -2231,6 +2378,9 @@ impl App {
     }
 
     fn open_glance_url(&mut self, url: &str) {
+        if !gork_core_types::tabs::GlancePreview::url_allowed(url) {
+            return;
+        }
         self.session.open_glance(Some(url));
         if self.glance_chrome.is_none() {
             self.glance_chrome = GlanceChrome::create(self.hwnd).ok();
@@ -2255,10 +2405,13 @@ impl App {
         if url.is_empty() {
             return;
         }
+        let orig_active = self.session.active;
         let id = self.session.open_tab(url);
-        if let Some(active) = self.session.active {
-            self.session.split_with_tab(active);
-            self.session.split_with_tab(id);
+        if let Some(active) = orig_active {
+            if active != id {
+                self.session.split_with_tab(active);
+                self.session.split_with_tab(id);
+            }
         }
         self.toggle_split_view_refresh();
     }
@@ -3750,6 +3903,15 @@ impl App {
         } else {
             self.session.clone()
         };
+        if let Some(action) = crate::sidebar::hit_test_media_player(&session, x, y, dpi, metrics) {
+            match action {
+                crate::sidebar::MediaPlayerClick::PlayPause => self.media_play_pause(),
+                crate::sidebar::MediaPlayerClick::Mute => self.media_toggle_mute(),
+                crate::sidebar::MediaPlayerClick::Jump => self.media_jump_to_tab(),
+                crate::sidebar::MediaPlayerClick::Pip => self.open_pip(),
+            }
+            return;
+        }
         match hit_test_sidebar_px(&session, x, y, dpi, metrics, self.tab_scroll) {
             Some(SidebarClick::Essential(i)) => {
                 self.blur_active_view();
@@ -3869,6 +4031,7 @@ impl App {
         if let Some(ui) = self.downloads_ui.take() {
             ui.close();
         }
+        crate::downloads_store::save(&self.user_data_dir, &self.downloads);
         self.close_pip();
         if let Some(rename) = self.workspace_rename.take() {
             rename.close();
@@ -5106,6 +5269,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        WM_MEDIA_EVENT => {
+            if lparam.0 != 0 {
+                let payload = Box::from_raw(lparam.0 as *mut MediaEventPayload);
+                app.handle_media_event(*payload);
+            }
+            LRESULT(0)
+        }
         crate::command_palette_modal::WM_PALETTE_EXECUTE => {
             if let Some(action) = crate::command_palette_modal::decode_action(lparam) {
                 app.apply_palette_action(action);
@@ -5128,7 +5298,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         crate::pip_window::WM_PIP_CLOSED => {
             app.pip = None;
-            app.pip_view = None;
+            app.close_pip();
+            LRESULT(0)
+        }
+        crate::pip_window::WM_PIP_RESIZE => {
+            app.resize_pip_view();
             LRESULT(0)
         }
         WM_ASK_GORK_CLOSED => {
@@ -5333,18 +5507,33 @@ unsafe extern "C" fn on_download_event(
 }
 
 unsafe extern "C" fn on_media_event(
-    _user: *mut std::ffi::c_void,
-    _view: *mut std::ffi::c_void,
-    _audible: i32,
-    _muted: i32,
+    user: *mut std::ffi::c_void,
+    view: *mut std::ffi::c_void,
+    audible: i32,
+    muted: i32,
 ) {
+    if user.is_null() {
+        return;
+    }
+    let ctx = &*(user as *const Phase9Ctx);
+    let boxed = Box::into_raw(Box::new(MediaEventPayload {
+        view: view as usize,
+        audible,
+        muted,
+    }));
+    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+        ctx.hwnd,
+        WM_MEDIA_EVENT,
+        WPARAM(0),
+        LPARAM(boxed as isize),
+    );
 }
 
 fn open_download_path(path: &str, reveal: bool) {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if reveal {
-            let mut cmd: Vec<u16> = format!("explorer.exe /select,\"{path}\"")
+            let mut cmd: Vec<u16> = format!("/select,\"{path}\"")
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();

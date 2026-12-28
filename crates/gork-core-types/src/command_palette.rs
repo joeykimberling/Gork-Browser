@@ -240,7 +240,12 @@ pub fn palette_items(session: &BrowserSession) -> Vec<PaletteItem> {
             action: PaletteAction::SwitchWorkspace(index),
             score: 0,
         });
-        for tab in &workspace.tabs {
+        let tabs = if index == session.active_workspace {
+            session.tabs.as_slice()
+        } else {
+            workspace.tabs.as_slice()
+        };
+        for tab in tabs {
             items.push(PaletteItem {
                 kind: PaletteKind::Tab,
                 title: if tab.title.is_empty() {

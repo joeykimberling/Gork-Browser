@@ -1,21 +1,28 @@
-use gork_core_types::{DownloadState, DownloadStore};
+use gork_core_types::{
+    download_row_action, download_row_at, DownloadRowAction, DownloadState, DownloadStore,
+};
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    InvalidateRect, SelectObject, SetBkMode, SetTextColor, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE,
+    DT_VCENTER, PAINTSTRUCT, TRANSPARENT,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, GetWindowRect,
-    RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, HMENU, SW_SHOW, WM_ACTIVATE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_RBUTTONDOWN, WNDCLASSW, WS_BORDER, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW,
+    GetWindowRect, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, HMENU, SW_SHOW, WM_ACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_PAINT, WM_RBUTTONDOWN, WNDCLASSW, WS_BORDER, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
+use crate::layout::px_to_dip;
 use crate::titlebar::{apply_round_corners, scale};
-use crate::winutil::set_hwnd_text;
 
 const CLASS: windows::core::PCWSTR = w!("GorkDownloadsPopup");
-const ID_LIST: i32 = 1601;
 
 pub const WM_DOWNLOADS_CLOSED: u32 = 0x801C;
 pub const WM_DOWNLOADS_ACTION: u32 = 0x801D;
@@ -74,20 +81,6 @@ impl DownloadsPopup {
                     store: store.clone(),
                 })) as isize,
             );
-            let _ = CreateWindowExW(
-                windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE::default(),
-                w!("STATIC"),
-                w!(""),
-                crate::winutil::child_style(0),
-                scale(12, dpi),
-                scale(12, dpi),
-                width - scale(24, dpi),
-                height - scale(24, dpi),
-                hwnd,
-                crate::winutil::ctrl_id(ID_LIST),
-                None,
-                None,
-            );
             refresh(hwnd);
             let _ = SetForegroundWindow(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -133,33 +126,102 @@ unsafe fn popup_state(hwnd: HWND) -> Option<&'static mut PopupState> {
 }
 
 unsafe fn refresh(hwnd: HWND) {
-    let text = if let Some(state) = popup_state(hwnd) {
+    let _ = InvalidateRect(hwnd, None, true);
+}
+
+unsafe fn paint_popup(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let dpi = GetDpiForWindow(hwnd);
+    let bg = CreateSolidBrush(COLORREF(0x002B2B2B));
+    let _ = FillRect(hdc, &client, bg);
+    let _ = DeleteObject(bg);
+    let font = CreateFontW(
+        -scale(13, dpi),
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        w!("Segoe UI"),
+    );
+    let old_font = SelectObject(hdc, font);
+    let _ = SetBkMode(hdc, TRANSPARENT);
+    let _ = SetTextColor(hdc, COLORREF(0x00F5F5F5));
+    if let Some(state) = popup_state(hwnd) {
         if state.store.entries.is_empty() {
-            "No downloads yet.".into()
+            let mut empty: Vec<u16> = "No downloads yet.".encode_utf16().collect();
+            let mut rect = RECT {
+                left: scale(12, dpi),
+                top: scale(12, dpi),
+                right: client.right - scale(12, dpi),
+                bottom: scale(40, dpi),
+            };
+            let _ = DrawTextW(
+                hdc,
+                &mut empty,
+                &mut rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
         } else {
-            state
-                .store
-                .entries
-                .iter()
-                .take(12)
-                .map(|item| {
-                    let status = match item.state {
-                        DownloadState::InProgress => format!("{} bytes", item.received_bytes),
-                        DownloadState::Completed => "Completed — click to open".into(),
-                        DownloadState::Failed => "Failed".into(),
-                        DownloadState::Canceled => "Canceled".into(),
-                    };
-                    format!("{}  ({status})", item.filename)
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
+            for (index, item) in state.store.entries.iter().take(12).enumerate() {
+                let top = scale(12 + index as i32 * 32, dpi);
+                let status = match item.state {
+                    DownloadState::InProgress => "Cancel",
+                    DownloadState::Completed => "Open",
+                    DownloadState::Failed | DownloadState::Canceled => "Remove",
+                };
+                let mut label: Vec<u16> = format!("{}  ({status})", item.filename)
+                    .encode_utf16()
+                    .collect();
+                let mut rect = RECT {
+                    left: scale(12, dpi),
+                    top,
+                    right: client.right - scale(12, dpi),
+                    bottom: top + scale(32, dpi),
+                };
+                let _ = DrawTextW(
+                    hdc,
+                    &mut label,
+                    &mut rect,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
         }
-    } else {
-        String::new()
-    };
-    if let Ok(label) = windows::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, ID_LIST) {
-        set_hwnd_text(label, &text);
     }
+    let _ = SelectObject(hdc, old_font);
+    let _ = DeleteObject(font);
+    let _ = EndPaint(hwnd, &ps);
+}
+
+unsafe fn action_for_click(hwnd: HWND, x: i32, y: i32, reveal: bool) -> Option<DownloadUiAction> {
+    let state = popup_state(hwnd)?;
+    let dpi = GetDpiForWindow(hwnd);
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let row = download_row_at(px_to_dip(y, dpi), state.store.entries.len())?;
+    let item = state.store.entries.get(row)?;
+    if reveal {
+        return (item.state == DownloadState::Completed)
+            .then(|| DownloadUiAction::Reveal(item.path.clone()));
+    }
+    Some(
+        match download_row_action(px_to_dip(x, dpi), px_to_dip(client.right, dpi), item.state) {
+            DownloadRowAction::Cancel => DownloadUiAction::Cancel(item.id),
+            DownloadRowAction::Open => DownloadUiAction::Open(item.path.clone()),
+            DownloadRowAction::Reveal => DownloadUiAction::Reveal(item.path.clone()),
+            DownloadRowAction::Remove => DownloadUiAction::Remove(item.id),
+        },
+    )
 }
 
 unsafe fn post_action(hwnd: HWND, action: DownloadUiAction) {
@@ -178,6 +240,11 @@ unsafe fn post_action(hwnd: HWND, action: DownloadUiAction) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            paint_popup(hwnd);
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             if wparam.0 as u16 == VK_ESCAPE.0 {
                 let _ = DestroyWindow(hwnd);
@@ -186,34 +253,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONDOWN => {
-            if let Some(state) = popup_state(hwnd) {
-                if let Some(first) = state.store.entries.first() {
-                    match first.state {
-                        DownloadState::InProgress => {
-                            post_action(hwnd, DownloadUiAction::Cancel(first.id))
-                        }
-                        DownloadState::Completed => {
-                            post_action(hwnd, DownloadUiAction::Open(first.path.clone()))
-                        }
-                        DownloadState::Failed | DownloadState::Canceled => {
-                            post_action(hwnd, DownloadUiAction::Remove(first.id))
-                        }
-                    }
-                } else {
-                    post_action(hwnd, DownloadUiAction::ClearCompleted);
-                }
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(action) = action_for_click(hwnd, x, y, false) {
+                post_action(hwnd, action);
+            } else {
+                post_action(hwnd, DownloadUiAction::ClearCompleted);
             }
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
-            if let Some(state) = popup_state(hwnd) {
-                if let Some(first) = state.store.entries.first() {
-                    if first.state == DownloadState::Completed {
-                        post_action(hwnd, DownloadUiAction::Reveal(first.path.clone()));
-                    } else {
-                        post_action(hwnd, DownloadUiAction::ClearCompleted);
-                    }
-                }
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            if let Some(action) = action_for_click(hwnd, x, y, true) {
+                post_action(hwnd, action);
             }
             LRESULT(0)
         }

@@ -23,7 +23,9 @@
 #  include <WebKit/WKContextPrivate.h>
 #  include <WebKit/WKFramePolicyListener.h>
 #  include <WebKit/WKNavigationActionRef.h>
+#  include <WebKit/WKNavigationResponseRef.h>
 #  include <WebKit/WKPageLoadTypes.h>
+#  include <WebKit/WKURLResponse.h>
 #  include <WebKit/WKPageConfigurationRef.h>
 #  include <WebKit/WKPageNavigationClient.h>
 #  include <WebKit/WKPage.h>
@@ -288,12 +290,26 @@ void decide_navigation_policy(WKPageRef page,
 }
 
 void decide_navigation_response(WKPageRef,
-                                WKNavigationResponseRef,
+                                WKNavigationResponseRef response,
                                 WKFramePolicyListenerRef listener,
                                 WKTypeRef,
                                 const void*)
 {
-    if (listener)
+    if (!listener)
+        return;
+    bool download = false;
+    if (response) {
+        if (!WKNavigationResponseCanShowMIMEType(response))
+            download = true;
+        if (WKURLResponseRef url_response = WKNavigationResponseCopyResponse(response)) {
+            if (WKURLResponseIsAttachment(url_response))
+                download = true;
+            WKRelease(url_response);
+        }
+    }
+    if (download)
+        WKFramePolicyListenerDownload(listener);
+    else
         WKFramePolicyListenerUse(listener);
 }
 
@@ -1618,7 +1634,22 @@ std::string sanitize_filename(const std::string& name)
             break;
         }
     }
-    return out.empty() ? "download" : out;
+    if (out.empty())
+        return "download";
+    std::string stem = out;
+    const auto dot = out.find('.');
+    if (dot != std::string::npos)
+        stem = out.substr(0, dot);
+    for (char& ch : stem) {
+        if (ch >= 'a' && ch <= 'z')
+            ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    const bool reserved = stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+        || stem == "COM1" || stem == "COM2" || stem == "COM3" || stem == "COM4" || stem == "COM5"
+        || stem == "COM6" || stem == "COM7" || stem == "COM8" || stem == "COM9" || stem == "LPT1"
+        || stem == "LPT2" || stem == "LPT3" || stem == "LPT4" || stem == "LPT5" || stem == "LPT6"
+        || stem == "LPT7" || stem == "LPT8" || stem == "LPT9";
+    return reserved ? "download" : out;
 }
 
 std::wstring downloads_directory(GorkEngine* engine)
@@ -1838,11 +1869,17 @@ int cancel_tracked_download(uint64_t download_id)
 {
 #if defined(GORK_HAS_WK_DOWNLOAD)
     std::lock_guard<std::mutex> lock(g_download_mu);
+    WKDownloadRef found = nullptr;
     for (auto& [download, track] : g_downloads) {
         if (track.id == download_id) {
-            WKDownloadCancel(download, nullptr, nullptr);
-            return 1;
+            found = download;
+            break;
         }
+    }
+    if (found) {
+        g_downloads.erase(found);
+        WKDownloadCancel(found, nullptr, nullptr);
+        return 1;
     }
 #else
     (void)download_id;
@@ -1850,29 +1887,34 @@ int cancel_tracked_download(uint64_t download_id)
     return 0;
 }
 
-std::string run_js_sync(WKPageRef page, const std::string& script)
+struct MediaEvalCtx {
+    GorkEngine* engine = nullptr;
+    GorkHwnd view = nullptr;
+};
+
+void on_media_javascript(WKTypeRef result, WKErrorRef, void* context)
 {
-    if (!page)
-        return {};
-    HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
-    if (!webkit)
-        webkit = GetModuleHandleW(L"WebKit2.dll");
-    if (!webkit)
-        return {};
-    auto state = std::make_shared<JsExtractWait>();
-    WKStringRef wk_script = WKStringCreateWithUTF8CString(script.c_str());
-    using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
-    auto eval_js = reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"));
-    if (!eval_js) {
-        WKRelease(wk_script);
-        return {};
+    std::unique_ptr<MediaEvalCtx> ctx(static_cast<MediaEvalCtx*>(context));
+    if (!ctx || !ctx->engine)
+        return;
+    bool audible = false;
+    if (result && WKGetTypeID(result) == WKStringGetTypeID())
+        audible = from_wk(static_cast<WKStringRef>(const_cast<void*>(result))) == "1";
+    bool muted = false;
+    GorkEngineMediaFn cb = nullptr;
+    void* user = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(ctx->engine->stub_mu);
+        auto it = ctx->engine->views.find(ctx->view);
+        if (it == ctx->engine->views.end() || it->second.destroying)
+            return;
+        it->second.audible = audible;
+        muted = it->second.muted;
+        cb = ctx->engine->media_cb;
+        user = ctx->engine->media_user;
     }
-    auto* ctx = new JsExtractHolder(state);
-    eval_js(page, wk_script, ctx, &on_evaluate_javascript);
-    const bool ok = wait_for_js(state.get(), 800);
-    WKRelease(wk_script);
-    std::lock_guard<std::mutex> lock(state->mu);
-    return ok ? state->text : std::string();
+    if (cb)
+        cb(user, ctx->view, audible ? 1 : 0, muted ? 1 : 0);
 }
 
 void install_download_client(GorkEngine* engine)
@@ -2142,25 +2184,30 @@ int engine_refresh_media_state(GorkEngine* engine, GorkHwnd view)
         page = static_cast<WKPageRef>(it->second.wk_page);
         muted = it->second.muted;
     }
-    const std::string flag = page
-        ? run_js_sync(
-              page,
-              "(function(){try{var m=document.querySelectorAll('video,audio');"
-              "for(var i=0;i<m.length;i++){if(!m[i].paused)return '1';}return '0';}"
-              "catch(e){return '0';}})()")
-        : std::string();
-    const bool audible = flag == "1";
-    {
-        std::lock_guard<std::mutex> lock(engine->stub_mu);
-        auto it = engine->views.find(view);
-        if (it == engine->views.end())
-            return 0;
-        it->second.audible = audible;
-        muted = it->second.muted;
-        if (engine->media_cb)
-            engine->media_cb(engine->media_user, view, audible ? 1 : 0, muted ? 1 : 0);
+    if (page) {
+        HMODULE webkit = GetModuleHandleW(L"WebKit.dll");
+        if (!webkit)
+            webkit = GetModuleHandleW(L"WebKit2.dll");
+        using EvalJsFn = void (*)(WKPageRef, WKStringRef, void*, void (*)(WKTypeRef, WKErrorRef, void*));
+        auto eval_js = webkit
+            ? reinterpret_cast<EvalJsFn>(GetProcAddress(webkit, "WKPageEvaluateJavaScriptInMainFrame"))
+            : nullptr;
+        if (eval_js) {
+            WKStringRef script = WKStringCreateWithUTF8CString(
+                "(function(){try{var m=document.querySelectorAll('video,audio');"
+                "for(var i=0;i<m.length;i++){if(!m[i].paused)return '1';}return '0';}"
+                "catch(e){return '0';}})()");
+            auto* ctx = new MediaEvalCtx{engine, view};
+            eval_js(page, script, ctx, &on_media_javascript);
+            WKRelease(script);
+        }
     }
-    return audible ? 1 : 0;
+    std::lock_guard<std::mutex> lock(engine->stub_mu);
+    auto it = engine->views.find(view);
+    if (it == engine->views.end())
+        return 0;
+    (void)muted;
+    return it->second.audible ? 1 : 0;
 #else
     return 0;
 #endif

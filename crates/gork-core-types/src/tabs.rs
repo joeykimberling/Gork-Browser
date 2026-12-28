@@ -309,20 +309,46 @@ impl GlancePreview {
         }
     }
 
+    pub fn url_allowed(url: &str) -> bool {
+        let lower = url.trim().to_ascii_lowercase();
+        if lower.starts_with("javascript:")
+            || lower.starts_with("file:")
+            || lower.starts_with("data:")
+            || lower.starts_with("about:")
+        {
+            return false;
+        }
+        lower.starts_with("https://") || lower.starts_with("http://")
+    }
+
     /// Resolve a Glance target from an optional explicit URL or the current tab.
     /// Blank / `about:blank` tabs open Kagi.
     pub fn resolve_url(explicit: Option<&str>, current_tab_url: Option<&str>) -> String {
         if let Some(url) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
-            return resolve_omnibar(url)
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("javascript:")
+                || lower.starts_with("file:")
+                || lower.starts_with("data:")
+            {
+                return String::new();
+            }
+            let resolved = resolve_omnibar(url)
                 .target_url()
                 .unwrap_or("https://kagi.com")
                 .to_string();
+            return if Self::url_allowed(&resolved) {
+                resolved
+            } else {
+                String::new()
+            };
         }
         let current = current_tab_url.unwrap_or("").trim();
         if current.is_empty() || current == "about:blank" {
             "https://kagi.com".into()
-        } else {
+        } else if Self::url_allowed(current) {
             current.to_string()
+        } else {
+            String::new()
         }
     }
 }
@@ -430,6 +456,8 @@ pub struct BrowserSession {
     pub folders: Vec<TabFolder>,
     pub split: Option<SplitPair>,
     pub glance: Option<GlancePreview>,
+    pub media_tab: Option<TabId>,
+    pub media_muted: bool,
     pub compact: CompactState,
     closed: Vec<Tab>,
     next_id: u64,
@@ -450,6 +478,8 @@ impl Default for BrowserSession {
             folders: Vec::new(),
             split: None,
             glance: None,
+            media_tab: None,
+            media_muted: false,
             compact: CompactState::default(),
             closed: Vec::new(),
             next_id: 1,
@@ -1291,6 +1321,9 @@ impl BrowserSession {
     pub fn open_glance(&mut self, explicit_url: Option<&str>) {
         let current = self.active_tab().map(|t| t.url.as_str());
         let url = GlancePreview::resolve_url(explicit_url, current);
+        if !GlancePreview::url_allowed(&url) {
+            return;
+        }
         self.glance = Some(GlancePreview::open(url));
     }
 

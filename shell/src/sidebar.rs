@@ -117,3 +117,41 @@ pub fn hit_test_sidebar_px(
         None => None,
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaPlayerClick {
+    PlayPause,
+    Mute,
+    Jump,
+    Pip,
+}
+
+pub fn hit_test_media_player(
+    session: &BrowserSession,
+    x_px: i32,
+    y_px: i32,
+    dpi: u32,
+    metrics: WindowMetrics,
+) -> Option<MediaPlayerClick> {
+    session.media_tab?;
+    let x = px_to_dip(x_px, dpi);
+    let y = px_to_dip(y_px, dpi);
+    let player = session.chrome.media_player_rect(metrics, true);
+    if !rect_contains(player, x, y) {
+        return None;
+    }
+    let buttons = session.chrome.media_player_buttons(metrics, true);
+    if rect_contains(buttons[0], x, y) {
+        return Some(MediaPlayerClick::PlayPause);
+    }
+    if rect_contains(buttons[1], x, y) {
+        return Some(MediaPlayerClick::Mute);
+    }
+    if rect_contains(buttons[2], x, y) {
+        return Some(MediaPlayerClick::Jump);
+    }
+    if rect_contains(buttons[3], x, y) {
+        return Some(MediaPlayerClick::Pip);
+    }
+    Some(MediaPlayerClick::Jump)
+}

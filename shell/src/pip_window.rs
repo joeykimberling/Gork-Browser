@@ -1,9 +1,11 @@
 use windows::core::w;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, ShowWindow, CS_HREDRAW,
-    CS_VREDRAW, HMENU, HTCAPTION, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_LBUTTONDOWN, WM_NCHITTEST,
-    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindow, RegisterClassW,
+    ShowWindow, CS_HREDRAW, CS_VREDRAW, GW_CHILD, HMENU, HTCAPTION, SW_SHOW, WM_CLOSE, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_NCHITTEST, WM_SIZE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 
 use crate::icon::apply_window_icons;
@@ -11,6 +13,7 @@ use crate::titlebar::apply_round_corners;
 
 const CLASS: windows::core::PCWSTR = w!("GorkPipWindow");
 pub const WM_PIP_CLOSED: u32 = 0x801E;
+pub const WM_PIP_RESIZE: u32 = 0x8021;
 
 pub struct PipWindow {
     pub hwnd: HWND,
@@ -72,6 +75,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_LBUTTONDOWN => DefWindowProcW(hwnd, msg, wparam, lparam),
+        WM_SIZE => {
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
+            if let Ok(child) = GetWindow(hwnd, GW_CHILD) {
+                let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+                    child,
+                    0,
+                    0,
+                    client.right.max(1),
+                    client.bottom.max(1),
+                    true,
+                );
+            }
+            let parent =
+                windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).unwrap_or_default();
+            if !parent.0.is_null() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    parent,
+                    WM_PIP_RESIZE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = DestroyWindow(hwnd);
             LRESULT(0)

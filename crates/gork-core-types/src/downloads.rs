@@ -1,5 +1,6 @@
 //! Local download history. Files stay on disk; nothing is uploaded.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -129,6 +130,54 @@ impl DownloadStore {
         };
         serde_json::from_str(&text).unwrap_or_default()
     }
+
+    pub fn next_id(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|entry| entry.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+    }
+}
+
+pub const DOWNLOAD_ROW_HEIGHT_PX: i32 = 32;
+pub const DOWNLOAD_LIST_TOP_PX: i32 = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadRowAction {
+    Cancel,
+    Open,
+    Reveal,
+    Remove,
+}
+
+pub fn download_row_at(y_px: i32, row_count: usize) -> Option<usize> {
+    if y_px < DOWNLOAD_LIST_TOP_PX || row_count == 0 {
+        return None;
+    }
+    let index = ((y_px - DOWNLOAD_LIST_TOP_PX) / DOWNLOAD_ROW_HEIGHT_PX) as usize;
+    (index < row_count).then_some(index)
+}
+
+pub fn download_row_action(x_px: i32, width_px: i32, state: DownloadState) -> DownloadRowAction {
+    let reveal_left = width_px - 168;
+    let action_left = width_px - 96;
+    if x_px >= action_left {
+        return match state {
+            DownloadState::InProgress => DownloadRowAction::Cancel,
+            DownloadState::Completed => DownloadRowAction::Open,
+            DownloadState::Failed | DownloadState::Canceled => DownloadRowAction::Remove,
+        };
+    }
+    if x_px >= reveal_left && state == DownloadState::Completed {
+        return DownloadRowAction::Reveal;
+    }
+    match state {
+        DownloadState::InProgress => DownloadRowAction::Cancel,
+        DownloadState::Completed => DownloadRowAction::Open,
+        DownloadState::Failed | DownloadState::Canceled => DownloadRowAction::Remove,
+    }
 }
 
 pub fn sanitize_download_filename(name: &str) -> String {
@@ -145,11 +194,65 @@ pub fn sanitize_download_filename(name: &str) -> String {
         }
     }
     let cleaned = out.trim().trim_matches('.').to_string();
-    if cleaned.is_empty() {
+    if cleaned.is_empty() || is_windows_reserved_filename(&cleaned) {
         "download".into()
     } else {
         cleaned
     }
+}
+
+fn is_windows_reserved_filename(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub fn bind_runtime_download_id(
+    store: &DownloadStore,
+    runtime_to_store: &mut HashMap<u64, u64>,
+    runtime_id: u64,
+) -> u64 {
+    if let Some(existing) = runtime_to_store.get(&runtime_id).copied() {
+        return existing;
+    }
+    let mapped_max = runtime_to_store.values().copied().max().unwrap_or(0);
+    let id = store.next_id().max(mapped_max.saturating_add(1));
+    runtime_to_store.insert(runtime_id, id);
+    id
+}
+
+pub fn runtime_id_for_store(runtime_to_store: &HashMap<u64, u64>, store_id: u64) -> Option<u64> {
+    runtime_to_store
+        .iter()
+        .find_map(|(runtime, store)| (*store == store_id).then_some(*runtime))
 }
 
 pub fn unique_download_path(dir: &Path, filename: &str) -> PathBuf {

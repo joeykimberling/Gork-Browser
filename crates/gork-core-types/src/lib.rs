@@ -59,8 +59,9 @@ pub use crash_meta::{
     write_crash_metadata, CrashMetadata,
 };
 pub use downloads::{
-    sanitize_download_filename, unique_download_path, DownloadRecord, DownloadState, DownloadStore,
-    DOWNLOADS_CAP, DOWNLOADS_FILE,
+    bind_runtime_download_id, download_row_action, download_row_at, runtime_id_for_store,
+    sanitize_download_filename, unique_download_path, DownloadRecord, DownloadRowAction,
+    DownloadState, DownloadStore, DOWNLOADS_CAP, DOWNLOADS_FILE,
 };
 pub use feedback::{
     build_crash_payload, build_feedback_payload, redact_text, CrashReportDraft, EnvironmentInfo,

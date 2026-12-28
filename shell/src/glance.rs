@@ -160,6 +160,7 @@ unsafe fn paint_header(hwnd: HWND) {
     let _ = GetClientRect(hwnd, &mut client);
     let dpi = GetDpiForWindow(hwnd);
     let (close_zone, expand_zone) = header_zones(client, dpi);
+    let split_zone = expand_zone + scale(72, dpi);
 
     let bg = CreateSolidBrush(COLORREF(0x002B2B2B));
     let _ = FillRect(hdc, &client, bg);
@@ -190,7 +191,7 @@ unsafe fn paint_header(hwnd: HWND) {
     let mut title_rect = RECT {
         left: scale(10, dpi),
         top: 0,
-        right: (client.right - expand_zone).max(scale(10, dpi) + 8),
+        right: (client.right - split_zone).max(scale(10, dpi) + 8),
         bottom: client.bottom,
     };
     let _ = DrawTextW(
@@ -198,6 +199,20 @@ unsafe fn paint_header(hwnd: HWND) {
         &mut title[..len as usize],
         &mut title_rect,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+
+    let mut split_label: Vec<u16> = "Split".encode_utf16().collect();
+    let mut split_rect = RECT {
+        left: client.right - split_zone,
+        top: 0,
+        right: client.right - expand_zone,
+        bottom: client.bottom,
+    };
+    let _ = DrawTextW(
+        hdc,
+        &mut split_label,
+        &mut split_rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 
     let mut expand_label: Vec<u16> = "Expand to Tab".encode_utf16().collect();
@@ -253,7 +268,7 @@ unsafe extern "system" fn glance_proc(
             let _ = GetClientRect(hwnd, &mut client);
             let dpi = GetDpiForWindow(hwnd);
             let (close_zone, expand_zone) = header_zones(client, dpi);
-            let split_zone = expand_zone + scale(148, dpi);
+            let split_zone = expand_zone + scale(72, dpi);
             let message = if x >= client.right - close_zone {
                 WM_GLANCE_CLOSE
             } else if x >= client.right - expand_zone {

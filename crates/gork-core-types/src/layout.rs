@@ -458,6 +458,57 @@ impl ChromeLayout {
         }
     }
 
+    pub fn media_player_rect(self, window: WindowMetrics, visible: bool) -> ContentRect {
+        if !visible {
+            return ContentRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            };
+        }
+        let footer = self.footer_rect(window);
+        ContentRect {
+            x: footer.x + SIDEBAR_PAD_DIP,
+            y: (footer.y - 56).max(0),
+            width: (footer.width - SIDEBAR_PAD_DIP * 2).max(0),
+            height: 52,
+        }
+    }
+
+    pub fn media_player_buttons(self, window: WindowMetrics, visible: bool) -> [ContentRect; 4] {
+        let player = self.media_player_rect(window, visible);
+        let btn = 22;
+        let y = player.y + 26;
+        let start = player.right() - btn * 4 - 8;
+        [
+            ContentRect {
+                x: start,
+                y,
+                width: btn,
+                height: btn,
+            },
+            ContentRect {
+                x: start + btn,
+                y,
+                width: btn,
+                height: btn,
+            },
+            ContentRect {
+                x: start + btn * 2,
+                y,
+                width: btn,
+                height: btn,
+            },
+            ContentRect {
+                x: start + btn * 3,
+                y,
+                width: btn,
+                height: btn,
+            },
+        ]
+    }
+
     pub fn footer_rect(self, window: WindowMetrics) -> ContentRect {
         let card = self.sidebar_card_rect(window);
         ContentRect {

@@ -2,14 +2,16 @@ use gork_core_types::command_palette::{
     fuzzy_score, palette_items, CommandPaletteState, PaletteAction, PaletteKind,
 };
 use gork_core_types::downloads::{
-    sanitize_download_filename, unique_download_path, DownloadRecord, DownloadState, DownloadStore,
-    DOWNLOADS_CAP,
+    bind_runtime_download_id, download_row_at, sanitize_download_filename, unique_download_path,
+    DownloadRecord, DownloadState, DownloadStore, DOWNLOADS_CAP,
 };
 use gork_core_types::layout::{
     glance_layout, multi_split_layout, split_layout, ChromeLayout, ContentRect, WindowMetrics,
     GLANCE_HEIGHT_RATIO, GLANCE_WIDTH_RATIO, SPLIT_PANE_MIN_DIP,
 };
+use gork_core_types::tabs::GlancePreview;
 use gork_core_types::{load_session, save_session, BrowserSession, SplitLayoutKind, SplitPane};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -171,6 +173,48 @@ fn command_palette_fuzzy_prefix_beats_subsequence_and_filters_commands() {
         .iter()
         .any(|item| item.kind == PaletteKind::Workspace && item.title.contains("Work")));
     assert!(items.iter().any(|item| item.kind == PaletteKind::Tab));
+}
+
+#[test]
+fn command_palette_reads_live_active_workspace_tabs() {
+    let mut session = BrowserSession::default();
+    let blank = session.active.expect("fresh tab");
+    session.workspaces[0].tabs.clear();
+    let items = palette_items(&session);
+    assert!(items.iter().any(|item| {
+        matches!(
+            item.action,
+            PaletteAction::JumpTab {
+                tab_id,
+                workspace_index: 0
+            } if tab_id == blank.0
+        )
+    }));
+
+    let live = session.open_tab("https://live.example");
+    session.add_workspace("Work");
+    session.switch_workspace(0);
+    let mutated = session.open_tab("https://mutated.example");
+    session.workspaces[0].tabs.clear();
+    let items = palette_items(&session);
+    assert!(items.iter().any(|item| item.title.contains("mutated.example")
+        || matches!(item.action, PaletteAction::JumpTab { tab_id, .. } if tab_id == mutated.0)));
+    assert!(items.iter().any(|item| {
+        matches!(item.action, PaletteAction::JumpTab { tab_id, .. } if tab_id == live.0)
+    }));
+    session.switch_workspace(1);
+    let work_tab = session.active.expect("work tab");
+    session.switch_workspace(0);
+    let items = palette_items(&session);
+    assert!(items.iter().any(|item| {
+        matches!(
+            item.action,
+            PaletteAction::JumpTab {
+                tab_id,
+                workspace_index: 1
+            } if tab_id == work_tab.0
+        )
+    }));
 
     let mut state = CommandPaletteState::default();
     state.refresh("mute", &session);
@@ -189,6 +233,11 @@ fn download_filename_sanitization_collision_and_state_transitions() {
     assert_eq!(sanitize_download_filename("a/b\\c:d?.txt"), "a_b_c_d_.txt");
     assert_eq!(sanitize_download_filename(".."), "download");
     assert_eq!(sanitize_download_filename(""), "download");
+    assert_eq!(sanitize_download_filename("CON"), "download");
+    assert_eq!(sanitize_download_filename("nul.txt"), "download");
+    assert_eq!(sanitize_download_filename("COM1.log"), "download");
+    assert_eq!(sanitize_download_filename("LPT9"), "download");
+    assert_eq!(sanitize_download_filename("console.txt"), "console.txt");
 
     let dir = temp_dir("gork-phase9-download-unique");
     fs::write(dir.join("file.txt"), b"one").unwrap();
@@ -235,6 +284,62 @@ fn downloads_store_round_trips_atomically_and_caps_entries() {
         .entries
         .iter()
         .for_each(|entry| assert!(!entry.filename.is_empty()));
+}
+
+#[test]
+fn persisted_download_ids_do_not_collide_with_runtime_ids() {
+    let dir = temp_dir("gork-phase9-download-ids");
+    let mut store = DownloadStore::default();
+    store.upsert(DownloadRecord::start(
+        1,
+        "https://example.com/a",
+        "a.bin",
+        dir.join("a.bin"),
+    ));
+    store.upsert(DownloadRecord::start(
+        2,
+        "https://example.com/b",
+        "b.bin",
+        dir.join("b.bin"),
+    ));
+    store.save(&dir).unwrap();
+    let loaded = DownloadStore::load(&dir);
+    let mut map = HashMap::new();
+    let store_id = bind_runtime_download_id(&loaded, &mut map, 1);
+    assert_eq!(store_id, 3);
+    assert_eq!(loaded.entries.len(), 2);
+    assert!(loaded.entries.iter().any(|entry| entry.id == 1));
+    assert!(loaded.entries.iter().any(|entry| entry.id == 2));
+}
+
+#[test]
+fn download_popup_hit_tests_each_row() {
+    assert_eq!(download_row_at(12, 3), Some(0));
+    assert_eq!(download_row_at(44, 3), Some(1));
+    assert_eq!(download_row_at(76, 3), Some(2));
+    assert_eq!(download_row_at(200, 3), None);
+    assert_eq!(download_row_at(4, 3), None);
+}
+
+#[test]
+fn glance_allowlist_accepts_http_https_only() {
+    assert!(GlancePreview::url_allowed("https://kagi.com"));
+    assert!(GlancePreview::url_allowed("http://example.com"));
+    assert!(!GlancePreview::url_allowed("javascript:alert(1)"));
+    assert!(!GlancePreview::url_allowed("file:///tmp/x"));
+    assert!(!GlancePreview::url_allowed("data:text/html,hi"));
+    assert_eq!(
+        GlancePreview::resolve_url(Some("javascript:alert(1)"), Some("https://kagi.com")),
+        ""
+    );
+    let mut session = BrowserSession::default();
+    session.open_glance(Some("javascript:alert(1)"));
+    assert!(session.glance.is_none());
+    session.open_glance(Some("https://example.com/page"));
+    assert_eq!(
+        session.glance.as_ref().map(|g| g.url.as_str()),
+        Some("https://example.com/page")
+    );
 }
 
 #[test]

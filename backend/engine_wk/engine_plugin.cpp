@@ -1,6 +1,8 @@
 #include "engine_internal.h"
 
+#include <atomic>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #if defined(_WIN32)
@@ -16,6 +18,9 @@ GorkEngine* create_engine(const char* user_data_dir)
 {
     auto* engine = new GorkEngine();
     engine->user_data_dir = user_data_dir ? user_data_dir : "";
+#if !defined(GORK_USE_STUB_WEBKIT)
+    engine->content_compile_alive = std::make_shared<std::atomic<bool>>(true);
+#endif
     return engine;
 }
 
@@ -360,6 +365,84 @@ extern "C" void GorkEngineClearHttpHosts(GorkEngine* engine)
 extern "C" int GorkEngineClientCertificateMtlsAvailable(GorkEngine* engine)
 {
     return engine_client_certificate_mtls_available(engine);
+}
+
+extern "C" void GorkEngineSetAdblockShieldMode(GorkEngine* engine, int mode)
+{
+    if (!engine)
+        return;
+    engine->adblock_runtime.set_shield_mode(mode);
+    engine->adblock.set_enabled(mode != 0);
+    engine_apply_adblock_all_views(engine);
+}
+
+extern "C" int GorkEngineAdblockShieldMode(GorkEngine* engine)
+{
+    return engine ? engine->adblock_runtime.shield_mode() : 1;
+}
+
+extern "C" int GorkEngineSetContentBlockerJson(GorkEngine* engine, const char* json_utf8)
+{
+    if (!engine)
+        return 0;
+    engine->adblock_runtime.set_content_blocker_json(json_utf8);
+    engine_apply_adblock_all_views(engine);
+    return 1;
+}
+
+extern "C" int GorkEngineSetViewAdblock(
+    GorkEngine* engine,
+    GorkHwnd view,
+    int mode,
+    const char* cosmetic_css_utf8,
+    const char* cosmetic_script_utf8)
+{
+    if (!engine || !view)
+        return 0;
+    engine->adblock_runtime.set_view_state(view, mode, cosmetic_css_utf8, cosmetic_script_utf8);
+    engine_apply_adblock_to_view(engine, view);
+    return 1;
+}
+
+extern "C" unsigned GorkEngineViewBlockedCount(GorkEngine* engine, GorkHwnd view)
+{
+    return engine ? engine->adblock_runtime.view_blocked_count(view) : 0;
+}
+
+extern "C" int GorkEngineViewBlockedDomains(
+    GorkEngine* engine,
+    GorkHwnd view,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!engine || !out_buf || out_buf_len == 0)
+        return -1;
+    const std::string domains = engine->adblock_runtime.view_blocked_domains(view);
+    if (domains.size() + 1 > out_buf_len)
+        return -1;
+    std::memcpy(out_buf, domains.c_str(), domains.size() + 1);
+    return static_cast<int>(domains.size());
+}
+
+extern "C" int GorkEngineRewriteAdblockUrl(
+    GorkEngine* engine,
+    const char* url_utf8,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!engine || !url_utf8 || !out_buf || out_buf_len == 0)
+        return -1;
+    const std::string rewritten = engine->adblock_runtime.rewrite_url(url_utf8);
+    if (rewritten.size() + 1 > out_buf_len)
+        return -1;
+    std::memcpy(out_buf, rewritten.c_str(), rewritten.size() + 1);
+    return static_cast<int>(rewritten.size());
+}
+
+extern "C" void GorkEngineResetViewAdblockStats(GorkEngine* engine, GorkHwnd view)
+{
+    if (engine)
+        engine->adblock_runtime.reset_view_stats(view);
 }
 
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)

@@ -234,6 +234,10 @@ impl PersistencePolicy {
     pub fn may_write_settings(self) -> bool {
         !self.private_window
     }
+
+    pub fn may_write_adblock(self) -> bool {
+        !self.private_window
+    }
 }
 
 #[cfg(test)]

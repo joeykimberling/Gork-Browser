@@ -26,6 +26,7 @@ pub enum PaletteAction {
     ToggleBookmark,
     OpenDownloads,
     OpenSettings,
+    OpenShield,
     AskGork,
     SendFeedback,
     ToggleMuteActiveTab,
@@ -251,6 +252,11 @@ pub fn palette_items(session: &BrowserSession) -> Vec<PaletteItem> {
             "Open Settings",
             "Browser settings",
             PaletteAction::OpenSettings,
+        ),
+        command(
+            "Shield",
+            "Adblock and tracker protection for this tab",
+            PaletteAction::OpenShield,
         ),
         command("Ask Gork", "Ctrl+Shift+A", PaletteAction::AskGork),
         command(

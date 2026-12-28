@@ -215,6 +215,29 @@ GORK_API void gork_backend_allow_http_host(GorkBackend* backend, const char* hos
 GORK_API void gork_backend_clear_http_hosts(GorkBackend* backend);
 GORK_API int gork_backend_client_certificate_mtls_available(GorkBackend* backend);
 
+/* Optional Phase 10b exports. Loaded with GetProcAddress so ABI 2 stays stable. */
+GORK_API void gork_backend_set_adblock_shield_mode(GorkBackend* backend, int mode);
+GORK_API int gork_backend_adblock_shield_mode(GorkBackend* backend);
+GORK_API int gork_backend_set_content_blocker_json(GorkBackend* backend, const char* json_utf8);
+GORK_API int gork_backend_set_view_adblock(
+    GorkBackend* backend,
+    GorkHwnd view,
+    int mode,
+    const char* cosmetic_css_utf8,
+    const char* cosmetic_script_utf8);
+GORK_API unsigned gork_backend_view_blocked_count(GorkBackend* backend, GorkHwnd view);
+GORK_API int gork_backend_view_blocked_domains(
+    GorkBackend* backend,
+    GorkHwnd view,
+    char* out_buf,
+    uint32_t out_buf_len);
+GORK_API int gork_backend_rewrite_adblock_url(
+    GorkBackend* backend,
+    const char* url_utf8,
+    char* out_buf,
+    uint32_t out_buf_len);
+GORK_API void gork_backend_reset_view_adblock_stats(GorkBackend* backend, GorkHwnd view);
+
 #ifdef __cplusplus
 }
 #endif

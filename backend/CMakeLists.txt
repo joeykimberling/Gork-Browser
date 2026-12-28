@@ -36,6 +36,7 @@ set(GORK_CORE_SOURCES
     core/profile_store.cpp
     core/crash_dump.cpp
     core/adblock.cpp
+    core/adblock_runtime.cpp
     core/security_policy.cpp
     core/engine_loader.cpp
     core/backend.cpp
@@ -75,6 +76,7 @@ set_target_properties(gork_backend_test PROPERTIES
 add_library(gork_engine_wk SHARED
     engine_wk/engine_plugin.cpp
     core/adblock.cpp
+    core/adblock_runtime.cpp
     core/memory_config.cpp
     core/security_policy.cpp
 )
@@ -133,6 +135,10 @@ add_executable(gork_adblock_tests tests/adblock_tests.cpp)
 target_include_directories(gork_adblock_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_adblock_tests PRIVATE gork_backend_test)
 
+add_executable(gork_adblock_phase10b_tests tests/adblock_phase10b_tests.cpp)
+target_include_directories(gork_adblock_phase10b_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gork_adblock_phase10b_tests PRIVATE gork_backend_test)
+
 add_executable(gork_reload_callback_tests tests/reload_callback_tests.cpp)
 target_include_directories(gork_reload_callback_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gork_reload_callback_tests PRIVATE gork_backend_test)
@@ -189,6 +195,7 @@ add_library(gork_engine_stub SHARED
     engine_wk/engine_plugin.cpp
     engine_wk/stub_webkit.cpp
     core/adblock.cpp
+    core/adblock_runtime.cpp
     core/memory_config.cpp
     core/security_policy.cpp
 )
@@ -216,6 +223,7 @@ if(UNIX)
     target_link_libraries(gork_backend_lifecycle_tests PRIVATE dl pthread)
     target_link_libraries(gork_split_view_hwnd_tests PRIVATE dl pthread)
     target_link_libraries(gork_adblock_tests PRIVATE dl pthread)
+    target_link_libraries(gork_adblock_phase10b_tests PRIVATE dl pthread)
     target_link_libraries(gork_reload_callback_tests PRIVATE dl pthread)
     target_link_libraries(gork_extract_page_context_tests PRIVATE dl pthread)
     target_link_libraries(gork_autofill_tests PRIVATE dl pthread)
@@ -232,6 +240,7 @@ foreach(gork_stub_backend_test
         gork_backend_lifecycle_tests
         gork_split_view_hwnd_tests
         gork_adblock_tests
+        gork_adblock_phase10b_tests
         gork_reload_callback_tests
         gork_extract_page_context_tests
         gork_autofill_tests
@@ -251,6 +260,7 @@ add_test(NAME gork_core_tests COMMAND gork_core_tests)
 add_test(NAME gork_backend_lifecycle_tests COMMAND gork_backend_lifecycle_tests)
 add_test(NAME gork_split_view_hwnd_tests COMMAND gork_split_view_hwnd_tests)
 add_test(NAME gork_adblock_tests COMMAND gork_adblock_tests)
+add_test(NAME gork_adblock_phase10b_tests COMMAND gork_adblock_phase10b_tests)
 add_test(NAME gork_reload_callback_tests COMMAND gork_reload_callback_tests)
 add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_tests)
 add_test(NAME gork_autofill_tests COMMAND gork_autofill_tests)
@@ -268,6 +278,7 @@ foreach(gork_engine_test
         gork_backend_lifecycle_tests
         gork_split_view_hwnd_tests
         gork_adblock_tests
+        gork_adblock_phase10b_tests
         gork_reload_callback_tests
         gork_extract_page_context_tests
         gork_autofill_tests

@@ -22,6 +22,18 @@
       <span>Built-in Adblocker</span>
       <div class="toggle" id="adblock" role="switch"><i></i></div>
     </div>
+    <div class="muted">Shield default</div>
+    <div class="segmented" id="shield">
+      <button data-shield="Off">Off</button>
+      <button data-shield="Standard">Standard</button>
+      <button data-shield="Aggressive">Aggressive</button>
+    </div>
+    <div class="muted">Per-site Shield overrides (one host per line, host=Off|Standard|Aggressive)</div>
+    <textarea id="siteoverrides" rows="2"></textarea>
+    <div class="muted">Custom filter lists (https:// only, one URL per line)</div>
+    <textarea id="customlists" rows="2"></textarea>
+    <div class="muted">Custom ABP/uBO rules</div>
+    <textarea id="customrules" rows="3"></textarea>
     <div class="row">
       <span>Compact Mode</span>
       <div class="toggle" id="compact" role="switch"><i></i></div>
@@ -62,7 +74,7 @@
     <input type="text" id="totp" autocomplete="off">
     <p class="muted" id="totp-live"></p>
     <div class="actions">
-      <button id="refresh">Refresh Adblock List</button>
+      <button id="refresh">Refresh filter lists</button>
       <button id="import">Import Apple Passwords CSV</button>
       <button id="import-browser">Import Bookmarks / Passwords</button>
       <button id="library">Open Library</button>
@@ -88,6 +100,19 @@
     const webhook = document.getElementById('webhook');
     const token = document.getElementById('token');
     const list = document.getElementById('list');
+    const siteoverrides = document.getElementById('siteoverrides');
+    const customlists = document.getElementById('customlists');
+    const customrules = document.getElementById('customrules');
+    siteoverrides.value = state.siteOverrides || '';
+    customlists.value = state.customLists || '';
+    customrules.value = state.customRules || '';
+    document.querySelectorAll('#shield button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.shield === (state.shield || 'Standard'));
+      btn.onclick = () => {
+        document.querySelectorAll('#shield button').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+      };
+    });
     const status = document.getElementById('status');
     function setToggle(on) { adblock.classList.toggle('on', !!on); adblock.setAttribute('aria-checked', on ? 'true' : 'false'); }
     setToggle(state.adblock !== false);
@@ -149,6 +174,10 @@
         webhook: webhook.value,
         token: token.value,
         list: list.value,
+        shield: document.querySelector('#shield button.active')?.dataset.shield || 'Standard',
+        siteoverrides: siteoverrides.value,
+        customlists: customlists.value,
+        customrules: customrules.value,
         ask: ask.value,
         totp: totp.value
       });

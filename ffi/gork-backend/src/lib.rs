@@ -101,6 +101,14 @@ struct Api {
     load_html: Option<FnLoadHtml>,
     allow_http_host: Option<FnAllowHttpHost>,
     clear_http_hosts: Option<FnClearHttpHosts>,
+    set_adblock_shield_mode: Option<FnSetAdblockShieldMode>,
+    adblock_shield_mode: Option<FnAdblockShieldMode>,
+    set_content_blocker_json: Option<FnSetContentBlockerJson>,
+    set_view_adblock: Option<FnSetViewAdblock>,
+    view_blocked_count: Option<FnViewBlockedCount>,
+    view_blocked_domains: Option<FnViewBlockedDomains>,
+    rewrite_adblock_url: Option<FnRewriteAdblockUrl>,
+    reset_view_adblock_stats: Option<FnResetViewAdblockStats>,
 }
 
 pub struct Backend {
@@ -314,6 +322,38 @@ impl Api {
                 .map(|sym| *sym),
             clear_http_hosts: lib
                 .get(b"gork_backend_clear_http_hosts\0")
+                .ok()
+                .map(|sym| *sym),
+            set_adblock_shield_mode: lib
+                .get(b"gork_backend_set_adblock_shield_mode\0")
+                .ok()
+                .map(|sym| *sym),
+            adblock_shield_mode: lib
+                .get(b"gork_backend_adblock_shield_mode\0")
+                .ok()
+                .map(|sym| *sym),
+            set_content_blocker_json: lib
+                .get(b"gork_backend_set_content_blocker_json\0")
+                .ok()
+                .map(|sym| *sym),
+            set_view_adblock: lib
+                .get(b"gork_backend_set_view_adblock\0")
+                .ok()
+                .map(|sym| *sym),
+            view_blocked_count: lib
+                .get(b"gork_backend_view_blocked_count\0")
+                .ok()
+                .map(|sym| *sym),
+            view_blocked_domains: lib
+                .get(b"gork_backend_view_blocked_domains\0")
+                .ok()
+                .map(|sym| *sym),
+            rewrite_adblock_url: lib
+                .get(b"gork_backend_rewrite_adblock_url\0")
+                .ok()
+                .map(|sym| *sym),
+            reset_view_adblock_stats: lib
+                .get(b"gork_backend_reset_view_adblock_stats\0")
                 .ok()
                 .map(|sym| *sym),
         })
@@ -783,6 +823,104 @@ impl Backend {
             return Err(BackendError::CreateFailed);
         }
         Ok(())
+    }
+
+    pub fn set_adblock_shield_mode(&self, mode: i32) {
+        if let Some(set) = self.api().set_adblock_shield_mode {
+            unsafe { set(self.raw, mode) }
+        } else {
+            self.set_adblock_enabled(mode != 0);
+        }
+    }
+
+    pub fn adblock_shield_mode(&self) -> i32 {
+        self.api()
+            .adblock_shield_mode
+            .map(|f| unsafe { f(self.raw) })
+            .unwrap_or_else(|| i32::from(self.adblock_enabled()))
+    }
+
+    pub fn set_content_blocker_json(&self, json: &str) -> bool {
+        let Ok(json) = CString::new(json) else {
+            return false;
+        };
+        self.api()
+            .set_content_blocker_json
+            .map(|f| unsafe { f(self.raw, json.as_ptr()) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn set_view_adblock(
+        &self,
+        view: ViewHandle,
+        mode: i32,
+        cosmetic_css: &str,
+        cosmetic_script: &str,
+    ) -> bool {
+        let Ok(css) = CString::new(cosmetic_css) else {
+            return false;
+        };
+        let Ok(script) = CString::new(cosmetic_script) else {
+            return false;
+        };
+        self.api()
+            .set_view_adblock
+            .map(|f| unsafe { f(self.raw, view.0, mode, css.as_ptr(), script.as_ptr()) != 0 })
+            .unwrap_or(false)
+    }
+
+    pub fn view_blocked_count(&self, view: ViewHandle) -> u32 {
+        self.api()
+            .view_blocked_count
+            .map(|f| unsafe { f(self.raw, view.0) })
+            .unwrap_or(0)
+    }
+
+    pub fn view_blocked_domains(&self, view: ViewHandle) -> String {
+        let Some(get) = self.api().view_blocked_domains else {
+            return String::new();
+        };
+        let mut buf = vec![0u8; 2048];
+        let written = unsafe {
+            get(
+                self.raw,
+                view.0,
+                buf.as_mut_ptr() as *mut _,
+                buf.len() as u32,
+            )
+        };
+        if written <= 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&buf[..written as usize]).into_owned()
+    }
+
+    pub fn rewrite_adblock_url(&self, url: &str) -> String {
+        let Some(rewrite) = self.api().rewrite_adblock_url else {
+            return url.to_string();
+        };
+        let Ok(input) = CString::new(url) else {
+            return url.to_string();
+        };
+        let mut buf = vec![0u8; url.len().saturating_mul(2).saturating_add(16)];
+        let written = unsafe {
+            rewrite(
+                self.raw,
+                input.as_ptr(),
+                buf.as_mut_ptr() as *mut _,
+                buf.len() as u32,
+            )
+        };
+        if written <= 0 {
+            return url.to_string();
+        }
+        String::from_utf8_lossy(&buf[..written as usize]).into_owned()
+    }
+
+    pub fn reset_view_adblock_stats(&self, view: ViewHandle) {
+        if let Some(reset) = self.api().reset_view_adblock_stats {
+            unsafe { reset(self.raw, view.0) }
+        }
     }
 }
 

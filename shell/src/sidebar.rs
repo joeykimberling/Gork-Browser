@@ -24,6 +24,7 @@ pub enum SidebarClick {
     Menu,
     NewTab,
     Settings,
+    Shield,
     Feedback,
     Omnibar,
 }
@@ -79,6 +80,7 @@ pub fn hover_target(
         Some(LiquidSidebarHit::NewTab) => HoverTarget::NewTab,
         Some(LiquidSidebarHit::Settings) => HoverTarget::Settings,
         Some(LiquidSidebarHit::AskGork) => HoverTarget::AskGork,
+        Some(LiquidSidebarHit::Shield) => HoverTarget::Shield,
         Some(LiquidSidebarHit::Feedback) => HoverTarget::Feedback,
         Some(LiquidSidebarHit::Workspace | LiquidSidebarHit::WorkspaceLabel) => {
             HoverTarget::Workspace
@@ -126,6 +128,7 @@ pub fn hit_test_sidebar_px(
         Some(LiquidSidebarHit::NewTab) => Some(SidebarClick::NewTab),
         Some(LiquidSidebarHit::Settings) => Some(SidebarClick::Settings),
         Some(LiquidSidebarHit::AskGork) => Some(SidebarClick::AskGork),
+        Some(LiquidSidebarHit::Shield) => Some(SidebarClick::Shield),
         Some(LiquidSidebarHit::Feedback) => Some(SidebarClick::Feedback),
         Some(LiquidSidebarHit::Workspace) => Some(SidebarClick::WorkspaceCycle),
         Some(LiquidSidebarHit::WorkspaceLabel) => Some(SidebarClick::WorkspaceMenu),

@@ -1,6 +1,7 @@
 #include "gork_backend.h"
 
 #include "adblock.h"
+#include "adblock_runtime.h"
 #include "crash_dump.h"
 #include "engine_loader.h"
 #include "memory_config.h"
@@ -10,6 +11,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -23,6 +25,7 @@ struct GorkBackend {
     gork::WebKitMemoryConfig memory;
     gork::EngineLoader loader;
     gork::DomainBlocker adblock;
+    gork::AdblockRuntime adblock_runtime;
     GorkEngine* engine = nullptr;
     bool qa_mode = false;
     std::string crash_dump_dir;
@@ -183,8 +186,12 @@ int gork_backend_load_url(GorkBackend* backend, GorkHwnd view, const char* url)
 {
     if (!backend || !backend->engine)
         return 0;
-    if (backend->adblock.url_is_blocked(url))
+    GorkHwnd resolved = backend->resolve(view);
+    const bool shield_on = backend->adblock_runtime.view_enabled(view);
+    if (shield_on && backend->adblock.url_is_blocked(url)) {
+        backend->loader.vtable()->load_url(backend->engine, resolved, url);
         return 0;
+    }
     backend->profiles.record_visit(url ? url : "", url ? url : "");
     note_user_activity(backend);
     return backend->loader.vtable()->load_url(backend->engine, backend->resolve(view), url);
@@ -799,6 +806,123 @@ int gork_backend_client_certificate_mtls_available(GorkBackend* backend)
     if (!fn)
         return 0;
     return fn(backend->engine);
+}
+
+void gork_backend_set_adblock_shield_mode(GorkBackend* backend, int mode)
+{
+    if (!backend)
+        return;
+    backend->adblock_runtime.set_shield_mode(mode);
+    backend->adblock.set_enabled(mode != 0);
+    if (backend->engine && backend->loader.vtable()->set_adblock_enabled)
+        backend->loader.vtable()->set_adblock_enabled(backend->engine, mode != 0 ? 1 : 0);
+    if (!backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetAdblockShieldMode"));
+    if (fn)
+        fn(backend->engine, mode);
+}
+
+int gork_backend_adblock_shield_mode(GorkBackend* backend)
+{
+    return backend ? backend->adblock_runtime.shield_mode() : 1;
+}
+
+int gork_backend_set_content_blocker_json(GorkBackend* backend, const char* json_utf8)
+{
+    if (!backend)
+        return 0;
+    backend->adblock_runtime.set_content_blocker_json(json_utf8);
+    if (!backend->engine)
+        return 1;
+    using Fn = int (*)(GorkEngine*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetContentBlockerJson"));
+    if (!fn)
+        return 1;
+    return fn(backend->engine, json_utf8);
+}
+
+int gork_backend_set_view_adblock(
+    GorkBackend* backend,
+    GorkHwnd view,
+    int mode,
+    const char* cosmetic_css_utf8,
+    const char* cosmetic_script_utf8)
+{
+    if (!backend)
+        return 0;
+    backend->adblock_runtime.set_view_state(
+        view, mode, cosmetic_css_utf8, cosmetic_script_utf8);
+    if (!backend->engine)
+        return 1;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, int, const char*, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetViewAdblock"));
+    if (!fn)
+        return 1;
+    return fn(
+        backend->engine,
+        backend->resolve(view),
+        mode,
+        cosmetic_css_utf8,
+        cosmetic_script_utf8);
+}
+
+unsigned gork_backend_view_blocked_count(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = unsigned (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineViewBlockedCount"));
+    if (!fn)
+        return backend->adblock_runtime.view_blocked_count(view);
+    return fn(backend->engine, backend->resolve(view));
+}
+
+int gork_backend_view_blocked_domains(
+    GorkBackend* backend,
+    GorkHwnd view,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!backend || !out_buf || out_buf_len == 0)
+        return -1;
+    out_buf[0] = '\0';
+    if (!backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, GorkHwnd, char*, uint32_t);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineViewBlockedDomains"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, backend->resolve(view), out_buf, out_buf_len);
+}
+
+int gork_backend_rewrite_adblock_url(
+    GorkBackend* backend,
+    const char* url_utf8,
+    char* out_buf,
+    uint32_t out_buf_len)
+{
+    if (!backend || !url_utf8 || !out_buf || out_buf_len == 0)
+        return -1;
+    const std::string rewritten = backend->adblock_runtime.rewrite_url(url_utf8);
+    if (rewritten.size() + 1 > out_buf_len)
+        return -1;
+    std::memcpy(out_buf, rewritten.c_str(), rewritten.size() + 1);
+    return static_cast<int>(rewritten.size());
+}
+
+void gork_backend_reset_view_adblock_stats(GorkBackend* backend, GorkHwnd view)
+{
+    if (!backend)
+        return;
+    backend->adblock_runtime.reset_view_stats(view);
+    if (!backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkHwnd);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineResetViewAdblockStats"));
+    if (fn)
+        fn(backend->engine, backend->resolve(view));
 }
 
 }  // extern "C"

@@ -506,7 +506,112 @@ static void installWindowsRSAPKeyMethod()
         throw "Expected Windows CAC/mTLS EVP_PKEY_METHOD install site not found in $path"
     }
 
-    if ($text.Contains('normalized.utf8()') -or $text.Contains('EVP_PKEY_meth_find') -or $text.Contains('signature.data()') -or $text.Contains('raw.data()')) {
+    $oldDecl = 'static int clientCertificateCertCallback(SSL*, void*);'
+    $newDecl = 'static int clientCertificateCertCallback(SSL*, X509**, EVP_PKEY**);'
+    if ($text.Contains($newDecl)) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert callback declaration already present in $path"
+    }
+    elseif ($text.Contains($oldDecl)) {
+        $text = $text.Replace($oldDecl, $newDecl)
+        $changed = $true
+    }
+    else {
+        throw "Expected Windows CAC/mTLS callback declaration not found in $path"
+    }
+
+    $oldSig = 'static int clientCertificateCertCallback(SSL* ssl, void*)'
+    $newSig = 'static int clientCertificateCertCallback(SSL* ssl, X509** certificateOut, EVP_PKEY** privateKeyOut)'
+    if ($text.Contains($newSig)) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert callback signature already present in $path"
+    }
+    elseif ($text.Contains($oldSig)) {
+        $text = $text.Replace($oldSig, $newSig)
+        $changed = $true
+    }
+    else {
+        throw "Expected Windows CAC/mTLS callback signature not found in $path"
+    }
+
+    $oldInstallLeaf = @'
+    // Install the leaf first so chain certs attach to that identity.
+    if (SSL_use_certificate(ssl, certificate) != 1 || SSL_use_PrivateKey(ssl, pkey) != 1) {
+        X509_free(certificate);
+        EVP_PKEY_free(pkey);
+        for (auto* extra : chain)
+            X509_free(extra);
+        releaseWindowsClientKey(*material);
+        delete material;
+        return 0;
+    }
+    SSL_clear_chain_certs(ssl);
+    for (auto* extra : chain)
+        SSL_add1_chain_cert(ssl, extra);
+
+    X509_free(certificate);
+    EVP_PKEY_free(pkey);
+'@
+    $newInstallLeaf = @'
+    // LibreSSL uses the older client-certificate callback API.
+    // Hand the leaf and key to LibreSSL; it SSL_use_* and then frees them.
+    if (!certificateOut || !privateKeyOut) {
+        X509_free(certificate);
+        EVP_PKEY_free(pkey);
+        for (auto* extra : chain)
+            X509_free(extra);
+        releaseWindowsClientKey(*material);
+        delete material;
+        return 0;
+    }
+    *certificateOut = certificate;
+    *privateKeyOut = pkey;
+    SSL_clear_chain_certs(ssl);
+    for (auto* extra : chain)
+        SSL_add1_chain_cert(ssl, extra);
+'@
+    if ($text.Contains('LibreSSL uses the older client-certificate callback API')) {
+        Write-Host "Windows CAC/mTLS LibreSSL client-cert handoff already present in $path"
+    }
+    elseif ($text.Contains($oldInstallLeaf.Trim())) {
+        $text = $text.Replace($oldInstallLeaf.Trim(), $newInstallLeaf.Trim())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: hand leaf/key to LibreSSL client_cert_cb"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS leaf install site not found in $path"
+    }
+
+    $oldSetCb = 'SSL_CTX_set_cert_cb(ctx, clientCertificateCertCallback, nullptr);'
+    $newSetCb = 'SSL_CTX_set_client_cert_cb(ctx, clientCertificateCertCallback);'
+    if ($text.Contains($newSetCb)) {
+        Write-Host "Windows CAC/mTLS LibreSSL SSL_CTX_set_client_cert_cb already present in $path"
+    }
+    elseif ($text.Contains($oldSetCb)) {
+        $text = $text.Replace($oldSetCb, $newSetCb)
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: SSL_CTX_set_client_cert_cb"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS SSL_CTX_set_cert_cb site not found in $path"
+    }
+
+    $oldRsaFlags = '        RSA_meth_set_sign(method, rsaSignCallback);'
+    $newRsaFlags = @'
+        RSA_meth_set_flags(method, RSA_meth_get_flags(method) | RSA_METHOD_FLAG_NO_CHECK);
+        RSA_meth_set_sign(method, rsaSignCallback);
+'@
+    if ($text.Contains('RSA_METHOD_FLAG_NO_CHECK')) {
+        Write-Host "Windows CAC/mTLS RSA_METHOD_FLAG_NO_CHECK already present in $path"
+    }
+    elseif ($text.Contains($oldRsaFlags)) {
+        $text = $text.Replace($oldRsaFlags, $newRsaFlags.TrimEnd())
+        $changed = $true
+        Write-Host "Applied Windows CAC/mTLS compile fix: RSA_METHOD_FLAG_NO_CHECK for smart-card keys"
+    }
+    else {
+        throw "Expected Windows CAC/mTLS RSA_meth_set_sign site not found in $path"
+    }
+
+    if ($text.Contains('normalized.utf8()') -or $text.Contains('EVP_PKEY_meth_find') -or $text.Contains('signature.data()') -or $text.Contains('raw.data()') -or $text.Contains('SSL_CTX_set_cert_cb(')) {
         throw "Windows CAC/mTLS compile fix did not remove all incompatible APIs from $path"
     }
 

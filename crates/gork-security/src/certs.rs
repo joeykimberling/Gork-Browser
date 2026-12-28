@@ -1,6 +1,6 @@
 //! Client-certificate filtering and session-only origin cache.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const CLIENT_AUTH_EKU: &str = "1.3.6.1.5.5.7.3.2";
 
@@ -227,4 +227,30 @@ impl ClientCertSessionCache {
         self.normal.clear();
         self.private.clear();
     }
+}
+
+/// Reuse a session-cached client certificate, or drop it after a failed reuse.
+///
+/// A user pick stores the thumbprint without marking the origin as attempted.
+/// The next challenge auto-reuses that thumbprint and records the origin.
+/// A later challenge for the same origin means the cached certificate was
+/// rejected, so the cache entry is forgotten and the caller should prompt.
+pub fn reuse_cached_client_certificate(
+    cache: &mut ClientCertSessionCache,
+    attempted: &mut HashSet<String>,
+    origin: &str,
+    private_window: bool,
+) -> Option<String> {
+    let key = origin.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    if attempted.contains(&key) {
+        cache.forget(origin, private_window);
+        attempted.remove(&key);
+        return None;
+    }
+    let thumbprint = cache.lookup(origin, private_window)?.to_string();
+    attempted.insert(key);
+    Some(thumbprint)
 }

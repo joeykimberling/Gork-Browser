@@ -816,10 +816,12 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
                     if (listener)
                         WKAuthenticationDecisionListenerCancel(listener);
                     if (eng && eng->security_cb) {
-                        std::lock_guard<std::mutex> lock(eng->stub_mu);
-                        EngineView* item = find_view_by_page(eng, page_ref);
-                        if (item && !item->destroying)
-                            view = item->hwnd;
+                        {
+                            std::lock_guard<std::mutex> lock(eng->stub_mu);
+                            EngineView* item = find_view_by_page(eng, page_ref);
+                            if (item && !item->destroying)
+                                view = item->hwnd;
+                        }
                         const std::string payload = host + "\n0\n" + issuers + "\n0";
                         eng->security_cb(eng->security_user, view, 1, payload.c_str());
                     }

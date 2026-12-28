@@ -8,11 +8,11 @@ use gork_security::{
     format_zone_identifier, html_has_strict_csp, https_fallback_html, https_first_exempt_host,
     https_http_fallback_allowed, inject_strict_csp, is_risky_download, motw_should_apply,
     navigation_decision, parse_permission_event, parse_sts_header, permission_prompt_html,
-    popup_allowed, rewrite_http_to_https, sanitize_motw_url, tls_interstitial_html,
-    upgrade_http_url, ClientCertFilter, ClientCertInfo, ClientCertSessionCache,
-    CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession, NavigationDecision,
-    NavigationRequest, PermissionDecision, PermissionKind, PermissionStore, PopupDecision,
-    CLIENT_AUTH_EKU,
+    popup_allowed, reuse_cached_client_certificate, rewrite_http_to_https, sanitize_motw_url,
+    tls_interstitial_html, upgrade_http_url, ClientCertFilter, ClientCertInfo,
+    ClientCertSessionCache, CookieExceptionStore, HstsStore, HttpsFirstDecision, HttpsFirstSession,
+    NavigationDecision, NavigationRequest, PermissionDecision, PermissionKind, PermissionStore,
+    PopupDecision, CLIENT_AUTH_EKU,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -348,6 +348,41 @@ fn client_cert_session_cache_forget_clears_one_origin() {
     );
     cache.forget("marine.example", false);
     assert_eq!(cache.lookup("marine.example", false), None);
+}
+
+#[test]
+fn cached_client_cert_is_reused_once_then_forgotten_on_rechallenge() {
+    let mut cache = ClientCertSessionCache::default();
+    let mut attempted = std::collections::HashSet::new();
+    cache.remember(
+        "https://marine.example",
+        "aabbccddeeff00112233445566778899aabbccdd",
+        false,
+    );
+    assert_eq!(
+        reuse_cached_client_certificate(
+            &mut cache,
+            &mut attempted,
+            "https://marine.example",
+            false
+        )
+        .as_deref(),
+        Some("aabbccddeeff00112233445566778899aabbccdd")
+    );
+    assert_eq!(
+        cache.lookup("https://marine.example", false),
+        Some("aabbccddeeff00112233445566778899aabbccdd")
+    );
+    assert_eq!(
+        reuse_cached_client_certificate(
+            &mut cache,
+            &mut attempted,
+            "https://marine.example",
+            false
+        ),
+        None
+    );
+    assert_eq!(cache.lookup("https://marine.example", false), None);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 diff --git a/Source/WebCore/PlatformWin.cmake b/Source/WebCore/PlatformWin.cmake
-index bdcb5da..3f01baa 100644
+index bdcb5da7c0d973301b47fb0afd10a46ccf5cf5d9..3f01baa62d5db8af06b686bd2fb25fb899ee748a 100644
 --- a/Source/WebCore/PlatformWin.cmake
 +++ b/Source/WebCore/PlatformWin.cmake
 @@ -151,6 +151,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
@@ -11,7 +11,7 @@ index bdcb5da..3f01baa 100644
      ole32
      usp10
 diff --git a/Source/WebCore/platform/Curl.cmake b/Source/WebCore/platform/Curl.cmake
-index 6f41d98..c438fbe 100644
+index 6f41d983e804e857f5a4359c695301cc7f4b39bc..c438fbeb49c102404c7476d23cc356dd91884b42 100644
 --- a/Source/WebCore/platform/Curl.cmake
 +++ b/Source/WebCore/platform/Curl.cmake
 @@ -15,6 +15,7 @@ list(APPEND WebCore_SOURCES
@@ -31,7 +31,7 @@ index 6f41d98..c438fbe 100644
      platform/network/curl/CurlStreamScheduler.h
      platform/network/curl/DNSResolveQueueCurl.h
 diff --git a/Source/WebCore/platform/network/curl/AuthenticationChallenge.h b/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
-index 79ae90c..a9717a1 100644
+index 79ae90c2656cce8304a8d949b058b665bee016da..a9717a1392993905ac156a782cb1278c64dc9775 100644
 --- a/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
 +++ b/Source/WebCore/platform/network/curl/AuthenticationChallenge.h
 @@ -46,6 +46,7 @@ public:
@@ -43,7 +43,7 @@ index 79ae90c..a9717a1 100644
      AuthenticationClient* authenticationClient() const { return nullptr; }
  
 diff --git a/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp b/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
-index 1373e6e..ab3e483 100644
+index 1373e6e9b7b3e517f8570d11022f02a40ce42c27..ab3e483a202eca82476c93e6bbeaa451f048b388 100644
 --- a/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
 +++ b/Source/WebCore/platform/network/curl/AuthenticationChallengeCurl.cpp
 @@ -44,6 +44,11 @@ AuthenticationChallenge::AuthenticationChallenge(const URL& url, const Certifica
@@ -59,7 +59,7 @@ index 1373e6e..ab3e483 100644
  {
      if (url.protocolIs("https"_s))
 diff --git a/Source/WebCore/platform/network/curl/CurlContext.cpp b/Source/WebCore/platform/network/curl/CurlContext.cpp
-index 620638c..2c94e47 100644
+index 620638ca58cc96db9f51bbc0a17f443f6bda0776..2c94e47e2e8402fcbab684b47316ace2fb86dc31 100644
 --- a/Source/WebCore/platform/network/curl/CurlContext.cpp
 +++ b/Source/WebCore/platform/network/curl/CurlContext.cpp
 @@ -32,6 +32,9 @@
@@ -84,7 +84,7 @@ index 620638c..2c94e47 100644
  }
  
 diff --git a/Source/WebCore/platform/network/curl/CurlContext.h b/Source/WebCore/platform/network/curl/CurlContext.h
-index 757359c..451a058 100644
+index 757359cf3b1e1890fc906497907c4fe5ed00e6a0..451a058548c578ccefe7c7252feb6f9aa2f7e839 100644
 --- a/Source/WebCore/platform/network/curl/CurlContext.h
 +++ b/Source/WebCore/platform/network/curl/CurlContext.h
 @@ -255,6 +255,15 @@ public:
@@ -114,7 +114,7 @@ index 757359c..451a058 100644
  
  } // namespace WebCore
 diff --git a/Source/WebCore/platform/network/curl/CurlRequest.cpp b/Source/WebCore/platform/network/curl/CurlRequest.cpp
-index d6a59ce..ef8e545 100644
+index d6a59ce0aa96b74760bb6421b74df21045612edc..ef8e545b4feba0a79c96f74a8f7b08e3202cff2f 100644
 --- a/Source/WebCore/platform/network/curl/CurlRequest.cpp
 +++ b/Source/WebCore/platform/network/curl/CurlRequest.cpp
 @@ -95,6 +95,12 @@ void CurlRequest::setUserPass(const String& user, const String& password)
@@ -156,7 +156,7 @@ index d6a59ce..ef8e545 100644
          finalizeTransfer();
          callClient([error = WTF::move(resourceError), certificateInfo = WTF::move(certificateInfo)](CurlRequest& request, CurlRequestClient& client) mutable {
 diff --git a/Source/WebCore/platform/network/curl/CurlRequest.h b/Source/WebCore/platform/network/curl/CurlRequest.h
-index 3b06060..83665ad 100644
+index 3b060605bbff32f845804a848610eca23dea834c..83665adabe7785bc63bfc6487c5705230f03af53 100644
 --- a/Source/WebCore/platform/network/curl/CurlRequest.h
 +++ b/Source/WebCore/platform/network/curl/CurlRequest.h
 @@ -63,6 +63,10 @@ public:
@@ -182,10 +182,10 @@ index 3b06060..83665ad 100644
      CurlHandle::LocalhostAlias m_localhostAlias { CurlHandle::LocalhostAlias::Disable };
 diff --git a/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
 new file mode 100644
-index 0000000..62a62ba
+index 0000000000000000000000000000000000000000..6861d07c7e860b1120616a3f8d35f5cdcd6f5abb
 --- /dev/null
 +++ b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.cpp
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,649 @@
 +/*
 + * Copyright (C) 2026 Gork Browser contributors.
 + *
@@ -528,7 +528,7 @@ index 0000000..62a62ba
 +    UNUSED_PARAM(to);
 +    UNUSED_PARAM(rsa);
 +    UNUSED_PARAM(padding);
-+    // TLS 1.3 RSA-PSS is handled by the EVP_PKEY_METHOD digestsign hook so the
++    // TLS 1.3 RSA-PSS is handled by the EVP_PKEY_METHOD sign hook so the
 +    // smart card receives the digest and BCRYPT_PAD_PSS, never a raw block.
 +    return -1;
 +}
@@ -583,30 +583,17 @@ index 0000000..62a62ba
 +    return method;
 +}
 +
-+static int (*originalRSADigestSign)(EVP_MD_CTX*, unsigned char*, size_t*, const unsigned char*, size_t) = nullptr;
 +static int (*originalRSASign)(EVP_PKEY_CTX*, unsigned char*, size_t*, const unsigned char*, size_t) = nullptr;
-+
-+static bool hashMessage(const EVP_MD* md, const unsigned char* tbs, size_t tbslen, Vector<unsigned char, 64>& digest)
-+{
-+    if (!md || !tbs)
-+        return false;
-+    unsigned digestLen = 0;
-+    digest.resize(EVP_MAX_MD_SIZE);
-+    EVP_MD_CTX* hashCtx = EVP_MD_CTX_new();
-+    if (!hashCtx)
-+        return false;
-+    bool ok = EVP_DigestInit_ex(hashCtx, md, nullptr) == 1
-+        && EVP_DigestUpdate(hashCtx, tbs, tbslen) == 1
-+        && EVP_DigestFinal_ex(hashCtx, digest.data(), &digestLen) == 1;
-+    EVP_MD_CTX_free(hashCtx);
-+    if (!ok)
-+        return false;
-+    digest.resize(digestLen);
-+    return true;
-+}
 +
 +static bool signWithMaterial(WindowsClientKey& material, EVP_PKEY_CTX* pctx, int nid, const unsigned char* digest, unsigned digestLen, unsigned char* sig, size_t* siglen)
 +{
++    if (!sig) {
++        EVP_PKEY* pkey = pctx ? EVP_PKEY_CTX_get0_pkey(pctx) : nullptr;
++        if (!siglen || !pkey)
++            return false;
++        *siglen = static_cast<size_t>(EVP_PKEY_size(pkey));
++        return true;
++    }
 +    int padding = RSA_PKCS1_PADDING;
 +    if (pctx)
 +        EVP_PKEY_CTX_get_rsa_padding(pctx, &padding);
@@ -615,28 +602,11 @@ index 0000000..62a62ba
 +    Vector<unsigned char, 512> signature;
 +    if (!signDigestWithWindowsKey(material, nid, mode, digest, digestLen, signature) || signature.isEmpty())
 +        return false;
-+    if (sig) {
-+        if (*siglen < signature.size())
-+            return false;
-+        memcpy(sig, signature.data(), signature.size());
-+    }
++    if (*siglen < signature.size())
++        return false;
++    memcpy(sig, signature.data(), signature.size());
 +    *siglen = signature.size();
 +    return true;
-+}
-+
-+static int windowsRSADigestSign(EVP_MD_CTX* ctx, unsigned char* sig, size_t* siglen, const unsigned char* tbs, size_t tbslen)
-+{
-+    EVP_PKEY_CTX* pctx = ctx ? EVP_MD_CTX_pkey_ctx(ctx) : nullptr;
-+    EVP_PKEY* pkey = pctx ? EVP_PKEY_CTX_get0_pkey(pctx) : nullptr;
-+    auto* material = keyFromPkey(pkey);
-+    if (!material)
-+        return originalRSADigestSign ? originalRSADigestSign(ctx, sig, siglen, tbs, tbslen) : 0;
-+    const EVP_MD* md = EVP_MD_CTX_md(ctx);
-+    Vector<unsigned char, 64> digest;
-+    if (!hashMessage(md, tbs, tbslen, digest))
-+        return 0;
-+    int nid = md ? EVP_MD_type(md) : NID_sha256;
-+    return signWithMaterial(*material, pctx, nid, digest.data(), digest.size(), sig, siglen) ? 1 : 0;
 +}
 +
 +static int windowsRSASign(EVP_PKEY_CTX* ctx, unsigned char* sig, size_t* siglen, const unsigned char* tbs, size_t tbslen)
@@ -660,16 +630,12 @@ index 0000000..62a62ba
 +        if (!original)
 +            return;
 +        int (*signInit)(EVP_PKEY_CTX*) = nullptr;
-+        int (*digestInit)(EVP_MD_CTX*) = nullptr;
-+        int (*digestUpdate)(EVP_MD_CTX*, const unsigned char*, size_t) = nullptr;
 +        EVP_PKEY_meth_get_sign(original, &signInit, &originalRSASign);
-+        EVP_PKEY_meth_get_digestsign(original, &digestInit, &digestUpdate, &originalRSADigestSign);
 +        EVP_PKEY_METHOD* method = EVP_PKEY_meth_new(EVP_PKEY_RSA, 0);
 +        if (!method)
 +            return;
 +        EVP_PKEY_meth_copy(method, original);
 +        EVP_PKEY_meth_set_sign(method, signInit, windowsRSASign);
-+        EVP_PKEY_meth_set_digestsign(method, digestInit, digestUpdate, windowsRSADigestSign);
 +        EVP_PKEY_meth_add0(method);
 +    });
 +}
@@ -871,7 +837,7 @@ index 0000000..62a62ba
 +#endif // USE(CURL) && OS(WINDOWS)
 diff --git a/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h
 new file mode 100644
-index 0000000..4bdf9f3
+index 0000000000000000000000000000000000000000..4bdf9f3d185a75acf8eba8b2bb2fb1e9a3b3b945
 --- /dev/null
 +++ b/Source/WebCore/platform/network/curl/CurlWindowsClientCertificate.h
 @@ -0,0 +1,39 @@
@@ -915,7 +881,7 @@ index 0000000..4bdf9f3
 +
 +#endif // USE(CURL) && OS(WINDOWS)
 diff --git a/Source/WebKit/Headers.cmake b/Source/WebKit/Headers.cmake
-index cdedd2d..0a0f166 100644
+index cdedd2db581d2cc1deabbbf191a457ea98964f67..0a0f1666ed7ca31c7dc78431fd6be5d624161d05 100644
 --- a/Source/WebKit/Headers.cmake
 +++ b/Source/WebKit/Headers.cmake
 @@ -43,6 +43,7 @@ set(_webkit_c_api_headers
@@ -927,7 +893,7 @@ index cdedd2d..0a0f166 100644
      UIProcess/API/C/WKDownloadRef.h
      UIProcess/API/C/WKFeature.h
 diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
-index 0d06bff..341e4ec 100644
+index 0d06bff7d920864669de62f1d654a057dbb1311a..341e4ece00e55033c670b1d7fcbf0c1431588797 100644
 --- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
 +++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.cpp
 @@ -139,6 +139,8 @@ Ref<CurlRequest> NetworkDataTaskCurl::createCurlRequest(ResourceRequest&& reques
@@ -993,7 +959,7 @@ index 0d06bff..341e4ec 100644
          m_curlRequest->disableServerTrustEvaluation();
  
 diff --git a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
-index 34a4d1c..6647a85 100644
+index 34a4d1cd69624e0f86025f8ee86667dffd0646dc..6647a85b40ad3999d1acf961689d0e44914b50b7 100644
 --- a/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
 +++ b/Source/WebKit/NetworkProcess/curl/NetworkDataTaskCurl.h
 @@ -84,6 +84,7 @@ private:
@@ -1014,7 +980,7 @@ index 34a4d1c..6647a85 100644
      bool m_allowOverwriteDownload { false };
      FileSystem::FileHandle m_downloadDestinationFile;
 diff --git a/Source/WebKit/PlatformWin.cmake b/Source/WebKit/PlatformWin.cmake
-index d4aa911..70c52b9 100644
+index d4aa911f9232d2abf7fd088f262687c355e7c704..70c52b9f593797b92826cbaade9f68ae3ff7fb93 100644
 --- a/Source/WebKit/PlatformWin.cmake
 +++ b/Source/WebKit/PlatformWin.cmake
 @@ -118,6 +118,8 @@ list(APPEND WebKit_PUBLIC_FRAMEWORK_HEADERS
@@ -1027,7 +993,7 @@ index d4aa911..70c52b9 100644
  
  list(APPEND WebProcess_SOURCES
 diff --git a/Source/WebKit/Sources.txt b/Source/WebKit/Sources.txt
-index b823c46..0e3e5ae 100644
+index b823c4626ef9acb08674b65ec6ac04077e77238b..0e3e5ae50cf13663c45abd08a0d13d2d26f8fa89 100644
 --- a/Source/WebKit/Sources.txt
 +++ b/Source/WebKit/Sources.txt
 @@ -285,6 +285,7 @@ UIProcess/API/C/WKContext.cpp
@@ -1039,7 +1005,7 @@ index b823c46..0e3e5ae 100644
  UIProcess/API/C/WKFeature.cpp
  UIProcess/API/C/WKFormSubmissionListener.cpp
 diff --git a/Source/WebKit/UIProcess/API/C/WKCredential.h b/Source/WebKit/UIProcess/API/C/WKCredential.h
-index 7c99383..35f5c36 100644
+index 7c99383acd0d03305bb43a307477ae0705d20ba3..35f5c36ed96bbf8f3bd52fd01d0ded7448c7a2dd 100644
 --- a/Source/WebKit/UIProcess/API/C/WKCredential.h
 +++ b/Source/WebKit/UIProcess/API/C/WKCredential.h
 @@ -38,6 +38,7 @@ WK_EXPORT WKTypeID WKCredentialGetTypeID();
@@ -1052,7 +1018,7 @@ index 7c99383..35f5c36 100644
  
 diff --git a/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp
 new file mode 100644
-index 0000000..62a3f1c
+index 0000000000000000000000000000000000000000..62a3f1cb38bff027f529e9d199c49499b24d7fa7
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.cpp
 @@ -0,0 +1,71 @@
@@ -1129,7 +1095,7 @@ index 0000000..62a3f1c
 +}
 diff --git a/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h
 new file mode 100644
-index 0000000..6c629e7
+index 0000000000000000000000000000000000000000..6c629e78a0e050868077b3d72deff4068a38e757
 --- /dev/null
 +++ b/Source/WebKit/UIProcess/API/C/WKWindowsClientCertificate.h
 @@ -0,0 +1,41 @@

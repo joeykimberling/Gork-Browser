@@ -2951,22 +2951,16 @@ impl App {
                     .map(ToOwned::to_owned)
                     .collect();
                 let mtls_available = lines.next() != Some("0");
-                let cache_key = origin.trim().to_ascii_lowercase();
                 if request_id != 0 {
-                    if self.security.cert_cache_attempted.contains(&cache_key) {
-                        self.security
-                            .cert_cache
-                            .forget(&origin, self.persistence.private_window);
-                        self.security.cert_cache_attempted.remove(&cache_key);
-                    } else if let Some(thumb) = self
-                        .security
-                        .cert_cache
-                        .lookup(&origin, self.persistence.private_window)
-                    {
-                        self.security.cert_cache_attempted.insert(cache_key);
+                    if let Some(thumb) = gork_security::reuse_cached_client_certificate(
+                        &mut self.security.cert_cache,
+                        &mut self.security.cert_cache_attempted,
+                        &origin,
+                        self.persistence.private_window,
+                    ) {
                         if let Some(backend) = &self.backend {
                             let decision = i32::from(mtls_available);
-                            let _ = backend.security_respond(request_id, decision, thumb);
+                            let _ = backend.security_respond(request_id, decision, &thumb);
                         }
                         return;
                     }
@@ -2997,7 +2991,6 @@ impl App {
                         &thumbprint,
                         self.persistence.private_window,
                     );
-                    self.security.cert_cache_attempted.insert(cache_key);
                     if request_id != 0 {
                         if let Some(backend) = &self.backend {
                             let decision = i32::from(mtls_available);
@@ -7536,7 +7529,7 @@ fn prompt_client_certificate(
             GWLP_USERDATA,
             &mut state as *mut CertDialogState as isize,
         );
-        let list = CreateWindowExW(
+        let list = match CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             windows::core::w!("LISTBOX"),
             windows::core::PCWSTR::null(),
@@ -7549,8 +7542,13 @@ fn prompt_client_certificate(
             crate::winutil::ctrl_id(100),
             instance,
             None,
-        )
-        .ok()?;
+        ) {
+            Ok(list) => list,
+            Err(_) => {
+                let _ = DestroyWindow(hwnd);
+                return None;
+            }
+        };
         for cert in certs {
             let badge = if cert.hardware_backed {
                 " · Smart Card / Hardware"

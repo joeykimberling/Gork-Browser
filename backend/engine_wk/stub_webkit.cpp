@@ -3,6 +3,7 @@
 #include "page_context.h"
 #include "pane_host.h"
 #include "secure_zero.h"
+#include "security_policy.h"
 
 #include <algorithm>
 #include <atomic>
@@ -292,7 +293,10 @@ GorkHwnd engine_create_native_view_ex(
     view.parent = parent;
     view.container_id = container_id && container_id[0] ? container_id : "personal";
     view.private_mode = private_mode != 0 || (engine && engine->private_mode);
-    const char* requested = url ? url : "about:blank";
+    std::string requested_owned = url ? url : "about:blank";
+    requested_owned = gork::upgrade_http_url(
+        requested_owned, !engine || engine->https_first != 0, false);
+    const char* requested = requested_owned.c_str();
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
@@ -443,7 +447,10 @@ int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
         auto it = engine->views.find(view);
         if (it == engine->views.end() || it->second.destroying)
             return 0;
-        const std::string next = url ? url : "about:blank";
+        std::string next = url ? url : "about:blank";
+        if (gork::blocks_web_to_internal(it->second.url, next))
+            return 0;
+        next = gork::upgrade_http_url(next, engine->https_first != 0, false);
         if (engine->adblock.url_is_blocked(next.c_str()))
             return 0;
         if (it->second.history.empty() || it->second.history[it->second.history_index] != next) {
@@ -1019,5 +1026,31 @@ int engine_autofill_totp(
     (void)view;
     (void)code_utf8;
     (void)expected_origin_utf8;
+    return 1;
+}
+
+void engine_set_security_callback(GorkEngine* engine, GorkEngineSecurityFn callback, void* user)
+{
+    if (!engine)
+        return;
+    engine->security_cb = callback;
+    engine->security_user = user;
+}
+
+void engine_set_security_flags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    if (!engine)
+        return;
+    engine->https_first = https_first;
+    engine->block_third_party_cookies = block_third_party_cookies;
+    engine->block_popups = block_popups;
+}
+
+int engine_security_respond(GorkEngine*, uint64_t, int, const char*)
+{
     return 1;
 }

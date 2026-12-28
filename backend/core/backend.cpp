@@ -712,4 +712,46 @@ int gork_backend_autofill_totp(
     return fn(backend->engine, backend->resolve(view), code_utf8, expected_origin_utf8);
 }
 
+void gork_backend_set_security_callback(
+    GorkBackend* backend,
+    GorkSecurityEventFn callback,
+    void* user)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, GorkEngineSecurityFn, void*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetSecurityCallback"));
+    if (fn)
+        fn(backend->engine, reinterpret_cast<GorkEngineSecurityFn>(callback), user);
+}
+
+void gork_backend_set_security_flags(
+    GorkBackend* backend,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    if (!backend || !backend->engine)
+        return;
+    using Fn = void (*)(GorkEngine*, int, int, int);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSetSecurityFlags"));
+    if (fn)
+        fn(backend->engine, https_first, block_third_party_cookies, block_popups);
+}
+
+int gork_backend_security_respond(
+    GorkBackend* backend,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8)
+{
+    if (!backend || !backend->engine)
+        return 0;
+    using Fn = int (*)(GorkEngine*, uint64_t, int, const char*);
+    auto* fn = reinterpret_cast<Fn>(backend->loader.symbol("GorkEngineSecurityRespond"));
+    if (!fn)
+        return 0;
+    return fn(backend->engine, request_id, decision, extra_utf8);
+}
+
 }  // extern "C"

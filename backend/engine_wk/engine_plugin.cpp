@@ -312,6 +312,32 @@ extern "C" int GorkEngineAutofillTotp(
     return engine_autofill_totp(engine, view, code_utf8, expected_origin_utf8);
 }
 
+extern "C" void GorkEngineSetSecurityCallback(
+    GorkEngine* engine,
+    GorkEngineSecurityFn callback,
+    void* user)
+{
+    engine_set_security_callback(engine, callback, user);
+}
+
+extern "C" void GorkEngineSetSecurityFlags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    engine_set_security_flags(engine, https_first, block_third_party_cookies, block_popups);
+}
+
+extern "C" int GorkEngineSecurityRespond(
+    GorkEngine* engine,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8)
+{
+    return engine_security_respond(engine, request_id, decision, extra_utf8);
+}
+
 void engine_set_find_count_callback(GorkEngine* engine, GorkFindCountFn callback, void* user)
 {
     if (!engine)

@@ -7,10 +7,26 @@ fn main() {
 
     #[cfg(windows)]
     {
+        harden_dll_search();
         if let Err(err) = app::run() {
             eprintln!("gork-browser failed: {err}");
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(windows)]
+fn harden_dll_search() {
+    const LOAD_LIBRARY_SEARCH_APPLICATION_DIR: u32 = 0x0000_0200;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+    unsafe {
+        let _ = SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
     }
 }
 
@@ -77,6 +93,8 @@ mod pill_button;
 mod pip_window;
 #[cfg(windows)]
 mod save_login_ui;
+#[cfg(windows)]
+mod security_runtime;
 #[cfg(windows)]
 mod settings_ui;
 #[cfg(windows)]

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use gork_adblock::{load_rules, save_rules, DEFAULT_LIST_URL};
 use gork_core_types::settings::{AppearanceMode, BrowserSettings};
 use gork_passwords::{detect_apple_passwords, PasswordVault};
+use gork_security::PermissionStore;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -42,10 +43,16 @@ pub struct SettingsWindow {
 struct SettingsState {
     user_data_dir: PathBuf,
     settings: BrowserSettings,
+    private_window: bool,
 }
 
 impl SettingsWindow {
-    pub fn open(parent: HWND, user_data_dir: PathBuf, settings: BrowserSettings) -> Option<Self> {
+    pub fn open(
+        parent: HWND,
+        user_data_dir: PathBuf,
+        settings: BrowserSettings,
+        private_window: bool,
+    ) -> Option<Self> {
         unsafe {
             register();
             hide_legacy_settings_windows(parent);
@@ -72,6 +79,7 @@ impl SettingsWindow {
                 Box::into_raw(Box::new(SettingsState {
                     user_data_dir,
                     settings,
+                    private_window,
                 })) as isize,
             );
             place_settings_modal(hwnd, parent);
@@ -112,6 +120,22 @@ fn totp_live_label(user_data_dir: &Path) -> String {
     }
 }
 
+fn permissions_json(user_data_dir: &Path) -> String {
+    let store = PermissionStore::load(user_data_dir, false);
+    let mut rows = Vec::new();
+    for (origin, kinds) in &store.origins {
+        for (kind, decision) in kinds {
+            rows.push(format!(
+                "{{origin:{},kind:{},decision:{}}}",
+                js_string(origin),
+                js_string(kind),
+                js_string(&format!("{decision:?}").to_ascii_lowercase())
+            ));
+        }
+    }
+    format!("[{}]", rows.join(","))
+}
+
 pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool) -> String {
     let apple = detect_apple_passwords();
     let count = PasswordVault::open(user_data_dir)
@@ -124,10 +148,15 @@ pub fn boot_script(user_data_dir: &Path, settings: &BrowserSettings, dark: bool)
         AppearanceMode::Light => "light",
     };
     format!(
-        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},ask:{ask},totpLive:{totpLive},status:{status}}};",
+        "window.GORK_SETTINGS={{dark:{dark},adblock:{adblock},compact:{compact},httpsFirst:{httpsFirst},blockCookies:{blockCookies},blockPopups:{blockPopups},cookieExceptions:{cookieExceptions},permissions:{permissions},clarity:{clarity},theme:{theme},webhook:{webhook},token:{token},list:{list},ask:{ask},totpLive:{totpLive},status:{status}}};",
         dark = if dark { "true" } else { "false" },
         adblock = if settings.adblock_enabled { "true" } else { "false" },
         compact = if settings.compact_mode { "true" } else { "false" },
+        httpsFirst = if settings.https_first { "true" } else { "false" },
+        blockCookies = if settings.block_third_party_cookies { "true" } else { "false" },
+        blockPopups = if settings.block_popups { "true" } else { "false" },
+        cookieExceptions = js_string(&settings.third_party_cookie_exceptions.join("\n")),
+        permissions = permissions_json(user_data_dir),
         clarity = settings.glass_clarity,
         theme = js_string(theme),
         webhook = js_string(&settings.feedback_webhook_url),
@@ -161,6 +190,15 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
             "save" => {
                 state.settings.adblock_enabled = query_get(pairs, "adblock") != "0";
                 state.settings.compact_mode = query_get(pairs, "compact") == "1";
+                state.settings.https_first = query_get(pairs, "httpsfirst") != "0";
+                state.settings.block_third_party_cookies = query_get(pairs, "blockcookies") != "0";
+                state.settings.block_popups = query_get(pairs, "blockpopups") != "0";
+                state.settings.third_party_cookie_exceptions = query_get(pairs, "cookieex")
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
                 state.settings.glass_clarity = query_get(pairs, "clarity").parse().unwrap_or(70);
                 state.settings.appearance = match query_get(pairs, "theme") {
                     "dark" => AppearanceMode::Dark,
@@ -181,8 +219,10 @@ pub fn handle_action(hwnd: HWND, action: &str, pairs: &[(String, String)]) -> Op
                     }
                 }
                 store_token(&state.user_data_dir, &token);
-                let path = BrowserSettings::settings_path(&state.user_data_dir);
-                let _ = state.settings.save_to_path(&path);
+                if !state.private_window {
+                    let path = BrowserSettings::settings_path(&state.user_data_dir);
+                    let _ = state.settings.save_to_path(&path);
+                }
                 notify_parent(hwnd, WM_SETTINGS_SAVED);
                 let _ = DestroyWindow(hwnd);
                 None

@@ -1,0 +1,13 @@
+[package]
+name = "gork-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Platform-independent Gork Browser security policy: HTTPS-First, HSTS, MOTW, CSP, navigation lock, permissions, client-certificate filtering"
+
+[dependencies]
+gork-core-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true

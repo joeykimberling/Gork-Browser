@@ -185,6 +185,28 @@ GORK_API int gork_backend_autofill_totp(
     const char* code_utf8,
     const char* expected_origin_utf8);
 
+/* Optional Phase Security Hardening exports. Loaded with GetProcAddress so ABI 2 stays stable. */
+typedef void (*GorkSecurityEventFn)(
+    void* user,
+    GorkHwnd view,
+    int kind,
+    const char* payload_utf8);
+
+GORK_API void gork_backend_set_security_callback(
+    GorkBackend* backend,
+    GorkSecurityEventFn callback,
+    void* user);
+GORK_API void gork_backend_set_security_flags(
+    GorkBackend* backend,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups);
+GORK_API int gork_backend_security_respond(
+    GorkBackend* backend,
+    uint64_t request_id,
+    int decision,
+    const char* extra_utf8);
+
 #ifdef __cplusplus
 }
 #endif

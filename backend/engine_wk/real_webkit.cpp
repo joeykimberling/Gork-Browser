@@ -11,6 +11,7 @@
 #include "page_context.h"
 #include "pane_host.h"
 #include "secure_zero.h"
+#include "security_policy.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -29,6 +30,34 @@
 #  include <WebKit/WKPageConfigurationRef.h>
 #  include <WebKit/WKPageNavigationClient.h>
 #  include <WebKit/WKPage.h>
+#  if defined(__has_include)
+#    if __has_include(<WebKit/WKPageUIClient.h>)
+#      include <WebKit/WKPageUIClient.h>
+#      define GORK_HAS_WK_UI_CLIENT 1
+#    endif
+#    if __has_include(<WebKit/WKAuthenticationChallenge.h>)
+#      include <WebKit/WKAuthenticationChallenge.h>
+#      include <WebKit/WKAuthenticationDecisionListener.h>
+#      include <WebKit/WKProtectionSpace.h>
+#      include <WebKit/WKProtectionSpaceTypes.h>
+#      include <WebKit/WKCredential.h>
+#      define GORK_HAS_WK_AUTH 1
+#    endif
+#    if __has_include(<WebKit/WKHTTPCookieStoreRef.h>)
+#      include <WebKit/WKHTTPCookieStoreRef.h>
+#      include <WebKit/WKCookieManager.h>
+#      define GORK_HAS_WK_COOKIE_STORE 1
+#    endif
+#    if __has_include(<WebKit/WKGeolocationPermissionRequest.h>)
+#      include <WebKit/WKGeolocationPermissionRequest.h>
+#    endif
+#    if __has_include(<WebKit/WKNotificationPermissionRequest.h>)
+#      include <WebKit/WKNotificationPermissionRequest.h>
+#    endif
+#    if __has_include(<WebKit/WKUserMediaPermissionRequest.h>)
+#      include <WebKit/WKUserMediaPermissionRequest.h>
+#    endif
+#  endif
 void inject_login_capture(GorkEngine* engine, WKPageRef page);
 #  include <WebKit/WKPageStateClient.h>
 #  include <WebKit/WKPreferencesRef.h>
@@ -103,6 +132,8 @@ typedef const struct OpaqueWKFrameInfo* WKFrameInfoRef;
 #include <vector>
 
 #if defined(_WIN32)
+void apply_store_privacy(GorkEngine* engine, WKWebsiteDataStoreRef store);
+
 namespace {
 
 WKStringRef wk_string(const std::string& utf8)
@@ -260,6 +291,13 @@ void decide_navigation_policy(WKPageRef page,
     }
     if (!listener)
         return;
+    std::string current;
+    if (eng && page)
+        current = copy_page_url(page);
+    if (gork::blocks_web_to_internal(current, url)) {
+        WKFramePolicyListenerIgnore(listener);
+        return;
+    }
     if (url.rfind("gork-ui://", 0) == 0) {
         WKFramePolicyListenerIgnore(listener);
         if (eng && page)
@@ -269,6 +307,18 @@ void decide_navigation_policy(WKPageRef page,
     if (blocked) {
         WKFramePolicyListenerIgnore(listener);
         return;
+    }
+    if (eng) {
+        const std::string upgraded =
+            gork::upgrade_http_url(url, eng->https_first != 0, false);
+        if (upgraded != url && page) {
+            WKFramePolicyListenerIgnore(listener);
+            WKURLRef parsed = WKURLCreateWithUTF8CString(upgraded.c_str());
+            WKPageLoadURL(page, parsed);
+            if (parsed)
+                WKRelease(parsed);
+            return;
+        }
     }
 
     bool glance = false;
@@ -520,7 +570,96 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
         [](WKPageRef page_ref, WKNavigationRef, WKErrorRef, WKTypeRef, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
             emit_loading_changed(eng, page_ref, 0, 1.0);
+            if (!eng)
+                return;
+            GorkHwnd view = nullptr;
+            std::string url;
+            {
+                std::lock_guard<std::mutex> lock(eng->stub_mu);
+                EngineView* item = find_view_by_page(eng, page_ref);
+                if (!item || item->destroying)
+                    return;
+                view = item->hwnd;
+                url = item->url;
+            }
+            if (eng->security_cb && url.rfind("https://", 0) == 0)
+                eng->security_cb(eng->security_user, view, 4, url.c_str());
         };
+#if defined(GORK_HAS_WK_AUTH)
+    navigation.canAuthenticateAgainstProtectionSpace =
+        [](WKPageRef, WKProtectionSpaceRef space, const void*) -> bool {
+            if (!space)
+                return false;
+            const auto scheme = WKProtectionSpaceGetAuthenticationScheme(space);
+            return scheme == kWKProtectionSpaceAuthenticationSchemeClientCertificateRequested
+                || scheme == kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested
+                || scheme == kWKProtectionSpaceAuthenticationSchemeHTTPBasic
+                || scheme == kWKProtectionSpaceAuthenticationSchemeHTTPDigest
+                || scheme == kWKProtectionSpaceAuthenticationSchemeNTLM
+                || scheme == kWKProtectionSpaceAuthenticationSchemeNegotiate;
+        };
+    navigation.didReceiveAuthenticationChallenge =
+        [](WKPageRef page_ref, WKAuthenticationChallengeRef challenge, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            if (!challenge)
+                return;
+            WKAuthenticationDecisionListenerRef listener =
+                WKAuthenticationChallengeGetDecisionListener(challenge);
+            WKProtectionSpaceRef space = WKAuthenticationChallengeGetProtectionSpace(challenge);
+            const auto scheme = space ? WKProtectionSpaceGetAuthenticationScheme(space)
+                                      : kWKProtectionSpaceAuthenticationSchemeUnknown;
+            if (scheme == kWKProtectionSpaceAuthenticationSchemeServerTrustEvaluationRequested) {
+                // Never bypass invalid certificates.
+                if (listener)
+                    WKAuthenticationDecisionListenerCancel(listener);
+                if (eng && eng->security_cb) {
+                    std::string host;
+                    if (space) {
+                        WKStringRef host_ref = WKProtectionSpaceCopyHost(space);
+                        host = from_wk(host_ref);
+                        if (host_ref)
+                            WKRelease(host_ref);
+                    }
+                    GorkHwnd view = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(eng->stub_mu);
+                        EngineView* item = find_view_by_page(eng, page_ref);
+                        if (item && !item->destroying)
+                            view = item->hwnd;
+                    }
+                    eng->security_cb(eng->security_user, view, 3, host.c_str());
+                }
+                return;
+            }
+            if (scheme == kWKProtectionSpaceAuthenticationSchemeClientCertificateRequested) {
+                if (eng && eng->security_cb) {
+                    std::string host;
+                    if (space) {
+                        WKStringRef host_ref = WKProtectionSpaceCopyHost(space);
+                        host = from_wk(host_ref);
+                        if (host_ref)
+                            WKRelease(host_ref);
+                    }
+                    GorkHwnd view = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lock(eng->stub_mu);
+                        EngineView* item = find_view_by_page(eng, page_ref);
+                        if (item && !item->destroying)
+                            view = item->hwnd;
+                    }
+                    eng->security_cb(eng->security_user, view, 1, host.c_str());
+                }
+                // The pinned curl backend does not yet consume a client
+                // certificate credential. Cancel so the load fails closed
+                // until an SDK patch lands; the picker still runs.
+                if (listener)
+                    WKAuthenticationDecisionListenerCancel(listener);
+                return;
+            }
+            if (listener)
+                WKAuthenticationDecisionListenerCancel(listener);
+        };
+#endif
     navigation.didSameDocumentNavigation =
         [](WKPageRef page_ref, WKNavigationRef, WKSameDocumentNavigationType, WKTypeRef, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
@@ -581,6 +720,97 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
             emit_url_changed(eng, live, copy_page_url(live));
     };
     WKPageSetPageStateClient(page, &state.base);
+
+#if defined(GORK_HAS_WK_UI_CLIENT)
+    WKPageUIClientV6 ui {};
+    ui.base.version = 6;
+    ui.base.clientInfo = engine;
+    ui.decidePolicyForGeolocationPermissionRequest =
+        [](WKPageRef page_ref, WKFrameRef, WKSecurityOriginRef, WKGeolocationPermissionRequestRef request, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            if (request)
+                WKGeolocationPermissionRequestDeny(request);
+            if (eng && eng->security_cb) {
+                GorkHwnd view = nullptr;
+                std::string url;
+                {
+                    std::lock_guard<std::mutex> lock(eng->stub_mu);
+                    EngineView* item = find_view_by_page(eng, page_ref);
+                    if (item && !item->destroying) {
+                        view = item->hwnd;
+                        url = item->url;
+                    }
+                }
+                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            }
+        };
+    ui.decidePolicyForNotificationPermissionRequest =
+        [](WKPageRef page_ref, WKSecurityOriginRef, WKNotificationPermissionRequestRef request, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            if (request)
+                WKNotificationPermissionRequestDeny(request);
+            if (eng && eng->security_cb) {
+                GorkHwnd view = nullptr;
+                std::string url;
+                {
+                    std::lock_guard<std::mutex> lock(eng->stub_mu);
+                    EngineView* item = find_view_by_page(eng, page_ref);
+                    if (item && !item->destroying) {
+                        view = item->hwnd;
+                        url = item->url;
+                    }
+                }
+                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            }
+        };
+    ui.decidePolicyForUserMediaPermissionRequest =
+        [](WKPageRef page_ref, WKFrameRef, WKSecurityOriginRef, WKSecurityOriginRef, WKUserMediaPermissionRequestRef request, const void* info) {
+            auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+            if (request)
+                WKUserMediaPermissionRequestDeny(request);
+            if (eng && eng->security_cb) {
+                GorkHwnd view = nullptr;
+                std::string url;
+                {
+                    std::lock_guard<std::mutex> lock(eng->stub_mu);
+                    EngineView* item = find_view_by_page(eng, page_ref);
+                    if (item && !item->destroying) {
+                        view = item->hwnd;
+                        url = item->url;
+                    }
+                }
+                eng->security_cb(eng->security_user, view, 2, url.c_str());
+            }
+        };
+    ui.createNewPage = [](WKPageRef page_ref, WKPageConfigurationRef, WKNavigationActionRef action, WKWindowFeaturesRef, const void* info) -> WKPageRef {
+        auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
+        bool gesture = false;
+        std::string url;
+        if (action) {
+            gesture = WKNavigationActionHasUnconsumedUserGesture(action);
+            if (WKURLRequestRef request = WKNavigationActionCopyRequest(action)) {
+                if (WKURLRef request_url = WKURLRequestCopyURL(request)) {
+                    url = copy_wk_url(request_url);
+                    WKRelease(request_url);
+                }
+                WKRelease(request);
+            }
+        }
+        const bool allow = eng && gork::popup_allowed(eng->block_popups != 0, gesture);
+        if (allow && eng && eng->security_cb && !url.empty()) {
+            GorkHwnd view = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(eng->stub_mu);
+                EngineView* item = find_view_by_page(eng, page_ref);
+                if (item && !item->destroying)
+                    view = item->hwnd;
+            }
+            eng->security_cb(eng->security_user, view, 5, url.c_str());
+        }
+        return nullptr;
+    };
+    WKPageSetPageUIClient(page, &ui.base);
+#endif
 }
 
 void clear_page_clients(WKPageRef page)
@@ -594,6 +824,9 @@ void clear_page_clients(WKPageRef page)
     WKPageSetPageNavigationClient(page, &navigation.base);
     WKPageSetPageStateClient(page, nullptr);
     WKPageSetPageFindClient(page, nullptr);
+#if defined(GORK_HAS_WK_UI_CLIENT)
+    WKPageSetPageUIClient(page, nullptr);
+#endif
 }
 
 WKContextRef shared_context(GorkEngine* engine)
@@ -651,6 +884,7 @@ bool ensure_shared_webkit(GorkEngine* engine)
     engine->webkit.context = const_cast<void*>(static_cast<const void*>(context));
     engine->webkit.data_store = const_cast<void*>(static_cast<const void*>(store));
     engine->webkit.preferences = const_cast<void*>(static_cast<const void*>(prefs));
+    apply_store_privacy(engine, store);
     if (!engine->webkit.cache_gate)
         engine->webkit.cache_gate = std::make_shared<MemoryCacheGate>();
     install_download_client(engine);
@@ -914,8 +1148,29 @@ WKWebsiteDataStoreRef container_store(GorkEngine* engine, const std::string& con
     WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateWithConfiguration(conf);
     if (conf)
         WKRelease(conf);
+    apply_store_privacy(engine, store);
     engine->webkit.container_stores[container_id] = const_cast<void*>(static_cast<const void*>(store));
     return store;
+}
+
+void apply_store_privacy(GorkEngine* engine, WKWebsiteDataStoreRef store)
+{
+    if (!store)
+        return;
+    WKWebsiteDataStoreSetResourceLoadStatisticsEnabled(store, true);
+#if defined(GORK_HAS_WK_COOKIE_STORE)
+    const bool block = !engine || engine->block_third_party_cookies != 0;
+    if (WKHTTPCookieStoreRef cookies = WKWebsiteDataStoreGetHTTPCookieStore(store)) {
+        WKHTTPCookieStoreSetHTTPCookieAcceptPolicy(
+            cookies,
+            block ? kWKHTTPCookieAcceptPolicyOnlyFromMainDocumentDomain
+                  : kWKHTTPCookieAcceptPolicyAlways,
+            nullptr,
+            [](void*) {});
+    }
+#else
+    (void)engine;
+#endif
 }
 
 WKWebsiteDataStoreRef store_for_profile(GorkEngine* engine, const char* container_id, int private_mode)
@@ -925,6 +1180,7 @@ WKWebsiteDataStoreRef store_for_profile(GorkEngine* engine, const char* containe
     if (private_mode || engine->private_mode) {
         if (!engine->webkit.private_store) {
             WKWebsiteDataStoreRef store = WKWebsiteDataStoreCreateNonPersistentDataStore();
+            apply_store_privacy(engine, store);
             engine->webkit.private_store = const_cast<void*>(static_cast<const void*>(store));
         }
         return static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store);
@@ -1104,7 +1360,10 @@ GorkHwnd engine_create_native_view_ex(
     view.parent = parent;
     view.container_id = container_id && container_id[0] ? container_id : "personal";
     view.private_mode = private_mode != 0 || (engine && engine->private_mode);
-    const char* requested = url ? url : "about:blank";
+    std::string requested_owned = url ? url : "about:blank";
+    requested_owned = gork::upgrade_http_url(
+        requested_owned, !engine || engine->https_first != 0, false);
+    const char* requested = requested_owned.c_str();
     if (engine && engine->adblock.url_is_blocked(requested))
         requested = "about:blank";
     view.url = requested;
@@ -1319,7 +1578,9 @@ void engine_resize_native_view(GorkEngine* engine, GorkHwnd view, GorkViewRect r
 
 int engine_load_native_url(GorkEngine* engine, GorkHwnd view, const char* url)
 {
-    const char* requested = url ? url : "about:blank";
+    std::string requested_owned = url ? url : "about:blank";
+    requested_owned = gork::upgrade_http_url(requested_owned, engine->https_first != 0, false);
+    const char* requested = requested_owned.c_str();
     if (engine->adblock.url_is_blocked(requested))
         return 0;
 
@@ -2169,6 +2430,8 @@ void download_did_finish(WKContextRef, WKDownloadRef download, const void* info)
         track = it->second;
         g_downloads.erase(it);
     }
+    gork::write_zone_identifier(
+        track.path, track.url, track.url, eng && (eng->private_mode != 0));
     emit_download(eng, track.id, 1, track.url, track.filename, track.path, track.received, track.received);
 }
 
@@ -2678,4 +2941,41 @@ int engine_autofill_totp(
 #else
     return 0;
 #endif
+}
+
+void engine_set_security_callback(GorkEngine* engine, GorkEngineSecurityFn callback, void* user)
+{
+    if (!engine)
+        return;
+    engine->security_cb = callback;
+    engine->security_user = user;
+}
+
+void engine_set_security_flags(
+    GorkEngine* engine,
+    int https_first,
+    int block_third_party_cookies,
+    int block_popups)
+{
+    if (!engine)
+        return;
+    engine->https_first = https_first;
+    engine->block_third_party_cookies = block_third_party_cookies;
+    engine->block_popups = block_popups;
+#if defined(_WIN32)
+    if (engine->webkit.data_store)
+        apply_store_privacy(engine, static_cast<WKWebsiteDataStoreRef>(engine->webkit.data_store));
+    if (engine->webkit.private_store)
+        apply_store_privacy(engine, static_cast<WKWebsiteDataStoreRef>(engine->webkit.private_store));
+    for (auto& [id, store] : engine->webkit.container_stores) {
+        (void)id;
+        if (store)
+            apply_store_privacy(engine, static_cast<WKWebsiteDataStoreRef>(store));
+    }
+#endif
+}
+
+int engine_security_respond(GorkEngine*, uint64_t, int, const char*)
+{
+    return 1;
 }

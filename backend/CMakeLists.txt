@@ -20,7 +20,11 @@ if(NOT GORK_USE_STUB_WEBKIT AND GORK_WEBKIT_SDK_DIR STREQUAL "")
 endif()
 
 if(MSVC)
-    add_compile_options(/W4 /permissive- /utf-8)
+    add_compile_options(/W4 /permissive- /utf-8 /guard:cf /GS)
+    add_link_options(/DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /guard:cf)
+    if(MSVC_VERSION GREATER_EQUAL 1920)
+        add_link_options(/CETCOMPAT)
+    endif()
 else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
@@ -32,6 +36,7 @@ set(GORK_CORE_SOURCES
     core/profile_store.cpp
     core/crash_dump.cpp
     core/adblock.cpp
+    core/security_policy.cpp
     core/engine_loader.cpp
     core/backend.cpp
 )
@@ -71,6 +76,7 @@ add_library(gork_engine_wk SHARED
     engine_wk/engine_plugin.cpp
     core/adblock.cpp
     core/memory_config.cpp
+    core/security_policy.cpp
 )
 target_include_directories(gork_engine_wk
     PRIVATE
@@ -170,6 +176,9 @@ target_link_libraries(gork_shutdown_order_tests PRIVATE gork_backend_test)
 
 add_executable(gork_security_polish_tests tests/security_polish_tests.cpp)
 target_include_directories(gork_security_polish_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/engine_wk)
+
+add_executable(gork_security_hardening_tests tests/security_hardening_tests.cpp core/security_policy.cpp)
+target_include_directories(gork_security_hardening_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core)
 # Test-only stub plugin. Named gork_engine_stub so CI packaging cannot pick it
 # up as the production gork_engine_wk.dll.
 add_library(gork_engine_stub SHARED
@@ -177,6 +186,7 @@ add_library(gork_engine_stub SHARED
     engine_wk/stub_webkit.cpp
     core/adblock.cpp
     core/memory_config.cpp
+    core/security_policy.cpp
 )
 target_include_directories(gork_engine_stub
     PRIVATE
@@ -240,6 +250,7 @@ add_test(NAME gork_extract_page_context_tests COMMAND gork_extract_page_context_
 add_test(NAME gork_autofill_tests COMMAND gork_autofill_tests)
 add_test(NAME gork_navigation_callback_tests COMMAND gork_navigation_callback_tests)
 add_test(NAME gork_security_polish_tests COMMAND gork_security_polish_tests)
+add_test(NAME gork_security_hardening_tests COMMAND gork_security_hardening_tests)
 add_test(NAME gork_engine_override_tests COMMAND gork_engine_override_tests)
 add_test(NAME gork_engine_override_allowed_tests COMMAND gork_engine_override_allowed_tests)
 add_test(NAME gork_idle_trim_tests COMMAND gork_idle_trim_tests)

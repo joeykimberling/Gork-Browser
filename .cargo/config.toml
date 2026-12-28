@@ -1,0 +1,10 @@
+# Windows MSVC hardening. Other targets ignore this table.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "control-flow-guard=yes",
+    "-C", "link-arg=/GUARD:CF",
+    "-C", "link-arg=/CETCOMPAT",
+    "-C", "link-arg=/DYNAMICBASE",
+    "-C", "link-arg=/HIGHENTROPYVA",
+    "-C", "link-arg=/NXCOMPAT",
+]

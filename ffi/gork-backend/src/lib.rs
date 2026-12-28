@@ -95,6 +95,9 @@ struct Api {
     set_script_message_callback: Option<FnSetScriptMessageCallback>,
     set_login_capture_enabled: Option<FnSetLoginCapture>,
     autofill_totp: Option<FnAutofillTotp>,
+    set_security_callback: Option<FnSetSecurityCallback>,
+    set_security_flags: Option<FnSetSecurityFlags>,
+    security_respond: Option<FnSecurityRespond>,
 }
 
 pub struct Backend {
@@ -289,6 +292,18 @@ impl Api {
                 .get(b"gork_backend_autofill_totp\0")
                 .ok()
                 .map(|sym| *sym),
+            set_security_callback: lib
+                .get(b"gork_backend_set_security_callback\0")
+                .ok()
+                .map(|sym| *sym),
+            set_security_flags: lib
+                .get(b"gork_backend_set_security_flags\0")
+                .ok()
+                .map(|sym| *sym),
+            security_respond: lib
+                .get(b"gork_backend_security_respond\0")
+                .ok()
+                .map(|sym| *sym),
         })
     }
 }
@@ -413,6 +428,46 @@ impl Backend {
             return false;
         };
         unsafe { fill(self.raw, view.0, code.as_ptr(), origin.as_ptr()) != 0 }
+    }
+
+    /// # Safety
+    /// `user` must remain valid until the callback is cleared or the backend is destroyed.
+    pub unsafe fn set_security_callback(
+        &self,
+        callback: Option<gork_backend_sys::GorkSecurityEventFn>,
+        user: *mut std::ffi::c_void,
+    ) {
+        if let Some(set) = self.api().set_security_callback {
+            set(self.raw, callback, user);
+        }
+    }
+
+    pub fn set_security_flags(
+        &self,
+        https_first: bool,
+        block_third_party_cookies: bool,
+        block_popups: bool,
+    ) {
+        if let Some(set) = self.api().set_security_flags {
+            unsafe {
+                set(
+                    self.raw,
+                    i32::from(https_first),
+                    i32::from(block_third_party_cookies),
+                    i32::from(block_popups),
+                )
+            }
+        }
+    }
+
+    pub fn security_respond(&self, request_id: u64, decision: i32, extra: &str) -> bool {
+        let Some(respond) = self.api().security_respond else {
+            return false;
+        };
+        let Ok(extra) = CString::new(extra) else {
+            return false;
+        };
+        unsafe { respond(self.raw, request_id, decision, extra.as_ptr()) != 0 }
     }
 
     pub fn destroy_view(&self, view: ViewHandle) {

@@ -194,6 +194,18 @@ pub fn download_row_action(x_px: i32, width_px: i32, state: DownloadState) -> Do
     }
 }
 
+pub fn is_risky_download(filename: &str) -> bool {
+    const RISKY: &[&str] = &[
+        "exe", "msi", "bat", "cmd", "ps1", "vbs", "js", "scr", "hta", "lnk", "iso", "reg", "dll",
+    ];
+    let trimmed = filename.trim_end_matches(['.', ' ']);
+    let Some((_, ext)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+    let ext = ext.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    RISKY.iter().any(|item| *item == ext)
+}
+
 pub fn sanitize_download_filename(name: &str) -> String {
     let trimmed = name.trim().trim_matches('.');
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {

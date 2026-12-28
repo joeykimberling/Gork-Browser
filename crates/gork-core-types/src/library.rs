@@ -127,6 +127,7 @@ pub fn library_apply_script(
                 "filename": item.filename,
                 "path": item.path,
                 "state": format!("{:?}", item.state),
+                "risky": crate::downloads::is_risky_download(&item.filename),
             })
         })
         .collect();

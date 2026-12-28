@@ -193,6 +193,24 @@ function Get-GorkPortManifestHash {
     return (Get-GorkSha256Text ($parts -join "`n")).Substring(0, 16)
 }
 
+function Get-GorkWebKitPatchHash {
+    $root = Get-GorkRepoRoot
+    $patchDir = Join-Path $root 'patches\webkit'
+    if (-not (Test-Path -LiteralPath $patchDir)) {
+        return 'none'
+    }
+    $files = @(Get-ChildItem -LiteralPath $patchDir -Recurse -File | Sort-Object FullName)
+    if ($files.Count -eq 0) {
+        return 'none'
+    }
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($file in $files) {
+        $relFile = $file.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+        $parts.Add("$relFile=$(Get-GorkSha256File $file.FullName)")
+    }
+    return (Get-GorkSha256Text ($parts -join "`n")).Substring(0, 16)
+}
+
 function Get-GorkWebKitSdkKey {
     param(
         [Parameter(Mandatory = $true)][string]$WebKitRef,
@@ -213,6 +231,9 @@ function Get-GorkWebKitSdkKey {
     if ($compileFixProp -and -not [string]::IsNullOrWhiteSpace([string]$compileFixProp.Value)) {
         $compileFix = [string]$compileFixProp.Value
     }
+    # Hash patches/webkit so applying the Windows CAC/mTLS patch publishes a
+    # new SDK instead of reusing the unpatched e95ddcc346e6 release.
+    $patchHash = Get-GorkWebKitPatchHash
     $material = @(
         "webkit_ref=$WebKitRef"
         "msvc=$MsvcVersion"
@@ -223,6 +244,7 @@ function Get-GorkWebKitSdkKey {
         "manifest=$portHash"
         "enable_content_extensions=$contentExtensions"
         "windows_content_extensions_compile_fix=$compileFix"
+        "webkit_patches=$patchHash"
     ) -join "`n"
     $digest = Get-GorkSha256Text $material
     $shortRef = if ($WebKitRef.Length -ge 12) { $WebKitRef.Substring(0, 12) } else { $WebKitRef }
@@ -236,6 +258,7 @@ function Get-GorkWebKitSdkKey {
         ClangCl       = $ClangClVersion
         ManifestHash  = $portHash
         EnableContentExtensions = $contentExtensions
+        PatchHash     = $patchHash
         Material      = $material
         ReleaseTag    = $null
         AssetName     = $null
@@ -354,6 +377,7 @@ Export-ModuleMember -Function @(
     'Get-GorkMsvcVersion',
     'Get-GorkEnableContentExtensions',
     'Get-GorkPortManifestHash',
+    'Get-GorkWebKitPatchHash',
     'Get-GorkWebKitSdkKey',
     'Complete-GorkWebKitSdkKey',
     'Get-GorkQaArtifactRoot',

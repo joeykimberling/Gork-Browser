@@ -402,7 +402,7 @@ function Resolve-GorkDumpbin {
             }
         }
     }
-    throw "dumpbin.exe is required to verify WebKit2 content-extension exports and was not found on PATH."
+    throw "dumpbin.exe is required to verify WebKit2 C API exports and was not found on PATH."
 }
 
 function Get-GorkDumpbinText {
@@ -439,11 +439,14 @@ function Assert-GorkWebKitContentExtensionExports {
     $required = @(
         'WKUserContentExtensionStoreCompile',
         'WKUserContentControllerAddUserContentFilter',
-        'WKUserContentControllerAddUserScript'
+        'WKUserContentControllerAddUserScript',
+        'WKWindowsClientCertificateIsAvailable',
+        'WKCredentialCreateWithWindowsStoreThumbprint',
+        'WKAuthenticationDecisionListenerUseWindowsClientCertificate'
     )
     $dll = Join-GorkRequiredPath -Base $OutDir -Child 'bin\WebKit2.dll' -Name 'OutDir'
     if (-not (Test-GorkFsPath $dll)) {
-        throw "Cannot verify content-extension exports; missing $dll"
+        throw "Cannot verify WebKit2 C API exports; missing $dll"
     }
     $dumpbin = Resolve-GorkDumpbin
     Write-Host "=== dumpbin /exports $dll ==="
@@ -489,9 +492,25 @@ function Assert-GorkWebKitContentExtensionExports {
     }
 
     if ($missing.Count -gt 0) {
-        throw ("WebKit SDK is missing required content-extension exports: {0}" -f ($missing -join ', '))
+        throw ("WebKit SDK is missing required C API exports: {0}" -f ($missing -join ', '))
     }
-    Write-Host "All required content-extension C APIs are exported."
+    Write-Host "All required content-extension and Windows client-certificate C APIs are exported."
+}
+
+function Assert-GorkStagedCacMtlsHeaders {
+    param([Parameter(Mandatory = $true)][string]$OutDir)
+    # The patch adds public C API headers. Existing staging already copies
+    # Source\WebKit\UIProcess\API\C and WebKit\Headers into include/; fail if
+    # the new Windows client-certificate header did not land in the SDK.
+    $candidates = @(
+        (Join-GorkRequiredPath -Base $OutDir -Child 'include\WKWindowsClientCertificate.h' -Name 'OutDir'),
+        (Join-GorkRequiredPath -Base $OutDir -Child 'include\WebKit\WKWindowsClientCertificate.h' -Name 'OutDir')
+    )
+    $found = $candidates | Where-Object { Test-GorkFsPath $_ } | Select-Object -First 1
+    if (-not $found) {
+        throw "Staged SDK is missing public header WKWindowsClientCertificate.h under include/"
+    }
+    Write-Host "Staged public header ok: $found"
 }
 
 function Resolve-GorkNinja {
@@ -657,6 +676,21 @@ else {
     Assert-GorkContentExtensionsSource -WebKitSrc $webkitSrc
     Repair-GorkWindowsContentExtensionsCompile -WebKitSrc $webkitSrc
 
+    $cacPatch = Join-GorkRequiredPath -Base $root -Child 'patches\webkit\0001-windows-cac-mtls-client-certificate.patch' -Name 'repo root'
+    if (-not (Test-GorkFsPath $cacPatch)) {
+        throw "Windows CAC/mTLS WebKit patch is missing: $cacPatch"
+    }
+    Write-Host "Applying Windows CAC/mTLS WebKit patch $cacPatch"
+    git -C $webkitSrc apply --check $cacPatch
+    if ($LASTEXITCODE -ne 0) {
+        throw "git apply --check failed for Windows CAC/mTLS patch $cacPatch (exit $LASTEXITCODE)"
+    }
+    git -C $webkitSrc apply $cacPatch
+    if ($LASTEXITCODE -ne 0) {
+        throw "git apply failed for Windows CAC/mTLS patch $cacPatch (exit $LASTEXITCODE)"
+    }
+    Write-Host "Applied Windows CAC/mTLS WebKit patch"
+
     if (-not (Test-GorkFsPath $reqDir)) {
         git clone --depth 1 $pin.webkit_requirements_repo $reqDir
         if ($LASTEXITCODE -ne 0) { throw "git clone WebKitRequirements failed" }
@@ -807,6 +841,7 @@ if (-not (Test-GorkFsPath $stagedWebKit2ForVerify)) {
     throw "Staged SDK is missing bin\WebKit2.dll"
 }
 Assert-GorkWebKitContentExtensionExports -OutDir $OutDir
+Assert-GorkStagedCacMtlsHeaders -OutDir $OutDir
 
 # Confirm CONTENT_EXTENSIONS guards again before deleting the pinned source.
 if (Test-GorkFsPath $webkitSrc) {

@@ -15,6 +15,9 @@ on:
       - 'scripts/ci/webkit-sdk-pin.json'
       - 'scripts/ci/build-webkit-sdk.ps1'
       - 'scripts/ci/GorkCi.psm1'
+      - 'scripts/ci/compute-webkit-sdk-key.ps1'
+      - 'scripts/ci/package-webkit-sdk.ps1'
+      - 'patches/webkit/**'
       - 'ports/webkit-win/WEBKIT_REF'
       - '.github/workflows/webkit-sdk.yml'
   push:
@@ -24,6 +27,9 @@ on:
       - 'scripts/ci/webkit-sdk-pin.json'
       - 'scripts/ci/build-webkit-sdk.ps1'
       - 'scripts/ci/GorkCi.psm1'
+      - 'scripts/ci/compute-webkit-sdk-key.ps1'
+      - 'scripts/ci/package-webkit-sdk.ps1'
+      - 'patches/webkit/**'
       - 'ports/webkit-win/WEBKIT_REF'
       - '.github/workflows/webkit-sdk.yml'
 
@@ -103,7 +109,7 @@ jobs:
         shell: pwsh
         run: ./scripts/ci/build-webkit-sdk.ps1 -WebKitRef "${{ steps.key.outputs.webkit_ref }}" -OutDir "$pwd\webkit-sdk-stage"
 
-      - name: Verify content-extension exports
+      - name: Verify WebKit2 C API exports
         if: steps.existing.outputs.skip != 'true'
         shell: pwsh
         run: |
@@ -116,7 +122,10 @@ jobs:
           $required = @(
             'WKUserContentExtensionStoreCompile',
             'WKUserContentControllerAddUserContentFilter',
-            'WKUserContentControllerAddUserScript'
+            'WKUserContentControllerAddUserScript',
+            'WKWindowsClientCertificateIsAvailable',
+            'WKCredentialCreateWithWindowsStoreThumbprint',
+            'WKAuthenticationDecisionListenerUseWindowsClientCertificate'
           )
           Write-Host "=== dumpbin /exports $dll ==="
           $dllText = & dumpbin.exe /exports $dll 2>&1 | Out-String
@@ -148,9 +157,9 @@ jobs:
             }
           }
           if ($missing.Count -gt 0) {
-            throw ("WebKit SDK is missing required content-extension exports: {0}" -f ($missing -join ', '))
+            throw ("WebKit SDK is missing required C API exports: {0}" -f ($missing -join ', '))
           }
-          Write-Host 'All required content-extension C APIs are exported.'
+          Write-Host 'All required content-extension and Windows client-certificate C APIs are exported.'
 
       - name: Upload WebKit SDK diagnostics
         if: failure()

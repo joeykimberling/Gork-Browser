@@ -47,6 +47,7 @@ $manifest = [ordered]@{
     clang_cl       = $info.ClangCl
     manifest_hash  = $info.ManifestHash
     enable_content_extensions = $info.EnableContentExtensions
+    webkit_patches = $info.PatchHash
     packaged_at    = (Get-Date).ToString('o')
     image_os       = $env:ImageOS
     image_version  = $env:ImageVersion

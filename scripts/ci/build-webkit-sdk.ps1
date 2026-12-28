@@ -297,23 +297,68 @@ function Repair-GorkWindowsContentExtensionsCompile {
     # Data(Vector<uint8_t>&&) and Data(Variant<...>&&). After Latin1Character
     # became distinct from uint8_t, Data(sourceJSON.span8()) is ambiguous.
     # The 16-bit path already uses asBytes(); apply the same conversion.
+    # Also provide ContentRuleListStore::defaultStorePath(), which Cocoa/GLib
+    # implement in platform files that PORT=Win does not compile.
     $path = Join-Path $WebKitSrc 'Source\WebKit\UIProcess\API\APIContentRuleListStore.cpp'
     if (-not (Test-GorkFsPath $path)) {
         throw "Pinned WebKit source is missing $path; cannot apply the Windows CONTENT_EXTENSIONS compile fix."
     }
     $text = [System.IO.File]::ReadAllText($path)
+    $changed = $false
+
     $old = 'writeToFile(WebKit::NetworkCache::Data(sourceJSON.span8()));'
     $new = 'writeToFile(WebKit::NetworkCache::Data(asBytes(sourceJSON.span8())));'
     if ($text.Contains($new)) {
-        Write-Host "Windows CONTENT_EXTENSIONS compile fix already present in $path"
-        return
+        Write-Host "Windows CONTENT_EXTENSIONS asBytes(span8()) fix already present in $path"
     }
-    if (-not $text.Contains($old)) {
+    elseif ($text.Contains($old)) {
+        $text = $text.Replace($old, $new)
+        $changed = $true
+        Write-Host "Applied Windows CONTENT_EXTENSIONS compile fix: Data(sourceJSON.span8()) -> Data(asBytes(sourceJSON.span8()))"
+    }
+    else {
         throw "Expected Windows CONTENT_EXTENSIONS compile site not found in $path"
     }
-    $text = $text.Replace($old, $new)
-    [System.IO.File]::WriteAllText($path, $text)
-    Write-Host "Applied Windows CONTENT_EXTENSIONS compile fix: Data(sourceJSON.span8()) -> Data(asBytes(sourceJSON.span8()))"
+
+    if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+        $text = $text.Replace("#include `"config.h`"`r`n", "#include `"config.h`"`r`n#include <wtf/FileSystem.h>`r`n")
+        if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+            $text = $text.Replace("#include `"config.h`"`n", "#include `"config.h`"`n#include <wtf/FileSystem.h>`n")
+        }
+        if ($text -notmatch '#include\s*<wtf/FileSystem\.h>') {
+            throw "Unable to add wtf/FileSystem.h include to $path"
+        }
+        $changed = $true
+    }
+
+    $defaultStoreMarker = 'ContentRuleListStore::defaultStorePath()'
+    if ($text.Contains($defaultStoreMarker)) {
+        Write-Host "Windows CONTENT_EXTENSIONS defaultStorePath() already present in $path"
+    }
+    else {
+        $impl = @'
+
+WTF::String ContentRuleListStore::defaultStorePath()
+{
+    auto directory = FileSystem::pathByAppendingComponent(FileSystem::localUserSpecificStorageDirectory(), "ContentRuleLists"_s);
+    FileSystem::makeAllDirectories(directory.get());
+    return directory;
+}
+
+'@
+        $needle = "} // namespace API"
+        $idx = $text.LastIndexOf($needle)
+        if ($idx -lt 0) {
+            throw "Unable to find namespace API close in $path"
+        }
+        $text = $text.Insert($idx, $impl)
+        $changed = $true
+        Write-Host "Applied Windows CONTENT_EXTENSIONS link fix: ContentRuleListStore::defaultStorePath()"
+    }
+
+    if ($changed) {
+        [System.IO.File]::WriteAllText($path, $text)
+    }
 }
 
 function Assert-GorkCMakeContentExtensionsEnabled {

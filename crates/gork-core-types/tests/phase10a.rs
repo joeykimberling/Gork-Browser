@@ -152,6 +152,22 @@ fn glance_expand_preserves_container_id() {
 }
 
 #[test]
+fn glance_split_opens_in_glance_container() {
+    let mut session = BrowserSession::default();
+    let personal = session.open_tab_in_container("https://personal.example", "personal");
+    session.open_tab_in_container("https://work.example", "work");
+    session.open_glance(Some("https://docs.example"));
+    let glance = session.glance.as_ref().unwrap();
+    assert_eq!(glance.container_id, "work");
+    let url = glance.url.clone();
+    let container = glance.container_id.clone();
+    session.dismiss_glance();
+    assert!(session.activate(personal));
+    let split = session.open_tab_in_container(url, &container);
+    assert_eq!(session.tab(split).unwrap().container_id, "work");
+}
+
+#[test]
 fn gork_ui_sender_view_gating() {
     use gork_core_types::{gork_ui_sender_allowed, GorkUiModal};
     assert!(gork_ui_sender_allowed("ask", GorkUiModal::Ask));

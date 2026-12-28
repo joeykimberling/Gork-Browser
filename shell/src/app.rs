@@ -2924,6 +2924,20 @@ impl App {
                 }
             }
         }
+        if self
+            .glance_view
+            .is_some_and(|handle| handle.0.as_raw() as usize == view)
+        {
+            if !self.glance_container.is_empty() {
+                return self.glance_container.clone();
+            }
+            if let Some(glance) = self.session.glance.as_ref() {
+                if !glance.container_id.is_empty() {
+                    return glance.container_id.clone();
+                }
+            }
+            return "personal".into();
+        }
         self.session
             .active_tab()
             .map(|tab| tab.container_id.clone())
@@ -2969,18 +2983,18 @@ impl App {
     }
 
     fn split_glance_with_current(&mut self) {
-        let url = self
+        let (url, container) = self
             .session
             .glance
             .as_ref()
-            .map(|g| g.url.clone())
+            .map(|g| (g.url.clone(), g.container_id.clone()))
             .unwrap_or_default();
         self.dismiss_glance();
         if url.is_empty() {
             return;
         }
         let orig_active = self.session.active;
-        let id = self.session.open_tab(url);
+        let id = self.session.open_tab_in_container(url, &container);
         if let Some(active) = orig_active {
             if active != id {
                 self.session.split_with_tab(active);

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Library</title>
+  <link rel="stylesheet" href="glass.css">
+  <style>
+    html, body { height: 100%; overflow: hidden; }
+    .glass { height: 100%; }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+    .tabs button.active { background: rgba(16,206,106,.22); }
+    .list { flex: 1; overflow: auto; min-height: 0; }
+    .item { display: flex; justify-content: space-between; gap: 8px; padding: 6px 4px; border-bottom: 1px solid rgba(21,20,26,.08); }
+    .item button { font-size: 12px; }
+    textarea, select { width: 100%; font: inherit; }
+    textarea { min-height: 64px; }
+    .pane { display: none; flex-direction: column; flex: 1; min-height: 0; }
+    .pane.on { display: flex; }
+    .row-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <div class="glass">
+    <header class="bar">
+      <span class="orb" aria-hidden="true"></span>
+      <h1>Library</h1>
+      <button class="close" id="close" title="Close">×</button>
+    </header>
+    <div class="tabs">
+      <button data-tab="history">History</button>
+      <button data-tab="bookmarks">Bookmarks</button>
+      <button data-tab="downloads">Downloads</button>
+      <button data-tab="passwords">Passwords &amp; TOTP</button>
+      <button data-tab="boosts">Boosts</button>
+      <button data-tab="shortcuts">Shortcuts</button>
+    </div>
+    <input type="text" id="query" placeholder="Search">
+    <p class="muted" id="status"></p>
+    <div class="pane" id="pane-history">
+      <div class="row-actions"><button id="clear-history">Clear History</button></div>
+      <div class="list" id="history-list"></div>
+    </div>
+    <div class="pane" id="pane-bookmarks">
+      <div class="row-actions">
+        <button id="add-bookmark">Add Bookmark</button>
+        <button id="add-folder">Add Folder</button>
+        <button id="import-netscape">Import Netscape HTML</button>
+        <button id="import-chromium">Import Chromium JSON</button>
+        <button id="add-live">Add Live Folder</button>
+        <button id="little-gork">Little Gork</button>
+      </div>
+      <div class="list" id="bookmark-list"></div>
+    </div>
+    <div class="pane" id="pane-downloads">
+      <div class="row-actions"><button id="clear-downloads">Clear Downloads</button></div>
+      <div class="list" id="download-list"></div>
+    </div>
+    <div class="pane" id="pane-passwords">
+      <div class="row-actions">
+        <button id="import-csv">Import Chromium/Firefox CSV</button>
+      </div>
+      <div class="list" id="password-list"></div>
+    </div>
+    <div class="pane" id="pane-boosts">
+      <p class="muted">Per-origin CSS. JavaScript stays off unless you enable it.</p>
+      <input type="text" id="boost-origin" placeholder="https://example.com">
+      <textarea id="boost-css" placeholder="Custom CSS"></textarea>
+      <textarea id="boost-js" placeholder="Optional JS snippet"></textarea>
+      <div class="row-actions">
+        <label><input type="checkbox" id="boost-enabled" checked> Enabled</label>
+        <label><input type="checkbox" id="boost-js-enabled"> Enable JS</label>
+        <button id="save-boost">Save Boost</button>
+      </div>
+      <div class="list" id="boost-list"></div>
+    </div>
+    <div class="pane" id="pane-shortcuts">
+      <div class="row-actions"><button id="reset-shortcuts">Reset to Defaults</button></div>
+      <div class="list" id="shortcut-list"></div>
+    </div>
+  </div>
+  <script src="../liquidglass/liquid-glass.js"></script>
+  <script>
+    function go(path) { window.location.href = 'gork-ui://library/' + path; }
+    function enc(v) { return encodeURIComponent(v || ''); }
+    document.getElementById('close').onclick = () => go('close');
+    document.getElementById('query').onchange = (e) => go('search?q=' + enc(e.target.value));
+    document.querySelectorAll('.tabs button').forEach((btn) => {
+      btn.onclick = () => go('tab?value=' + enc(btn.dataset.tab));
+    });
+    document.getElementById('clear-history').onclick = () => go('history-clear');
+    document.getElementById('clear-downloads').onclick = () => go('downloads-clear');
+    document.getElementById('add-bookmark').onclick = () => {
+      const url = prompt('Bookmark URL (https:// or http://)');
+      const title = prompt('Title') || url;
+      const folder = prompt('Folder (optional)') || '';
+      if (url) go('bookmark-add?url=' + enc(url) + '&title=' + enc(title) + '&folder=' + enc(folder));
+    };
+    document.getElementById('add-folder').onclick = () => {
+      const name = prompt('Folder name');
+      if (name) go('folder-add?name=' + enc(name));
+    };
+    document.getElementById('import-netscape').onclick = () => go('import-netscape');
+    document.getElementById('import-chromium').onclick = () => go('import-chromium');
+    document.getElementById('import-csv').onclick = () => go('import-csv');
+    document.getElementById('little-gork').onclick = () => go('little-gork');
+    document.getElementById('add-live').onclick = () => {
+      const url = prompt('RSS or Atom feed URL (https:// or http://)');
+      const name = prompt('Live Folder name') || 'Live Folder';
+      if (url) go('live-add?url=' + enc(url) + '&name=' + enc(name));
+    };
+    document.getElementById('save-boost').onclick = () => {
+      go('boost-save?origin=' + enc(document.getElementById('boost-origin').value)
+        + '&css=' + enc(document.getElementById('boost-css').value)
+        + '&js=' + enc(document.getElementById('boost-js').value)
+        + '&enabled=' + (document.getElementById('boost-enabled').checked ? '1' : '0')
+        + '&jsEnabled=' + (document.getElementById('boost-js-enabled').checked ? '1' : '0'));
+    };
+    document.getElementById('reset-shortcuts').onclick = () => go('shortcuts-reset');
+    function item(html) { const d = document.createElement('div'); d.className = 'item'; d.innerHTML = html; return d; }
+    window.gorkLibraryApply = function(state) {
+      state = state || {};
+      document.documentElement.classList.toggle('dark', !!state.dark);
+      document.getElementById('query').value = state.query || '';
+      document.getElementById('status').textContent = state.status || '';
+      const tab = state.tab || 'history';
+      document.querySelectorAll('.tabs button').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
+      document.querySelectorAll('.pane').forEach((pane) => pane.classList.toggle('on', pane.id === 'pane-' + tab));
+      const history = document.getElementById('history-list');
+      history.innerHTML = '';
+      (state.history || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = (row.title || row.url) + ' — ' + row.url;
+        const del = document.createElement('button');
+        del.textContent = 'Delete';
+        del.onclick = () => go('history-delete?url=' + enc(row.url));
+        const open = document.createElement('button');
+        open.textContent = 'Open';
+        open.onclick = () => go('open?url=' + enc(row.url));
+        el.children[1].append(open, del);
+        history.append(el);
+      });
+      const bookmarks = document.getElementById('bookmark-list');
+      bookmarks.innerHTML = '';
+      (state.folders || []).forEach((folder) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = '📁 ' + folder.name;
+        const del = document.createElement('button');
+        del.textContent = 'Delete';
+        del.onclick = () => go('folder-delete?id=' + enc(String(folder.id)));
+        el.children[1].append(del);
+        bookmarks.append(el);
+      });
+      (state.bookmarks || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = (row.folder ? '[' + row.folder + '] ' : '') + (row.title || row.url);
+        const open = document.createElement('button');
+        open.textContent = 'Open';
+        open.onclick = () => go('open?url=' + enc(row.url));
+        const edit = document.createElement('button');
+        edit.textContent = 'Edit';
+        edit.onclick = () => {
+          const title = prompt('Title', row.title) || row.title;
+          const url = prompt('URL', row.url) || row.url;
+          const folder = prompt('Folder', row.folder || '') || '';
+          go('bookmark-edit?id=' + enc(String(row.id)) + '&title=' + enc(title) + '&url=' + enc(url) + '&folder=' + enc(folder));
+        };
+        const del = document.createElement('button');
+        del.textContent = 'Delete';
+        del.onclick = () => go('bookmark-delete?id=' + enc(String(row.id)));
+        el.children[1].append(open, edit, del);
+        bookmarks.append(el);
+      });
+      const downloads = document.getElementById('download-list');
+      downloads.innerHTML = '';
+      (state.downloads || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = (row.filename || row.url) + ' · ' + (row.state || '');
+        const open = document.createElement('button');
+        open.textContent = 'Open';
+        open.onclick = () => go('download-open?id=' + enc(String(row.id)));
+        el.children[1].append(open);
+        downloads.append(el);
+      });
+      const passwords = document.getElementById('password-list');
+      passwords.innerHTML = '';
+      (state.passwords || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        const totp = row.totp ? (' · TOTP ' + row.totp + ' (' + row.remaining + 's)') : '';
+        el.children[0].textContent = row.origin + ' · ' + row.username + totp;
+        passwords.append(el);
+      });
+      const extra = state.extra || {};
+      const boosts = document.getElementById('boost-list');
+      boosts.innerHTML = '';
+      (extra.boosts || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = row.origin + (row.enabled ? ' · on' : ' · off') + (row.jsEnabled ? ' · JS' : '');
+        const toggle = document.createElement('button');
+        toggle.textContent = row.enabled ? 'Disable' : 'Enable';
+        toggle.onclick = () => go('boost-toggle?origin=' + enc(row.origin) + '&enabled=' + (row.enabled ? '0' : '1'));
+        el.children[1].append(toggle);
+        boosts.append(el);
+      });
+      const shortcuts = document.getElementById('shortcut-list');
+      shortcuts.innerHTML = '';
+      (extra.shortcuts || []).forEach((row) => {
+        const el = item('<span></span><span></span>');
+        el.children[0].textContent = row.command + ' · ' + row.chord;
+        const edit = document.createElement('button');
+        edit.textContent = 'Edit';
+        edit.onclick = () => {
+          const chord = prompt('New shortcut (e.g. Ctrl+Shift+O)', row.chord);
+          if (chord) go('shortcut-bind?command=' + enc(row.command) + '&chord=' + enc(chord));
+        };
+        el.children[1].append(edit);
+        shortcuts.append(el);
+      });
+      if (extra.conflict) document.getElementById('status').textContent = extra.conflict;
+    };
+    window.gorkLibraryApply(window.GORK_LIBRARY || {});
+  </script>
+</body>
+</html>

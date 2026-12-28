@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 const GLASS_CSS: &str = include_str!("../assets/ui/glass.css");
 const SETTINGS_HTML: &str = include_str!("../assets/ui/settings.html");
 const ASK_GORK_HTML: &str = include_str!("../assets/ui/ask-gork.html");
+const LIBRARY_HTML: &str = include_str!("../assets/ui/library.html");
 const LIQUID_GLASS_JS: &str = include_str!("../assets/liquidglass/liquid-glass.js");
 const LIQUID_GLASS_LICENSE: &str = include_str!("../assets/liquidglass/LICENSE");
 
@@ -22,6 +23,7 @@ pub fn write_bundled_ui(user_data_dir: &Path) -> std::io::Result<PathBuf> {
     fs::write(dir.join("glass.css"), GLASS_CSS)?;
     fs::write(dir.join("settings.html"), SETTINGS_HTML)?;
     fs::write(dir.join("ask-gork.html"), ASK_GORK_HTML)?;
+    fs::write(dir.join("library.html"), LIBRARY_HTML)?;
     fs::write(
         user_data_dir.join("liquidglass").join("liquid-glass.js"),
         LIQUID_GLASS_JS,
@@ -56,6 +58,12 @@ pub fn settings_page_url(user_data_dir: &Path, boot_js: &str) -> String {
 pub fn ask_gork_page_url(user_data_dir: &Path) -> String {
     let path = ui_dir(user_data_dir).join("ask-gork.html");
     let _ = fs::remove_file(ui_dir(user_data_dir).join("ask-gork-live.html"));
+    file_url(&path)
+}
+
+pub fn library_page_url(user_data_dir: &Path) -> String {
+    let path = ui_dir(user_data_dir).join("library.html");
+    let _ = fs::remove_file(ui_dir(user_data_dir).join("library-live.html"));
     file_url(&path)
 }
 

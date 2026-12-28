@@ -20,6 +20,18 @@ pub enum SidebarRow {
         pinned: bool,
     },
     PinnedDivider,
+    LiveFolder {
+        folder_id: u64,
+        name: String,
+        collapsed: bool,
+        item_count: usize,
+    },
+    LiveItem {
+        folder_id: u64,
+        item_index: usize,
+        title: String,
+        url: String,
+    },
 }
 
 impl SidebarRow {
@@ -34,6 +46,8 @@ impl SidebarRow {
             }
             Self::Folder { depth, .. } => SIDEBAR_FOLDER_INDENT_DIP * (*depth as i32),
             Self::PinnedDivider => 0,
+            Self::LiveFolder { .. } => 0,
+            Self::LiveItem { .. } => SIDEBAR_FOLDER_INDENT_DIP,
         }
     }
 }
@@ -82,6 +96,25 @@ pub fn sidebar_rows(session: &BrowserSession) -> Vec<SidebarRow> {
     for folder in &session.folders {
         if folder.parent_id.is_none() && !emitted_folders.contains(&folder.id) {
             emit_folder(session, folder, 0, &mut rows, &mut emitted_folders);
+        }
+    }
+    for folder in &session.live_folders.folders {
+        rows.push(SidebarRow::LiveFolder {
+            folder_id: folder.id,
+            name: folder.name.clone(),
+            collapsed: folder.collapsed,
+            item_count: folder.items.len(),
+        });
+        if folder.collapsed {
+            continue;
+        }
+        for (item_index, item) in folder.items.iter().enumerate() {
+            rows.push(SidebarRow::LiveItem {
+                folder_id: folder.id,
+                item_index,
+                title: item.title.clone(),
+                url: item.url.clone(),
+            });
         }
     }
     rows
@@ -158,6 +191,8 @@ pub fn sidebar_row_rect(
 pub enum SidebarHit {
     Folder(u64),
     Tab(TabId),
+    LiveFolder(u64),
+    LiveItem { folder_id: u64, item_index: usize },
 }
 
 /// Hit-test folder headers and visible tab rows. Coordinates are DIP.
@@ -172,6 +207,19 @@ pub fn hit_test_sidebar(session: &BrowserSession, x: i32, y: i32) -> Option<Side
                 }
                 SidebarRow::Tab { tab_id, .. } => return Some(SidebarHit::Tab(tab_id)),
                 SidebarRow::PinnedDivider => continue,
+                SidebarRow::LiveFolder { folder_id, .. } => {
+                    return Some(SidebarHit::LiveFolder(folder_id));
+                }
+                SidebarRow::LiveItem {
+                    folder_id,
+                    item_index,
+                    ..
+                } => {
+                    return Some(SidebarHit::LiveItem {
+                        folder_id,
+                        item_index,
+                    });
+                }
             }
         }
     }
@@ -190,6 +238,8 @@ pub enum LiquidSidebarHit {
     Omnibar,
     Essential(usize),
     Folder(u64),
+    LiveFolder(u64),
+    LiveItem { folder_id: u64, item_index: usize },
     Tab { index: usize, id: TabId },
     TabClose { index: usize, id: TabId },
     NewTab,
@@ -380,6 +430,19 @@ pub fn hit_test_liquid_sidebar(
                 });
             }
             SidebarRow::PinnedDivider => continue,
+            SidebarRow::LiveFolder { folder_id, .. } => {
+                return Some(LiquidSidebarHit::LiveFolder(*folder_id));
+            }
+            SidebarRow::LiveItem {
+                folder_id,
+                item_index,
+                ..
+            } => {
+                return Some(LiquidSidebarHit::LiveItem {
+                    folder_id: *folder_id,
+                    item_index: *item_index,
+                });
+            }
         }
     }
 

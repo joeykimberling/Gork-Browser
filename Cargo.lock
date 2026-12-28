@@ -84,6 +84,7 @@ dependencies = [
  "gork-core-types",
  "gork-passwords",
  "liquid-verre-rs",
+ "serde_json",
  "windows",
  "windows-core",
  "winres",

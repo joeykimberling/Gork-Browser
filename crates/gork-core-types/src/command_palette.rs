@@ -39,6 +39,11 @@ pub enum PaletteAction {
     NewShoppingTab,
     NewPrivateWindow,
     AskGorkAboutSelection,
+    OpenLibrary,
+    OpenHistory,
+    NewWindow,
+    OpenBoosts,
+    OpenShortcuts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,10 +180,23 @@ pub fn palette_items(session: &BrowserSession) -> Vec<PaletteItem> {
             "Open a tab in the Shopping container",
             PaletteAction::NewShoppingTab,
         ),
+        command("New Window", "Ctrl+N", PaletteAction::NewWindow),
         command(
             "New Private Window",
             "Ctrl+Shift+N",
             PaletteAction::NewPrivateWindow,
+        ),
+        command("Library", "Ctrl+Shift+O", PaletteAction::OpenLibrary),
+        command("History", "Ctrl+H", PaletteAction::OpenHistory),
+        command(
+            "Boosts",
+            "Per-site CSS and optional JS",
+            PaletteAction::OpenBoosts,
+        ),
+        command(
+            "Keyboard Shortcuts",
+            "Edit keybindings",
+            PaletteAction::OpenShortcuts,
         ),
         command("Close Tab", "Ctrl+W", PaletteAction::CloseTab),
         command(

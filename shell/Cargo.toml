@@ -17,6 +17,7 @@ gork-adblock.workspace = true
 gork-passwords.workspace = true
 gork-backend.workspace = true
 gork-backend-sys.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 liquid-verre-rs = "0.5.5"

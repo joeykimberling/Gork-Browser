@@ -71,6 +71,16 @@ impl HistoryStore {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.url.cmp(&b.1.url)));
         scored.into_iter().take(limit).map(|(_, e)| e).collect()
     }
+
+    pub fn delete_url(&mut self, url: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.url != url);
+        self.entries.len() != before
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 pub fn should_record_history(url: &str) -> bool {

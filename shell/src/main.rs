@@ -58,6 +58,12 @@ mod icon;
 #[cfg(windows)]
 mod layout;
 #[cfg(windows)]
+mod library_ui;
+#[cfg(windows)]
+mod little_gork;
+#[cfg(windows)]
+mod live_folder_http;
+#[cfg(windows)]
 mod modal;
 #[cfg(windows)]
 mod omnibar_modal;

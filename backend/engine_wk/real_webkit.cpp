@@ -767,7 +767,7 @@ void install_page_clients(GorkEngine* engine, WKPageRef page)
         [](WKPageRef page_ref, WKFrameRef, WKSecurityOriginRef, WKSecurityOriginRef, WKUserMediaPermissionRequestRef request, const void* info) {
             auto* eng = static_cast<GorkEngine*>(const_cast<void*>(info));
             if (request)
-                WKUserMediaPermissionRequestDeny(request);
+                WKUserMediaPermissionRequestDeny(request, kWKPermissionDenied);
             if (eng && eng->security_cb) {
                 GorkHwnd view = nullptr;
                 std::string url;

@@ -2737,12 +2737,9 @@ impl App {
                 self.show_security_interstitial(gork_security::https_fallback_html(&http));
             }
             5 => {
-                if gork_security::popup_allowed(self.settings.block_popups, true)
-                    == gork_security::PopupDecision::Allow
-                {
-                    self.session.open_tab(payload);
-                    self.activate_current_tab();
-                }
+                // The engine only emits this event after the popup policy allows it.
+                self.session.open_tab(payload);
+                self.activate_current_tab();
             }
             _ => {}
         }

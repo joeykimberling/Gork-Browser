@@ -92,11 +92,15 @@ mod pill_button;
 #[cfg(windows)]
 mod pip_window;
 #[cfg(windows)]
+mod qa_adblock;
+#[cfg(windows)]
 mod save_login_ui;
 #[cfg(windows)]
 mod security_runtime;
 #[cfg(windows)]
 mod settings_ui;
+#[cfg(windows)]
+mod shield_ui;
 #[cfg(windows)]
 mod sidebar;
 #[cfg(windows)]

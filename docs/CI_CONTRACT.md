@@ -87,6 +87,7 @@ ctest --test-dir backend/build --output-on-failure
 | `--feedback-endpoint=http://127.0.0.1:<port>` | QA-only; requires `--qa-mode` |
 | `--qa-crash-ui` | QA-only UI crash hook; requires `--qa-mode` |
 | `--qa-crash-web` | QA-only web crash hook; requires `--qa-mode` |
+| `--qa-adblock-verify=<report.json>` | Loopback WebKit2 adblock QA; writes a JSON report and exits 0 on pass |
 
 `--engine=` is rejected.
 

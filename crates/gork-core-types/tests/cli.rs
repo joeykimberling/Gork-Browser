@@ -79,3 +79,21 @@ fn rejects_unknown_flags() {
         Err(CliError::UnknownFlag(_))
     ));
 }
+
+#[test]
+fn parses_qa_adblock_verify_report_path() {
+    let args = parse_cli(["--qa-adblock-verify", "C:\\qa\\adblock-report.json"]).unwrap();
+    assert_eq!(
+        args.qa_adblock_verify.unwrap().to_string_lossy(),
+        "C:\\qa\\adblock-report.json"
+    );
+    let inline = parse_cli(["--qa-adblock-verify=report.json"]).unwrap();
+    assert_eq!(
+        inline.qa_adblock_verify.unwrap().to_string_lossy(),
+        "report.json"
+    );
+    assert_eq!(
+        parse_cli(["--qa-adblock-verify"]).unwrap_err(),
+        CliError::MissingValue("qa-adblock-verify")
+    );
+}

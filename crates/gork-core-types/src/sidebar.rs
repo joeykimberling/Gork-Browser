@@ -245,6 +245,7 @@ pub enum LiquidSidebarHit {
     NewTab,
     Settings,
     AskGork,
+    Shield,
     Feedback,
     Workspace,
     WorkspaceLabel,
@@ -403,6 +404,9 @@ pub fn hit_test_liquid_sidebar(
         }
         if x >= footer.right() - 46 {
             return Some(LiquidSidebarHit::Feedback);
+        }
+        if x >= footer.right() - 82 {
+            return Some(LiquidSidebarHit::Shield);
         }
         return Some(LiquidSidebarHit::Workspace);
     }

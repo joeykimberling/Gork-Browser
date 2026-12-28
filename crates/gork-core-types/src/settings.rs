@@ -89,6 +89,9 @@ pub struct BrowserSettings {
     /// Built-in host/domain adblocker. Default on; list refresh is user-triggered.
     #[serde(default = "default_adblock_enabled")]
     pub adblock_enabled: bool,
+    /// Global Shield default: Off / Standard / Aggressive.
+    #[serde(default = "default_shield_mode")]
+    pub shield_mode: String,
     /// Optional override URL for the Refresh Adblock List button. Empty uses the default list.
     #[serde(default)]
     pub adblock_list_url: String,
@@ -129,6 +132,10 @@ fn default_compact_edge_zone() -> i32 {
 
 fn default_adblock_enabled() -> bool {
     true
+}
+
+fn default_shield_mode() -> String {
+    "Standard".into()
 }
 
 fn default_glass_clarity() -> u8 {
@@ -212,6 +219,7 @@ impl Default for BrowserSettings {
             sidebar_width_dip: SIDEBAR_EXPANDED_DIP,
             never_send_crash_reports: false,
             adblock_enabled: true,
+            shield_mode: default_shield_mode(),
             adblock_list_url: String::new(),
             compact_mode: false,
             compact_hide_sidebar: true,

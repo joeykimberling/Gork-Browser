@@ -1,6 +1,7 @@
 #pragma once
 
 #include "adblock.h"
+#include "adblock_runtime.h"
 #include "gork_engine.h"
 
 #include <atomic>
@@ -101,6 +102,7 @@ struct GorkEngine {
     GorkEngineScriptMessageFn script_message_cb = nullptr;
     void* script_message_user = nullptr;
     gork::DomainBlocker adblock;
+    gork::AdblockRuntime adblock_runtime;
     std::unordered_map<void*, EngineView> views;
     std::mutex stub_mu;
     std::condition_variable stub_cv;
@@ -109,6 +111,14 @@ struct GorkEngine {
     std::vector<StubPendingLoad> stub_pending;
 #if !defined(GORK_USE_STUB_WEBKIT)
     EngineWebKitShared webkit;
+    void* content_store = nullptr;
+    void* compiled_filter = nullptr;
+    int content_compile_inflight = 0;
+    int content_compile_pending = 0;
+    uint64_t content_compile_generation = 0;
+    std::string compiled_blocker_json;
+    std::string compiling_blocker_json;
+    std::shared_ptr<std::atomic<bool>> content_compile_alive;
 #endif
 };
 
@@ -190,3 +200,5 @@ int engine_load_native_html(
     const char* base_url_utf8);
 void engine_allow_http_host(GorkEngine* engine, const char* host_utf8);
 void engine_clear_http_hosts(GorkEngine* engine);
+void engine_apply_adblock_to_view(GorkEngine* engine, GorkHwnd view);
+void engine_apply_adblock_all_views(GorkEngine* engine);

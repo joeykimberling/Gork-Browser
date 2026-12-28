@@ -38,6 +38,17 @@ design lineage:
 Gork Browser hosts its own HWND-attached compositor and a headless Direct2D
 fallback. It does not start liquid-verre's per-monitor overlay canvases.
 
+Adblock engine
+--------------
+
+Network, cosmetic, and `$removeparam` matching uses brave/adblock-rust
+(`adblock` crate, MPL-2.0):
+
+- adblock-rust (`brave/adblock-rust`)
+  Copyright Brave Software and contributors
+  https://github.com/brave/adblock-rust
+  License: Mozilla Public License 2.0
+
 Ask Gork and Settings WebKit2 surfaces bundle gentpan/liquidglass (MIT):
 
 - liquidglass (`gentpan/liquidglass`)

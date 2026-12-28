@@ -155,6 +155,28 @@ GORK_ENGINE_API int GorkEngineLoadHtml(
 GORK_ENGINE_API void GorkEngineAllowHttpHost(GorkEngine* engine, const char* host_utf8);
 GORK_ENGINE_API void GorkEngineClearHttpHosts(GorkEngine* engine);
 
+GORK_ENGINE_API void GorkEngineSetAdblockShieldMode(GorkEngine* engine, int mode);
+GORK_ENGINE_API int GorkEngineAdblockShieldMode(GorkEngine* engine);
+GORK_ENGINE_API int GorkEngineSetContentBlockerJson(GorkEngine* engine, const char* json_utf8);
+GORK_ENGINE_API int GorkEngineSetViewAdblock(
+    GorkEngine* engine,
+    GorkHwnd view,
+    int mode,
+    const char* cosmetic_css_utf8,
+    const char* cosmetic_script_utf8);
+GORK_ENGINE_API unsigned GorkEngineViewBlockedCount(GorkEngine* engine, GorkHwnd view);
+GORK_ENGINE_API int GorkEngineViewBlockedDomains(
+    GorkEngine* engine,
+    GorkHwnd view,
+    char* out_buf,
+    uint32_t out_buf_len);
+GORK_ENGINE_API int GorkEngineRewriteAdblockUrl(
+    GorkEngine* engine,
+    const char* url_utf8,
+    char* out_buf,
+    uint32_t out_buf_len);
+GORK_ENGINE_API void GorkEngineResetViewAdblockStats(GorkEngine* engine, GorkHwnd view);
+
 #ifdef __cplusplus
 }
 #endif
